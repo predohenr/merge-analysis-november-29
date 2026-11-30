@@ -35,8 +35,8 @@ public interface TbCalculatedFieldService {
 
     PageData<CalculatedField> findByTenantIdAndEntityId(TenantId tenantId, EntityId entityId, CalculatedFieldType type, PageLink pageLink);
 
-    void delete(CalculatedField calculatedField, User user);
-
     JsonNode executeTestScript(TenantId tenantId, JsonNode inputParams);
+
+    void delete(CalculatedField calculatedField, User user);
 
 }
