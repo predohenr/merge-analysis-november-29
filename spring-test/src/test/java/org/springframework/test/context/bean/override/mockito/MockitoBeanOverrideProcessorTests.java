@@ -1,5 +1,5 @@
 /*
- * Copyright 2002-2025 the original author or authors.
+ * Copyright 2002-2024 the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -36,7 +36,25 @@ import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
  * @author Sam Brannen
  * @since 6.2
  */
-class MockitoBeanOverrideProcessorTests {
+
+/**
+ * Tests for {@link MockitoBeanOverrideProcessor}.
+ *
+ * @author Simon Baslé
+ * @author Sam Brannen
+ * @since 6.2
+ */
+class MockitoBeanOverrideProcessorTests {<<<<<<< MINE
+
+
+	static class MockitoConf {
+		@MockitoBean
+		@MockitoSpyBean
+		public @Nullable ExampleService a;
+	}
+=======
+
+>>>>>>> YOURS
 
 	private final MockitoBeanOverrideProcessor processor = new MockitoBeanOverrideProcessor();
 
@@ -71,11 +89,13 @@ class MockitoBeanOverrideProcessorTests {
 						field.getName());
 	}
 
+
 	static class TestCase {
 
+		@Nullable
 		@MockitoBean
 		@MockitoSpyBean
-		public @Nullable Integer number;
+		Integer number;
 	}
 
 }
