@@ -21,7 +21,6 @@
 package com.github.javaparser.ast.visitor;
 
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 
 import com.github.javaparser.ast.*;
@@ -38,11 +37,6 @@ import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
-
-import java.util.Optional;
-
-import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.mockito.Mockito.times;
 
 public class GenericVisitorAdapterTest {
 
