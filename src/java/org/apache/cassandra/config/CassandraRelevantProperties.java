@@ -42,13 +42,6 @@ import static org.apache.cassandra.utils.LocalizeString.toUpperCaseLocalized;
 /** A class that extracts system properties for the cassandra node it runs within. */
 public enum CassandraRelevantProperties
 {
-    ACCORD_AGENT_CLASS("cassandra.test.accord.agent"),
-    ACCORD_ALLOW_TEST_MODES("cassandra.test.accord.allow_test_modes", "false"),
-    ACCORD_DEBUG_EXECUTION("accord.debug_execution"),
-    ACCORD_KEY_PARANOIA_COSTFACTOR(Invariants.KEY_PARANOIA_COSTFACTOR),
-    ACCORD_KEY_PARANOIA_CPU(Invariants.KEY_PARANOIA_CPU),
-    ACCORD_KEY_PARANOIA_MEMORY(Invariants.KEY_PARANOIA_MEMORY),
-    ACCORD_REPAIR_RANGE_STEP_UPDATE_INTERVAL("cassandra.accord.repair.range_step_update_interval", "100"),
     ACQUIRE_RETRY_SECONDS("cassandra.acquire_retry_seconds", "60"),
     ACQUIRE_SLEEP_MS("cassandra.acquire_sleep_ms", "1000"),
     ALLOCATE_TOKENS_FOR_KEYSPACE("cassandra.allocate_tokens_for_keyspace"),
@@ -74,7 +67,7 @@ public enum CassandraRelevantProperties
     /** We expect default values on cache retries and interval to be sufficient for everyone but have this escape hatch just in case. */
     AUTH_CACHE_WARMING_MAX_RETRIES("cassandra.auth_cache.warming.max_retries"),
     AUTH_CACHE_WARMING_RETRY_INTERVAL_MS("cassandra.auth_cache.warming.retry_interval_ms"),
-    AUTOCOMPACTION_ON_STARTUP_ENABLED("cassandra.autocompaction_on_startup_enabled", "true"),
+    AUTOCOMPACTION_ON_STARTUP_ENABLED("cassandra.autocompaction_on_startup_enabled", "true"),,,
     AUTO_BOOTSTRAP("cassandra.auto_bootstrap"),
     AUTO_REPAIR_FREQUENCY_SECONDS("cassandra.auto_repair_frequency_seconds", convertToString(TimeUnit.MINUTES.toSeconds(5))),
     BATCHLOG_REPLAY_INTERVAL_MS("cassandra.batchlog.replay_interval_ms", "10000"),
@@ -251,7 +244,7 @@ public enum CassandraRelevantProperties
      */
     ENABLE_NODELOCAL_QUERIES("cassandra.enable_nodelocal_queries"),
     EXPIRATION_DATE_OVERFLOW_POLICY("cassandra.expiration_date_overflow_policy"),
-    EXPIRATION_OVERFLOW_WARNING_INTERVAL_MINUTES("cassandra.expiration_overflow_warning_interval_minutes", "5"),
+    EXPIRATION_OVERFLOW_WARNING_INTERVAL_MINUTES("cassandra.expiration_overflow_warning_interval_minutes", "5"),,
     FAILURE_LOGGING_INTERVAL_SECONDS("cassandra.request_failure_log_interval_seconds", "60"),
     FAIL_ON_MISSING_CRYPTO_PROVIDER("cassandra.fail_on_missing_crypto_provider", "false"),
     FD_INITIAL_VALUE_MS("cassandra.fd_initial_value_ms"),
@@ -406,7 +399,7 @@ public enum CassandraRelevantProperties
     MEMTABLE_OVERHEAD_SIZE("cassandra.memtable.row_overhead_size", "-1"),
     MEMTABLE_SHARD_COUNT("cassandra.memtable.shard.count"),
     MEMTABLE_TRIE_SIZE_LIMIT("cassandra.trie_size_limit_mb"),
-    METRICS_REPORTER_CONFIG_FILE("cassandra.metricsReporterConfigFile"),
+    METRICS_REPORTER_CONFIG_FILE("cassandra.metricsReporterConfigFile"),,
     /** Defines the maximum number of unique timed out queries that will be reported in the logs. Use a negative number to remove any limit. */
     MONITORING_MAX_OPERATIONS("cassandra.monitoring_max_operations", "50"),
     /** Defines the interval for reporting any operations that have timed out. */
@@ -712,23 +705,13 @@ public enum CassandraRelevantProperties
     /** Controls output format for Collection-type settings in system_views.settings table */
     VIRTUAL_TABLE_COMPLEX_SETTINGS_FORMAT_JSON("cassandra.virtual_table_complex_settings_format_json", "true"),
     WAIT_FOR_TRACING_EVENTS_TIMEOUT_SECS("cassandra.wait_for_tracing_events_timeout_secs", "0"),
-    ;
-
-    static
-    {
-        CassandraRelevantProperties[] values = CassandraRelevantProperties.values();
-        Set<String> visited = new HashSet<>(values.length);
-        CassandraRelevantProperties prev = null;
-        for (CassandraRelevantProperties next : values)
-        {
-            if (!visited.add(next.getKey()))
-                throw new IllegalStateException("System properties have duplicate key: " + next.getKey());
-            if (prev != null && next.name().compareTo(prev.name()) < 0)
-                throw new IllegalStateException("Enum constants are not in alphabetical order: " + prev.name() + " should come before " + next.name());
-            else
-                prev = next;
-        }
-    }
+    ACCORD_AGENT_CLASS("cassandra.test.accord.agent"),
+    ACCORD_ALLOW_TEST_MODES("cassandra.test.accord.allow_test_modes", "false"),
+    ACCORD_DEBUG_EXECUTION("accord.debug_execution"),
+    ACCORD_KEY_PARANOIA_COSTFACTOR(Invariants.KEY_PARANOIA_COSTFACTOR),
+    ACCORD_KEY_PARANOIA_CPU(Invariants.KEY_PARANOIA_CPU),
+    ACCORD_KEY_PARANOIA_MEMORY(Invariants.KEY_PARANOIA_MEMORY),
+    ACCORD_REPAIR_RANGE_STEP_UPDATE_INTERVAL("cassandra.accord.repair.range_step_update_interval", "100");
 
     CassandraRelevantProperties(String key, String defaultVal)
     {
@@ -1125,5 +1108,21 @@ public enum CassandraRelevantProperties
     public boolean isPresent()
     {
         return System.getProperties().containsKey(key);
+    }
+
+    static
+    {
+        CassandraRelevantProperties[] values = CassandraRelevantProperties.values();
+        Set<String> visited = new HashSet<>(values.length);
+        CassandraRelevantProperties prev = null;
+        for (CassandraRelevantProperties next : values)
+        {
+            if (!visited.add(next.getKey()))
+                throw new IllegalStateException("System properties have duplicate key: " + next.getKey());
+            if (prev != null && next.name().compareTo(prev.name()) < 0)
+                throw new IllegalStateException("Enum constants are not in alphabetical order: " + prev.name() + " should come before " + next.name());
+            else
+                prev = next;
+        }
     }
 }
