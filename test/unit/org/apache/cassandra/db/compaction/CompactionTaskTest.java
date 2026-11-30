@@ -170,7 +170,7 @@ public class CompactionTaskTest
         // Use large SSTables (10+ MiB) so that switching to new output SSTables happens during
         // compaction. Without large enough SSTables, the output fits in one SSTable and no switch happens
         int numKeys = 5000;
-        String data = "x".repeat(2048); // ~2KB padding per row
+        String data = new String(new char[2048]).replace('\0', 'x'); // ~2KB padding per row
 
         // Similar technique to get fully expired SSTables as in TTLExpiryTest#testAggressiveFullyExpired
         // SSTable 1 (will be fully expired - superseded by SSTable 2)
@@ -416,11 +416,11 @@ public class CompactionTaskTest
             cfs.getTracker().removeUnsafe(sstables);
         }
     }
-
+    
     @Test
     public void testMajorCompactTask()
     {
-        //major compact without range/pk specified
+        //major compact without range/pk specified 
         CompactionTasks compactionTasks = cfs.getCompactionStrategyManager().getMaximalTasks(Integer.MAX_VALUE, false, OperationType.MAJOR_COMPACTION);
         Assert.assertTrue(compactionTasks.stream().allMatch(task -> task.compactionType.equals(OperationType.MAJOR_COMPACTION)));
     }

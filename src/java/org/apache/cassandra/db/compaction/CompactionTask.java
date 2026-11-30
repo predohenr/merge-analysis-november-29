@@ -410,7 +410,7 @@ public class CompactionTask extends AbstractCompactionTask
 
                 // todo: abort streams if they block compactions
                 if (cfs.getDirectories().hasDiskSpaceForCompactionsAndStreams(expectedNewWriteSize, expectedWriteSize))
-                    break;
+                break;
             }
             catch (Exception e)
             {

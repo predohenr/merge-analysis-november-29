@@ -236,7 +236,61 @@ public class SSTableRewriter extends Transactional.AbstractTransactional impleme
                 transaction.update(replacement, true);
             }
         }
+    }<<<<<<< MINE
+=======
+private void moveStarts(SSTableReader newReader, DecoratedKey lowerbound)
+    {
+        if (transaction.isOffline() || preemptiveOpenInterval == Long.MAX_VALUE)
+            return;
+
+        newReader.setupOnline();
+        List<DecoratedKey> invalidateKeys = null;
+        if (!cachedKeys.isEmpty())
+        {
+            invalidateKeys = new ArrayList<>(cachedKeys.size());
+            for (Map.Entry<DecoratedKey, RowIndexEntry> cacheKey : cachedKeys.entrySet())
+            {
+                invalidateKeys.add(cacheKey.getKey());
+                newReader.cacheKey(cacheKey.getKey(), cacheKey.getValue());
+            }
+        }
+
+        cachedKeys.clear();
+        for (SSTableReader sstable : transaction.originals())
+        {
+            // we call getCurrentReplacement() to support multiple rewriters operating over the same source readers at once.
+            // note: only one such writer should be written to at any moment
+            final SSTableReader latest = transaction.current(sstable);
+
+            // skip any sstables that we know to already be shadowed
+            if (latest.first.compareTo(lowerbound) > 0)
+                continue;
+
+            Runnable runOnClose = invalidateKeys != null ? new InvalidateKeys(latest, invalidateKeys) : null;
+            if (lowerbound.compareTo(latest.last) >= 0)
+            {
+                if (!transaction.isObsolete(latest))
+                {
+                    if (runOnClose != null)
+                    {
+                        latest.runOnClose(runOnClose);
+                    }
+                    transaction.obsolete(latest);
+                }
+                continue;
+            }
+
+            if (!transaction.isObsolete(latest))
+            {
+                DecoratedKey newStart = latest.firstKeyBeyond(lowerbound);
+                assert newStart != null;
+                SSTableReader replacement = latest.cloneWithNewStart(newStart, runOnClose);
+                transaction.update(replacement, true);
+            }
+        }
     }
+>>>>>>> YOURS
+
 
     public void switchWriter(SSTableWriter newWriter)
     {
