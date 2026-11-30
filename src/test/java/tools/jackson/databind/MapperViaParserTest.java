@@ -78,7 +78,21 @@ public class MapperViaParserTest
     /********************************************************
      */
 
-    private final ObjectMapper MAPPER = newJsonMapper();
+    private final ObjectMapper MAPPER = newJsonMapper();<<<<<<< MINE
+@SuppressWarnings("resource")
+    @Test
+    public void testPojoReadingOk() throws Exception
+    {
+        final String JSON = "{ \"x\" : 9 }";
+        try (JsonParser p = MAPPER.createParser(new StringReader(JSON))) {
+            p.nextToken();
+            Pojo pojo = p.readValueAs(Pojo.class);
+            assertNotNull(pojo);
+        }
+    }
+=======
+>>>>>>> YOURS
+
 
     @Test
     public void testPojoReadingOkClass() throws Exception
@@ -118,7 +132,7 @@ public class MapperViaParserTest
     }
 
     // // // Misc other tests
-
+    
     @Test
     public void testEscapingUsingMapper() throws Exception
     {
