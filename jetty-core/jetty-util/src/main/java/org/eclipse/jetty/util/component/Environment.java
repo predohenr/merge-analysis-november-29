@@ -16,6 +16,7 @@ package org.eclipse.jetty.util.component;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentSkipListMap;
 
 import org.eclipse.jetty.util.Attributes;
 import org.slf4j.Logger;
