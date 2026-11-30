@@ -87,10 +87,17 @@ public abstract class AbstractEdgeData {
     protected float edgeBothSelectionColor;
     protected float edgeOutSelectionColor;
     protected float edgeInSelectionColor;
-    protected GraphRenderingOptions.EdgeColorMode edgeColorMode;
+    protected GraphRenderingOptions.EdgeColorMode edgeColorMode;<<<<<<< MINE
+public AbstractEdgeData(boolean instanced, boolean usesSecondaryBuffer) {
+        this.startedTime = System.currentTimeMillis();
+        this.instanced = instanced;
+        this.usesSecondaryBuffer = usesSecondaryBuffer;
+    }
+=======
+>>>>>>> YOURS
+
 
     public AbstractEdgeData(final EdgesCallback edgesCallback, boolean instanced, boolean usesSecondaryBuffer) {
-        this.startedTime = System.currentTimeMillis();
         this.edgesCallback = edgesCallback;
         this.instanced = instanced;
         this.usesSecondaryBuffer = usesSecondaryBuffer;
