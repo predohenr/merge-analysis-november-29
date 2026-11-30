@@ -70,6 +70,9 @@ public class StandardScriptFactory implements ScriptFactory, BeanClassLoaderAwar
 	public StandardScriptFactory(String scriptSourceLocator) {
 		this(null, scriptSourceLocator, (Class<?>[]) null);
 	}
+	public StandardScriptFactory(String scriptSourceLocator, Class<?>... scriptInterfaces) {
+		this(null, scriptSourceLocator, scriptInterfaces);
+	}
 
 	/**
 	 * Create a new StandardScriptFactory for the given script source.
@@ -78,9 +81,6 @@ public class StandardScriptFactory implements ScriptFactory, BeanClassLoaderAwar
 	 * @param scriptInterfaces the Java interfaces that the scripted object
 	 * is supposed to implement
 	 */
-	public StandardScriptFactory(String scriptSourceLocator, Class<?>... scriptInterfaces) {
-		this(null, scriptSourceLocator, scriptInterfaces);
-	}
 
 	/**
 	 * Create a new StandardScriptFactory for the given script source.
@@ -92,16 +92,6 @@ public class StandardScriptFactory implements ScriptFactory, BeanClassLoaderAwar
 	public StandardScriptFactory(String scriptEngineName, String scriptSourceLocator) {
 		this(scriptEngineName, scriptSourceLocator, (Class<?>[]) null);
 	}
-
-	/**
-	 * Create a new StandardScriptFactory for the given script source.
-	 * @param scriptEngineName the name of the JSR-223 ScriptEngine to use
-	 * (explicitly given instead of inferred from the script source)
-	 * @param scriptSourceLocator a locator that points to the source of the script.
-	 * Interpreted by the post-processor that actually creates the script.
-	 * @param scriptInterfaces the Java interfaces that the scripted object
-	 * is supposed to implement
-	 */
 	public StandardScriptFactory(
 			@Nullable String scriptEngineName, String scriptSourceLocator, Class<?> @Nullable ... scriptInterfaces) {
 
@@ -110,6 +100,16 @@ public class StandardScriptFactory implements ScriptFactory, BeanClassLoaderAwar
 		this.scriptSourceLocator = scriptSourceLocator;
 		this.scriptInterfaces = scriptInterfaces;
 	}
+
+	/**
+ * Create a new StandardScriptFactory for the given script source.
+ * @param scriptEngineName the name of the JSR-223 ScriptEngine to use
+ * (explicitly given instead of inferred from the script source)
+ * @param scriptSourceLocator a locator that points to the source of the script.
+ * Interpreted by the post-processor that actually creates the script.
+ * @param scriptInterfaces the Java interfaces that the scripted object
+ * is supposed to implement
+ */
 
 
 	@Override
