@@ -28,8 +28,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 import static org.eclipse.jetty.http.CookieCompliance.Violation.ATTRIBUTES;
 import static org.eclipse.jetty.http.CookieCompliance.Violation.ATTRIBUTE_VALUES;
 import static org.eclipse.jetty.http.CookieCompliance.Violation.COMMA_SEPARATOR;
-import static org.eclipse.jetty.http.CookieCompliance.Violation.STRIPPED_QUOTES;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.is;
@@ -37,9 +37,88 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class RFC6265CookieParserTest
-{
+{<<<<<<< MINE
+
+
+  public static class Param
+  {
+    private final String input;
+    private final List<String> expected;
+
+    public Param(String input, String... expected)
+    {
+      this.input = input;
+      this.expected = Arrays.asList(expected);
+    }
+
+    @Override
+    public String toString()
+    {
+      return input + " -> " + expected.toString();
+    }
+  }
+=======
+
+>>>>>>> YOURS<<<<<<< MINE
+@Test
+    public void testRFC2965Single()
+    {
+        String rawCookie = "$Version=\"1\"; Customer=\"WILE_E_COYOTE\"; $Path=\"/acme\"";
+
+        // Test with RFC 2965.
+        TestCookieParser parser = new TestCookieParser(CookieCompliance.RFC2965);
+        List<Cookie> cookies = parser.parseFields(rawCookie);
+
+        assertThat("Cookies.length", cookies.size(), is(1));
+        assertCookie("Cookies[0]", cookies.get(0), "Customer", "WILE_E_COYOTE", 1, "/acme");
+        // There are 2 attributes, so 2 violations, plus 3 violations for stripping quotes.
+        assertThat(parser.violations.size(), is(2 + 3));
+
+        // Same test with RFC6265.
+        parser = new TestCookieParser(CookieCompliance.RFC6265);
+        cookies = parser.parseFields(rawCookie);
+        assertThat("Cookies.length", cookies.size(), is(3));
+        assertCookie("Cookies[0]", cookies.get(0), "$Version", "1", 0, null);
+        assertCookie("Cookies[1]", cookies.get(1), "Customer", "WILE_E_COYOTE", 0, null);
+        assertCookie("Cookies[2]", cookies.get(2), "$Path", "/acme", 0, null);
+
+        // Normal cookies with attributes, so just 3 violations for stripping quotes
+        assertThat(parser.violations.size(), is(3));
+
+        // Same again, but allow attributes which are ignored
+        parser = new TestCookieParser(CookieCompliance.from("RFC6265,ATTRIBUTES"));
+        cookies = parser.parseFields(rawCookie);
+        assertThat("Cookies.length", cookies.size(), is(1));
+        assertCookie("Cookies[0]", cookies.get(0), "Customer", "WILE_E_COYOTE", 0, null);
+
+        // There are 2 attributes, so 2 violations, plus 3 violations for stripping quotes.
+        assertThat(parser.violations.size(), is(2 + 3));
+
+        // Same again, but allow attributes which are not ignored
+        parser = new TestCookieParser(CookieCompliance.from("RFC6265,ATTRIBUTE_VALUES"));
+        cookies = parser.parseFields(rawCookie);
+        assertThat("Cookies.length", cookies.size(), is(1));
+        assertCookie("Cookies[0]", cookies.get(0), "Customer", "WILE_E_COYOTE", 1, "/acme");
+
+        // There are 2 attributes, so 2 violations, plus 3 violations for stripping quotes.
+        assertThat(parser.violations.size(), is(2 + 3));
+
+        // Same test, but with RFC 6265 strict.
+        parser = new TestCookieParser(CookieCompliance.RFC6265_STRICT);
+        cookies = parser.parseFields(rawCookie);
+        assertThat("Cookies.length", cookies.size(), is(3));
+        assertCookie("Cookies[0]", cookies.get(0), "$Version", "\"1\"", 0, null);
+        assertCookie("Cookies[1]", cookies.get(1), "Customer", "\"WILE_E_COYOTE\"", 0, null);
+        assertCookie("Cookies[2]", cookies.get(2), "$Path", "\"/acme\"", 0, null);
+
+        // No violations for the maintained quotes
+        assertThat(parser.violations.size(), is(0));
+    }
+=======
+>>>>>>> YOURS
+
     @Test
-    public void testRFC2965ModeParseObsoleteSingleCookie()
+    public void testRFC2965ModeParseOldSingleCookie()
     {
         // Example field from RFC2109 and RFC2965
         String rawCookie = "$Version=\"1\"; Customer=\"WILE_E_COYOTE\"; $Path=\"/acme\"";
@@ -52,10 +131,7 @@ public class RFC6265CookieParserTest
         List<Cookie> cookies = parser.parseFields(rawCookie);
 
         String[] expectedViolations = {
-            "STRIPPED_QUOTES: 1",
             "ATTRIBUTES: $Version",
-            "STRIPPED_QUOTES: WILE_E_COYOTE",
-            "STRIPPED_QUOTES: /acme",
             "ATTRIBUTES: $Path"
         };
         assertHasViolations(parser, expectedViolations);
@@ -65,7 +141,7 @@ public class RFC6265CookieParserTest
     }
 
     @Test
-    public void testRFC6265ModeParseObsoleteSingleCookie()
+    public void testRFC6265ModeParseOldSingleCookie()
     {
         // Example field from RFC2109 and RFC2965
         String rawCookie = "$Version=\"1\"; Customer=\"WILE_E_COYOTE\"; $Path=\"/acme\"";
@@ -77,8 +153,8 @@ public class RFC6265CookieParserTest
         TestRFC6265CookieParser parser = new TestRFC6265CookieParser(cookieCompliance);
         List<Cookie> cookies = parser.parseFields(rawCookie);
 
-        // Normal cookies, only stripped quote violations.
-        assertThat(parser.violations.size(), is(3));
+        // Normal cookies with attributes, so no violations
+        assertThat(parser.violations.size(), is(0));
 
         assertThat("Cookies.length", cookies.size(), is(3));
         assertCookie("Cookies[0]", cookies.get(0), "$Version", "1", 0, null);
@@ -87,7 +163,7 @@ public class RFC6265CookieParserTest
     }
 
     @Test
-    public void testRFC6265StrictModeParseObsoleteSingleCookie()
+    public void testRFC6265StrictModeParseOldSingleCookie()
     {
         // Example field from RFC2109 and RFC2965
         String rawCookie = "$Version=\"1\"; Customer=\"WILE_E_COYOTE\"; $Path=\"/acme\"";
@@ -95,22 +171,21 @@ public class RFC6265CookieParserTest
         CookieCompliance cookieCompliance = CookieCompliance.RFC6265_STRICT;
         assertFalse(cookieCompliance.allows(ATTRIBUTES));
         assertFalse(cookieCompliance.allows(ATTRIBUTE_VALUES));
-        assertFalse(cookieCompliance.allows(STRIPPED_QUOTES));
 
         TestRFC6265CookieParser parser = new TestRFC6265CookieParser(cookieCompliance);
         List<Cookie> cookies = parser.parseFields(rawCookie);
 
-        // Normal cookies, quoted values.
+        // Normal cookies with attributes, so no violations
         assertThat(parser.violations.size(), is(0));
 
         assertThat("Cookies.length", cookies.size(), is(3));
-        assertCookie("Cookies[0]", cookies.get(0), "$Version", "\"1\"", 0, null);
-        assertCookie("Cookies[1]", cookies.get(1), "Customer", "\"WILE_E_COYOTE\"", 0, null);
-        assertCookie("Cookies[2]", cookies.get(2), "$Path", "\"/acme\"", 0, null);
+        assertCookie("Cookies[0]", cookies.get(0), "$Version", "1", 0, null);
+        assertCookie("Cookies[1]", cookies.get(1), "Customer", "WILE_E_COYOTE", 0, null);
+        assertCookie("Cookies[2]", cookies.get(2), "$Path", "/acme", 0, null);
     }
 
     @Test
-    public void testRFC6265ModeWithAttributesParseObsoleteSingleCookie()
+    public void testRFC6265ModeWithAttributesParseOldSingleCookie()
     {
         // Example field from RFC2109 and RFC2965
         String rawCookie = "$Version=\"1\"; Customer=\"WILE_E_COYOTE\"; $Path=\"/acme\"";
@@ -123,10 +198,7 @@ public class RFC6265CookieParserTest
         List<Cookie> cookies = parser.parseFields(rawCookie);
 
         String[] expectedViolations = {
-            "STRIPPED_QUOTES: 1",
             "ATTRIBUTES: $Version",
-            "STRIPPED_QUOTES: WILE_E_COYOTE",
-            "STRIPPED_QUOTES: /acme",
             "ATTRIBUTES: $Path"
         };
         assertHasViolations(parser, expectedViolations);
@@ -136,7 +208,7 @@ public class RFC6265CookieParserTest
     }
 
     @Test
-    public void testRFC6265ModeWithAttributesAndAttributeValuesParseObsoleteSingleCookie()
+    public void testRFC6265ModeWithAttributesAndAttributeValuesParseOldSingleCookie()
     {
         // Example field from RFC2109 and RFC2965
         String rawCookie = "$Version=\"1\"; Customer=\"WILE_E_COYOTE\"; $Path=\"/acme\"";
@@ -149,10 +221,7 @@ public class RFC6265CookieParserTest
         List<Cookie> cookies = parser.parseFields(rawCookie);
 
         String[] expectedViolations = {
-            "STRIPPED_QUOTES: 1",
             "ATTRIBUTES: $Version",
-            "STRIPPED_QUOTES: WILE_E_COYOTE",
-            "STRIPPED_QUOTES: /acme",
             "ATTRIBUTES: $Path"
         };
         assertHasViolations(parser, expectedViolations);
@@ -162,7 +231,7 @@ public class RFC6265CookieParserTest
     }
 
     @Test
-    public void testRFC6265ModeWithAttributeValuesParseObsoleteSingleCookie()
+    public void testRFC6265ModeWithAttributeValuesParseOldSingleCookie()
     {
         // Example field from RFC2109 and RFC2965
         String rawCookie = "$Version=\"1\"; Customer=\"WILE_E_COYOTE\"; $Path=\"/acme\"";
@@ -175,10 +244,7 @@ public class RFC6265CookieParserTest
         List<Cookie> cookies = parser.parseFields(rawCookie);
 
         String[] expectedViolations = {
-            "STRIPPED_QUOTES: 1",
             "ATTRIBUTES: $Version",
-            "STRIPPED_QUOTES: WILE_E_COYOTE",
-            "STRIPPED_QUOTES: /acme",
             "ATTRIBUTES: $Path"
         };
         assertHasViolations(parser, expectedViolations);
@@ -201,8 +267,6 @@ public class RFC6265CookieParserTest
         List<Cookie> cookies = parser.parseFields(rawCookie);
 
         String[] expectedViolations = {
-            "STRIPPED_QUOTES: WILE_E_COYOTE",
-            "STRIPPED_QUOTES: toon",
             "ATTRIBUTES: $Type",
             "INVALID_COOKIES: $Type"
         };
@@ -213,7 +277,7 @@ public class RFC6265CookieParserTest
     }
 
     @Test
-    public void testRFC2965ModeParseObsoleteDoubleCookie()
+    public void testRFC2965ModeParseOldDoubleCookie()
     {
         // Example from RFC2965
         String rawCookie = "$Version=\"1\"; " +
@@ -227,13 +291,8 @@ public class RFC6265CookieParserTest
         List<Cookie> cookies = cutter.parseFields(rawCookie);
 
         String[] expectedViolations = {
-            "STRIPPED_QUOTES: 1",
             "ATTRIBUTES: $Version",
-            "STRIPPED_QUOTES: WILE_E_COYOTE",
-            "STRIPPED_QUOTES: /acme",
             "ATTRIBUTES: $Path",
-            "STRIPPED_QUOTES: Rocket_Launcher_0001",
-            "STRIPPED_QUOTES: /acme",
             "ATTRIBUTES: $Path",
             };
         assertHasViolations(cutter, expectedViolations);
@@ -244,7 +303,7 @@ public class RFC6265CookieParserTest
     }
 
     @Test
-    public void testRFC6265ModeParseObsoleteDoubleCookie()
+    public void testRFC6265ModeParseOldDoubleCookie()
     {
         // Example from RFC2965
         String rawCookie = "$Version=\"1\"; " +
@@ -258,14 +317,7 @@ public class RFC6265CookieParserTest
         TestRFC6265CookieParser cutter = new TestRFC6265CookieParser(cookieCompliance);
         List<Cookie> cookies = cutter.parseFields(rawCookie);
 
-        String[] expectedViolations = {
-            "STRIPPED_QUOTES: 1",
-            "STRIPPED_QUOTES: WILE_E_COYOTE",
-            "STRIPPED_QUOTES: /acme",
-            "STRIPPED_QUOTES: Rocket_Launcher_0001",
-            "STRIPPED_QUOTES: /acme"
-            };
-        assertHasViolations(cutter, expectedViolations);
+        assertThat("No violations present", cutter.violations, empty());
 
         assertThat("Cookies.length", cookies.size(), is(5));
         assertCookie("Cookies[0]", cookies.get(0), "$Version", "1", 0, null);
@@ -276,7 +328,7 @@ public class RFC6265CookieParserTest
     }
 
     @Test
-    public void testRFC6265StrictModeParseObsoleteDoubleCookie()
+    public void testRFC6265StrictModeParseOldDoubleCookie()
     {
         // Example from RFC2965
         String rawCookie = "$Version=\"1\"; " +
@@ -293,15 +345,15 @@ public class RFC6265CookieParserTest
         assertThat("No violations present", cutter.violations, empty());
 
         assertThat("Cookies.length", cookies.size(), is(5));
-        assertCookie("Cookies[0]", cookies.get(0), "$Version", "\"1\"", 0, null);
-        assertCookie("Cookies[1]", cookies.get(1), "Customer", "\"WILE_E_COYOTE\"", 0, null);
-        assertCookie("Cookies[2]", cookies.get(2), "$Path", "\"/acme\"", 0, null);
-        assertCookie("Cookies[3]", cookies.get(3), "Part_Number", "\"Rocket_Launcher_0001\"", 0, null);
-        assertCookie("Cookies[4]", cookies.get(4), "$Path", "\"/acme\"", 0, null);
+        assertCookie("Cookies[0]", cookies.get(0), "$Version", "1", 0, null);
+        assertCookie("Cookies[1]", cookies.get(1), "Customer", "WILE_E_COYOTE", 0, null);
+        assertCookie("Cookies[2]", cookies.get(2), "$Path", "/acme", 0, null);
+        assertCookie("Cookies[3]", cookies.get(3), "Part_Number", "Rocket_Launcher_0001", 0, null);
+        assertCookie("Cookies[4]", cookies.get(4), "$Path", "/acme", 0, null);
     }
 
     @Test
-    public void testRFC6265ModeWithAttributesParseObsoleteDoubleCookie()
+    public void testRFC6265ModeWithAttributesParseOldDoubleCookie()
     {
         // Example from RFC2965
         String rawCookie = "$Version=\"1\"; " +
@@ -316,13 +368,8 @@ public class RFC6265CookieParserTest
         List<Cookie> cookies = cutter.parseFields(rawCookie);
 
         String[] expectedViolations = {
-            "STRIPPED_QUOTES: 1",
             "ATTRIBUTES: $Version",
-            "STRIPPED_QUOTES: WILE_E_COYOTE",
-            "STRIPPED_QUOTES: /acme",
             "ATTRIBUTES: $Path",
-            "STRIPPED_QUOTES: Rocket_Launcher_0001",
-            "STRIPPED_QUOTES: /acme",
             "ATTRIBUTES: $Path",
             };
         assertHasViolations(cutter, expectedViolations);
@@ -333,7 +380,7 @@ public class RFC6265CookieParserTest
     }
 
     @Test
-    public void testRFC6265ModeWithAttributeValuesParseObsoleteDoubleCookie()
+    public void testRFC6265ModeWithAttributeValuesParseOldDoubleCookie()
     {
         // Example from RFC2965
         String rawCookie = "$Version=\"1\"; " +
@@ -348,13 +395,8 @@ public class RFC6265CookieParserTest
         List<Cookie> cookies = cutter.parseFields(rawCookie);
 
         String[] expectedViolations = {
-            "STRIPPED_QUOTES: 1",
             "ATTRIBUTES: $Version",
-            "STRIPPED_QUOTES: WILE_E_COYOTE",
-            "STRIPPED_QUOTES: /acme",
             "ATTRIBUTES: $Path",
-            "STRIPPED_QUOTES: Rocket_Launcher_0001",
-            "STRIPPED_QUOTES: /acme",
             "ATTRIBUTES: $Path",
             };
         assertHasViolations(cutter, expectedViolations);
@@ -365,28 +407,23 @@ public class RFC6265CookieParserTest
     }
 
     @Test
-    public void testRFC6265ModeWithAttributesAndAttributeValuesParseObsoleteDoubleCookie()
+    public void testRFC6265ModeWithAttributesAndAttributeValuesParseOldDoubleCookie()
     {
         // Example from RFC2965
         String rawCookie = "$Version=\"1\"; " +
             "Customer=\"WILE_E_COYOTE\"; $Path=\"/acme\"; " +
             "Part_Number=\"Rocket_Launcher_0001\"; $Path=\"/acme\"";
 
-        CookieCompliance cookieCompliance = CookieCompliance.from("RFC6265,ATTRIBUTES,ATTRIBUTE_VALUES");
-        assertTrue(cookieCompliance.allows(ATTRIBUTES));
+        CookieCompliance cookieCompliance = CookieCompliance.from("RFC6265,ATTRIBUTE_VALUES");
+        assertFalse(cookieCompliance.allows(ATTRIBUTES));
         assertTrue(cookieCompliance.allows(ATTRIBUTE_VALUES));
 
         TestRFC6265CookieParser cutter = new TestRFC6265CookieParser(cookieCompliance);
         List<Cookie> cookies = cutter.parseFields(rawCookie);
 
         String[] expectedViolations = {
-            "STRIPPED_QUOTES: 1",
             "ATTRIBUTES: $Version",
-            "STRIPPED_QUOTES: WILE_E_COYOTE",
-            "STRIPPED_QUOTES: /acme",
             "ATTRIBUTES: $Path",
-            "STRIPPED_QUOTES: Rocket_Launcher_0001",
-            "STRIPPED_QUOTES: /acme",
             "ATTRIBUTES: $Path",
             };
         assertHasViolations(cutter, expectedViolations);
@@ -396,8 +433,11 @@ public class RFC6265CookieParserTest
         assertCookie("Cookies[1]", cookies.get(1), "Part_Number", "Rocket_Launcher_0001", 1, "/acme");
     }
 
+    /**
+     * Example from RFC2109 and RFC2965
+     */
     @Test
-    public void testRFC2965ParseObsoleteTripleCookie()
+    public void testRFC2965ParseOldTripleCookie()
     {
         // Example from RFC2965
         String rawCookie = "$Version=\"1\"; " +
@@ -413,16 +453,9 @@ public class RFC6265CookieParserTest
         List<Cookie> cookies = cutter.parseFields(rawCookie);
 
         String[] expectedViolations = {
-            "STRIPPED_QUOTES: 1",
             "ATTRIBUTES: $Version",
-            "STRIPPED_QUOTES: WILE_E_COYOTE",
-            "STRIPPED_QUOTES: /acme",
             "ATTRIBUTES: $Path",
-            "STRIPPED_QUOTES: Rocket_Launcher_0001",
-            "STRIPPED_QUOTES: /acme",
             "ATTRIBUTES: $Path",
-            "STRIPPED_QUOTES: FedEx",
-            "STRIPPED_QUOTES: /acme",
             "ATTRIBUTES: $Path"
         };
         assertHasViolations(cutter, expectedViolations);
@@ -433,6 +466,9 @@ public class RFC6265CookieParserTest
         assertCookie("Cookies[2]", cookies.get(2), "Shipping", "FedEx", 1, "/acme");
     }
 
+    /**
+     * Example from RFC2109 and RFC2965
+     */
     @Test
     public void testRFC2965ParsePathExample()
     {
@@ -448,13 +484,8 @@ public class RFC6265CookieParserTest
         List<Cookie> cookies = cutter.parseFields(rawCookie);
 
         String[] expectedViolations = {
-            "STRIPPED_QUOTES: 1",
             "ATTRIBUTES: $Version",
-            "STRIPPED_QUOTES: Riding_Rocket_0023",
-            "STRIPPED_QUOTES: /acme/ammo",
             "ATTRIBUTES: $Path",
-            "STRIPPED_QUOTES: Rocket_Launcher_0001",
-            "STRIPPED_QUOTES: /acme",
             "ATTRIBUTES: $Path"
         };
         assertHasViolations(cutter, expectedViolations);
@@ -464,6 +495,9 @@ public class RFC6265CookieParserTest
         assertCookie("Cookies[1]", cookies.get(1), "Part_Number", "Rocket_Launcher_0001", 1, "/acme");
     }
 
+    /**
+     * Example from RFC2109
+     */
     @Test
     public void testRFC2109CookieSpoofingExample()
     {
@@ -479,11 +513,7 @@ public class RFC6265CookieParserTest
         List<Cookie> cookies = cutter.parseFields(rawCookie);
 
         String[] expectedViolations = {
-            "STRIPPED_QUOTES: 1",
             "ATTRIBUTES: $Version",
-            "STRIPPED_QUOTES: 1234",
-            "STRIPPED_QUOTES: 1111",
-            "STRIPPED_QUOTES: .cracker.edu",
             "ATTRIBUTES: $Domain"
         };
         assertHasViolations(cutter, expectedViolations);
@@ -493,6 +523,9 @@ public class RFC6265CookieParserTest
         assertCookie("Cookies[1]", cookies.get(1), "session_id", "1111", 1, null);
     }
 
+    /**
+     * Example from RFC2965
+     */
     @Test
     public void testRFC2965ParseCookieSpoofingExample()
     {
@@ -504,14 +537,9 @@ public class RFC6265CookieParserTest
         List<Cookie> cookies = cutter.parseFields(rawCookie);
 
         String[] expectedViolations = {
-            "STRIPPED_QUOTES: 1",
             "ATTRIBUTES: $Version",
-            "STRIPPED_QUOTES: 1234",
             "COMMA_SEPARATOR: " + rawCookie,
-            "STRIPPED_QUOTES: 1",
             "ATTRIBUTES: $Version",
-            "STRIPPED_QUOTES: 1111",
-            "STRIPPED_QUOTES: .cracker.edu",
             "ATTRIBUTES: $Domain"
         };
         assertHasViolations(cutter, expectedViolations);
@@ -521,6 +549,9 @@ public class RFC6265CookieParserTest
         assertCookie("Cookies[1]", cookies.get(1), "session_id", "1111", 1, null);
     }
 
+    /**
+     * Example from RFC2965
+     */
     @Test
     public void testRFC6265ParseCookieSpoofingExample()
     {
@@ -532,11 +563,7 @@ public class RFC6265CookieParserTest
         List<Cookie> cookies = cutter.parseFields(rawCookie);
 
         String[] expectedViolations = {
-            "STRIPPED_QUOTES: 1",
-            "STRIPPED_QUOTES: 1234",
-            "INVALID_COOKIES: Illegal character ',' in " + rawCookie,
-            "STRIPPED_QUOTES: 1111",
-            "STRIPPED_QUOTES: .cracker.edu",
+            "INVALID_COOKIES: Illegal character ',' in " + rawCookie
         };
         assertHasViolations(cutter, expectedViolations);
 
@@ -559,13 +586,8 @@ public class RFC6265CookieParserTest
         List<Cookie> cookies = cutter.parseFields(rawCookie);
 
         String[] expectedViolations = {
-            "STRIPPED_QUOTES: 1",
-            "STRIPPED_QUOTES: 1234",
-            "COMMA_SEPARATOR: " + rawCookie,
-            "STRIPPED_QUOTES: 1",
-            "STRIPPED_QUOTES: 1111",
-            "STRIPPED_QUOTES: .cracker.edu",
-            };
+            "COMMA_SEPARATOR: " + rawCookie
+        };
         assertHasViolations(cutter, expectedViolations);
 
         assertThat("Cookies.length", cookies.size(), is(5));
@@ -576,6 +598,9 @@ public class RFC6265CookieParserTest
         assertCookie("Cookies[4]", cookies.get(4), "$Domain", ".cracker.edu", 0, null);
     }
 
+    /**
+     * Example from RFC6265
+     */
     @Test
     public void testRFC6265ParseSidExample()
     {
@@ -591,6 +616,9 @@ public class RFC6265CookieParserTest
         assertCookie("Cookies[0]", cookies.get(0), "SID", "31d4d96e407aad42", 0, null);
     }
 
+    /**
+     * Example from RFC6265
+     */
     @Test
     public void testRFC6265SidLangExample()
     {
@@ -607,6 +635,9 @@ public class RFC6265CookieParserTest
         assertCookie("Cookies[1]", cookies.get(1), "lang", "en-US", 0, null);
     }
 
+    /**
+     * Basic name=value, following RFC6265 rules
+     */
     @Test
     public void testKeyValue()
     {
@@ -624,7 +655,9 @@ public class RFC6265CookieParserTest
 
     /**
      * Basic name=value, following RFC6265 rules.
-     * This shouldn't be seen as a Reserved $NAME from RFC2965, but just a normal name=value cookie.
+     * <p>
+     *     This shouldn't be seen as a Reserved $NAME from RFC2965, but just a normal name=value cookie.
+     * </p>
      */
     @Test
     public void testDollarName()
@@ -641,8 +674,8 @@ public class RFC6265CookieParserTest
     }
 
     /**
-     * Test that the invalid cookie name "testcookie" is ignored because
-     * it is missing the required "=" from the RFC6265 'cookie-pair' ANBF.
+     * Test that the invalid cookie name "testcookie" is ignored because it is missing the required "=" from
+     * the RFC6265 'cookie-pair' ANBF.
      */
     @Test
     public void testMultipleCookies()
@@ -686,20 +719,17 @@ public class RFC6265CookieParserTest
     {
         String rawCookie = "A=\"quotedValue\"";
 
-        TestRFC6265CookieParser cutter = new TestRFC6265CookieParser(CookieCompliance.RFC6265);
-        List<Cookie> cookies = cutter.parseFields(rawCookie);
-        assertThat("Cookies.length", cookies.size(), is(1));
-        assertCookie("Cookies[0]", cookies.get(0), "A", "quotedValue", 0, null);
+        Cookie[] cookies = parseCookieHeaders(CookieCompliance.RFC6265, rawCookie);
+        assertThat("Cookies.length", cookies.length, is(1));
+        assertCookie("Cookies[0]", cookies[0], "A", "quotedValue", 0, null);
 
-        cutter = new TestRFC6265CookieParser(CookieCompliance.RFC6265_QUOTED);
-        cookies = cutter.parseFields(rawCookie);
-        assertThat("Cookies.length", cookies.size(), is(1));
-        assertCookie("Cookies[0]", cookies.get(0), "A", "\"quotedValue\"", 0, null);
+        cookies = parseCookieHeaders(CookieCompliance.RFC6265_QUOTED, rawCookie);
+        assertThat("Cookies.length", cookies.length, is(1));
+        assertCookie("Cookies[0]", cookies[0], "A", "\"quotedValue\"", 0, null);
 
-        cutter = new TestRFC6265CookieParser(CookieCompliance.RFC6265_STRICT);
-        cookies = cutter.parseFields(rawCookie);
-        assertThat("Cookies.length", cookies.size(), is(1));
-        assertCookie("Cookies[0]", cookies.get(0), "A", "\"quotedValue\"", 0, null);
+        cookies = parseCookieHeaders(CookieCompliance.RFC6265_STRICT, rawCookie);
+        assertThat("Cookies.length", cookies.length, is(1));
+        assertCookie("Cookies[0]", cookies[0], "A", "\"quotedValue\"", 0, null);
     }
 
     @Test
@@ -710,10 +740,7 @@ public class RFC6265CookieParserTest
         TestRFC6265CookieParser cutter = new TestRFC6265CookieParser(CookieCompliance.RFC2965);
         List<Cookie> cookies = cutter.parseFields(rawCookie);
 
-        String[] expectedViolations = {
-            "STRIPPED_QUOTES: double\"quote",
-        };
-        assertHasViolations(cutter, expectedViolations);
+        assertThat("No violations present", cutter.violations, empty());
 
         assertThat("Cookies.length", cookies.size(), is(1));
         assertCookie("Cookies[0]", cookies.get(0), "A", "double\"quote", 0, null);
@@ -730,13 +757,29 @@ public class RFC6265CookieParserTest
         String[] expectedViolations = {
             "SPECIAL_CHARS_IN_QUOTES: Character [,] is not allowed - " + rawCookie,
             "SPECIAL_CHARS_IN_QUOTES: Character [ ] is not allowed - " + rawCookie,
-            "SPECIAL_CHARS_IN_QUOTES: Character [;] is not allowed - " + rawCookie,
-            "STRIPPED_QUOTES: , ;",
+            "SPECIAL_CHARS_IN_QUOTES: Character [;] is not allowed - " + rawCookie
         };
         assertHasViolations(cutter, expectedViolations);
 
         assertThat("Cookies.length", cookies.size(), is(1));
         assertCookie("Cookies[0]", cookies.get(0), "A", ", ;", 0, null);
+    }
+
+    @ParameterizedTest
+    @MethodSource("parameters")
+    public void testRFC6265QuotedCookie(Param param)
+    {
+        Cookie[] cookies = parseCookieHeaders(CookieCompliance.RFC6265_QUOTED, param.input);
+
+        assertThat("Cookies.length", cookies.length, is(param.expected.size()));
+        boolean quoted = param.input.contains("\"");
+
+        for (int i = 0; i < cookies.length; i++)
+        {
+            Cookie cookie = cookies[i];
+            String value = cookie.getValue();
+            assertThat(param.expected.get(i), anyOf(is(cookie.getName() + "=" + value), is(cookie.getName() + "=" + QuotedCSV.unquote(value))));
+        }
     }
 
     public static Stream<Arguments> exampleCookies()
@@ -749,9 +792,7 @@ public class RFC6265CookieParserTest
                 NO_VIOLATIONS),
             Arguments.of("A=\"1\"; B=2; C=3",
                 List.of("A=1", "B=2", "C=3"),
-                new String[]{
-                    "STRIPPED_QUOTES: 1",
-                }),
+                NO_VIOLATIONS),
             Arguments.of("A=1 ; B=2; C=3",
                 List.of("A=1", "B=2", "C=3"),
                 new String[]{
@@ -761,8 +802,7 @@ public class RFC6265CookieParserTest
                 List.of("C=3"),
                 new String[]{
                     "INVALID_COOKIES: Illegal character ';' in quoted section in A=\"1; B=2\"; C=3",
-                    "SPACE_IN_VALUES: A=\"1; B=2\"; C=3",
-                    "STRIPPED_QUOTES: 1; B=2",
+                    "SPACE_IN_VALUES: A=\"1; B=2\"; C=3"
                 }),
             Arguments.of("A=\"1; B=2; C=3",
                 List.of(),
@@ -774,20 +814,17 @@ public class RFC6265CookieParserTest
             Arguments.of("A=\"1 B=2\"; C=3",
                 List.of("A=1 B=2", "C=3"),
                 new String[]{
-                    "SPACE_IN_VALUES: A=\"1 B=2\"; C=3",
-                    "STRIPPED_QUOTES: 1 B=2",
+                    "SPACE_IN_VALUES: A=\"1 B=2\"; C=3"
                 }),
             Arguments.of("A=\"\"1; B=2; C=3",
                 List.of("B=2", "C=3"),
                 new String[]{
-                    "INVALID_COOKIES: A=\"\"1; B=2; C=3",
-                    "STRIPPED_QUOTES: ",
+                    "INVALID_COOKIES: A=\"\"1; B=2; C=3"
                 }),
             Arguments.of("A=\"\" ; B=2; C=3",
                 List.of("A=", "B=2", "C=3"),
                 new String[]{
-                    "OPTIONAL_WHITE_SPACE: A=\"\" ; B=2; C=3",
-                    "STRIPPED_QUOTES: ",
+                    "OPTIONAL_WHITE_SPACE: A=\"\" ; B=2; C=3"
                 }),
             Arguments.of("A=1\"\"; B=2; C=3",
                 List.of("B=2", "C=3"),
@@ -812,14 +849,12 @@ public class RFC6265CookieParserTest
             Arguments.of("A=\" 1\"; B=2; C=3",
                 List.of("A= 1", "B=2", "C=3"),
                 new String[]{
-                    "SPACE_IN_VALUES: A=\" 1\"; B=2; C=3",
-                    "STRIPPED_QUOTES:  1",
+                    "SPACE_IN_VALUES: A=\" 1\"; B=2; C=3"
                 }),
             Arguments.of("A=\"1 \"; B=2; C=3",
                 List.of("A=1 ", "B=2", "C=3"),
                 new String[]{
-                    "SPACE_IN_VALUES: A=\"1 \"; B=2; C=3",
-                    "STRIPPED_QUOTES: 1 ",
+                    "SPACE_IN_VALUES: A=\"1 \"; B=2; C=3"
                 }),
             Arguments.of("A=1,; B=2; C=3",
                 List.of("B=2", "C=3"),
@@ -829,8 +864,7 @@ public class RFC6265CookieParserTest
             Arguments.of("A=\"1,\"; B=2; C=3",
                 List.of("B=2", "C=3"),
                 new String[]{
-                    "INVALID_COOKIES: Illegal character ',' in quoted section in A=\"1,\"; B=2; C=3",
-                    "STRIPPED_QUOTES: 1,",
+                    "INVALID_COOKIES: Illegal character ',' in quoted section in A=\"1,\"; B=2; C=3"
                 }),
             Arguments.of("A=\\1; B=2; C=3",
                 List.of("B=2", "C=3"),
@@ -840,8 +874,7 @@ public class RFC6265CookieParserTest
             Arguments.of("A=\"\\1\"; B=2; C=3",
                 List.of("B=2", "C=3"),
                 new String[]{
-                    "INVALID_COOKIES: Illegal character '\\' in quoted section in A=\"\\1\"; B=2; C=3",
-                    "STRIPPED_QUOTES: \\1",
+                    "INVALID_COOKIES: Illegal character '\\' in quoted section in A=\"\\1\"; B=2; C=3"
                 }),
             Arguments.of("A=1\u0007; B=2; C=3",
                 List.of("B=2", "C=3"),
@@ -851,8 +884,7 @@ public class RFC6265CookieParserTest
             Arguments.of("A=\"1\u0007\"; B=2; C=3",
                 List.of("B=2", "C=3"),
                 new String[]{
-                    "INVALID_COOKIES: Illegal character '\u0007' in quoted section in A=\"1\u0007\"; B=2; C=3",
-                    "STRIPPED_QUOTES: 1\u0007",
+                    "INVALID_COOKIES: Illegal character '\u0007' in quoted section in A=\"1\u0007\"; B=2; C=3"
                 }),
             Arguments.of("€",
                 List.of(),
@@ -897,18 +929,6 @@ public class RFC6265CookieParserTest
                 .map(Objects::toString)
                 .collect(Collectors.joining(", ", "[", "]")),
             actualViolations, containsInAnyOrder(expectedViolations));
-    }
-
-    private void assertCookie(String prefix, Cookie cookie,
-                              String expectedName,
-                              String expectedValue,
-                              int expectedVersion,
-                              String expectedPath)
-    {
-        assertThat(prefix + ".name", cookie.getName(), is(expectedName));
-        assertThat(prefix + ".value", cookie.getValue(), is(expectedValue));
-        assertThat(prefix + ".version", cookie.getVersion(), is(expectedVersion));
-        assertThat(prefix + ".path", cookie.getPath(), is(expectedPath));
     }
 
     static class Cookie
@@ -969,16 +989,23 @@ public class RFC6265CookieParserTest
         }
     }
 
+    private void assertCookie(String prefix, Cookie cookie,
+                              String expectedName,
+                              String expectedValue,
+                              int expectedVersion,
+                              String expectedPath)
+    {
+        assertThat(prefix + ".name", cookie.getName(), is(expectedName));
+        assertThat(prefix + ".value", cookie.getValue(), is(expectedValue));
+        assertThat(prefix + ".version", cookie.getVersion(), is(expectedVersion));
+        assertThat(prefix + ".path", cookie.getPath(), is(expectedPath));
+    }
+
     private static class TestRFC6265CookieParser implements ComplianceViolation.Listener, CookieParser.Handler
     {
         private final CookieParser parser;
         private final List<Cookie> cookies = new ArrayList<>();
         private final List<ComplianceViolation.Event> violations = new ArrayList<>();
-
-        private TestRFC6265CookieParser(CookieCompliance compliance)
-        {
-            parser = new RFC6265CookieParser(this, compliance, this);
-        }
 
         @Override
         public void onComplianceViolation(ComplianceViolation.Event event)
