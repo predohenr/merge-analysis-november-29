@@ -1,5 +1,5 @@
 /*
- * Copyright 2002-2025 the original author or authors.
+ * Copyright 2002-2024 the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -33,6 +33,13 @@ import org.springframework.aot.hint.TypeReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
+
+/**
+ * Tests for {@link RegisterReflectionReflectiveProcessor}.
+ *
+ * @author Stephane Nicoll
+ * @since 6.2
+ */
 
 /**
  * Tests for {@link RegisterReflectionReflectiveProcessor}.
@@ -178,7 +185,11 @@ class RegisterReflectionReflectiveProcessorTests {
 
 
 	@RegisterReflection(memberCategories = MemberCategory.INVOKE_DECLARED_CONSTRUCTORS)
-	static class AnnotatedSimplePojo {
+	static class AnnotatedSimplePojo {<<<<<<< MINE
+String test;
+=======
+>>>>>>> YOURS
+
 
 		AnnotatedSimplePojo(String test) {
 		}
