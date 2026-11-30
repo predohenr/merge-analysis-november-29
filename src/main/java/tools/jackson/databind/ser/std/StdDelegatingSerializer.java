@@ -39,11 +39,27 @@ public class StdDelegatingSerializer
 
     @Deprecated
     @Override
-    protected StdDelegatingSerializer withDelegate(Converter<Object,?> converter,
+protected StdDelegatingSerializer withDelegate(Converter<Object,?> converter,
             JavaType delegateType, ValueSerializer<?> delegateSerializer,
             BeanProperty prop)
     {
         ClassUtil.verifyMustOverride(StdDelegatingSerializer.class, this, "withDelegate");
         return new StdDelegatingSerializer(converter, delegateType, delegateSerializer, prop);
+    }<<<<<<< MINE
+=======
+@Override
+    public boolean isEmpty(SerializationContext ctxt, Object value)
+    {
+        Object delegateValue = convertValue(ctxt, value);
+        if (delegateValue == null) {
+            return true;
+        }
+        ValueSerializer<Object> ser = _delegateSerializer;
+        if (ser == null) {
+            ser = _findSerializer(delegateValue, ctxt);
+        }
+        return ser.isEmpty(ctxt, delegateValue);
     }
+>>>>>>> YOURS
+
 }
