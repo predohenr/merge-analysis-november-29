@@ -22,14 +22,14 @@ import com.google.common.util.concurrent.ListenableFuture;
 import lombok.EqualsAndHashCode;
 import net.objecthunter.exp4j.Expression;
 import org.thingsboard.common.util.JacksonUtil;
-import org.thingsboard.common.util.NumberUtils;
 import org.thingsboard.server.actors.TbActorRef;
 import org.thingsboard.server.common.data.cf.CalculatedFieldType;
 import org.thingsboard.server.common.data.cf.configuration.Output;
 import org.thingsboard.server.common.data.id.EntityId;
 import org.thingsboard.server.service.cf.CalculatedFieldResult;
 import org.thingsboard.server.service.cf.TelemetryCalculatedFieldResult;
-
+import org.thingsboard.common.util.NumberUtils;
+import org.thingsboard.server.common.data.cf.configuration.OutputType;
 import java.util.Map;
 
 @EqualsAndHashCode(callSuper = true)
@@ -86,6 +86,30 @@ public class SimpleCalculatedFieldState extends BaseCalculatedFieldState {
     @Override
     public CalculatedFieldType getType() {
         return CalculatedFieldType.SIMPLE;
+    }
+
+    private JsonNode createResultJson(CalculatedFieldCtx ctx, Object result) {
+        Output output = ctx.getOutput();
+        String outputName = output.getName();
+        ObjectNode valuesNode = JacksonUtil.newObjectNode();
+        if (result instanceof Double doubleValue) {
+            valuesNode.put(outputName, doubleValue);
+        } else if (result instanceof Integer integerValue) {
+            valuesNode.put(outputName, integerValue);
+        } else {
+            valuesNode.set(outputName, JacksonUtil.valueToTree(result));
+        }
+        if (output.getType() == OutputType.ATTRIBUTES || !ctx.isUseLatestTs()) {
+            return valuesNode;
+        }
+        long latestTs = getLatestTimestamp();
+        if (latestTs == DEFAULT_LAST_UPDATE_TS) {
+            return valuesNode;
+        }
+        ObjectNode resultNode = JacksonUtil.newObjectNode();
+        resultNode.put("ts", latestTs);
+        resultNode.set("values", valuesNode);
+        return resultNode;
     }
 
 }
