@@ -16,8 +16,6 @@
 
 package org.springframework.boot.build.architecture;
 
-import java.util.Collections;
-
 import org.gradle.api.Plugin;
 import org.gradle.api.Project;
 import org.gradle.api.plugins.JavaPlugin;
@@ -46,23 +44,27 @@ public class ArchitecturePlugin implements Plugin<Project> {
 
 	private void registerTasks(Project project, ArchitectureCheckExtension extension) {
 		JavaPluginExtension javaPluginExtension = project.getExtensions().getByType(JavaPluginExtension.class);
+		List<TaskProvider<ArchitectureCheck>> packageTangleChecks = new ArrayList<>();
 		for (SourceSet sourceSet : javaPluginExtension.getSourceSets()) {
-			registerArchitectureCheck(sourceSet, "java", project).configure((task) -> {
-				task.setClasses(project.files(project.getTasks()
-					.named(sourceSet.getCompileTaskName("java"), JavaCompile.class)
-					.flatMap((compile) -> compile.getDestinationDirectory())));
-				task.getNullMarkedEnabled().set(extension.getNullMarked().getEnabled());
-				task.getNullMarkedIgnoredPackages().set(extension.getNullMarked().getIgnoredPackages());
-			});
-			project.getPlugins()
-				.withId("org.jetbrains.kotlin.jvm",
-						(kotlinPlugin) -> registerArchitectureCheck(sourceSet, "kotlin", project).configure((task) -> {
-							task.setClasses(project.files(project.getTasks()
-								.named(sourceSet.getCompileTaskName("kotlin"), KotlinCompileTool.class)
-								.flatMap((compile) -> compile.getDestinationDirectory())));
-							task.getNullMarkedEnabled().set(false);
-							task.getNullMarkedIgnoredPackages().set(Collections.emptySet());
-						}));
+			TaskProvider<ArchitectureCheck> checkPackageTangles = project.getTasks()
+				.register("checkArchitecture" + StringUtils.capitalize(sourceSet.getName()), ArchitectureCheck.class,
+						(task) -> {
+							task.getSourceSet().set(sourceSet.getName());
+							task.getCompileClasspath().from(sourceSet.getCompileClasspath());
+							task.setClasses(sourceSet.getOutput().getClassesDirs());
+							task.getResourcesDirectory().set(sourceSet.getOutput().getResourcesDir());
+							task.dependsOn(sourceSet.getProcessResourcesTaskName());
+							task.setDescription("Checks the architecture of the classes of the " + sourceSet.getName()
+									+ " source set.");
+							task.setGroup(LifecycleBasePlugin.VERIFICATION_GROUP);
+							task.getNullMarkedEnabled().set(extension.getNullMarked().getEnabled());
+							task.getNullMarkedIgnoredPackages().set(extension.getNullMarked().getIgnoredPackages());
+						});
+			packageTangleChecks.add(checkPackageTangles);
+		}
+		if (!packageTangleChecks.isEmpty()) {
+			TaskProvider<Task> checkTask = project.getTasks().named(LifecycleBasePlugin.CHECK_TASK_NAME);
+			checkTask.configure((check) -> check.dependsOn(packageTangleChecks));
 		}
 	}
 
