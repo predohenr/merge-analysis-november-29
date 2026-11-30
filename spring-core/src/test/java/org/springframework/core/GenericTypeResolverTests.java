@@ -276,10 +276,10 @@ class GenericTypeResolverTests {
 	public static class MySimpleInterfaceType implements MyInterfaceType<String> {
 	}
 
-	public static class MyParameterizedInterfaceType<P> implements MyInterfaceType<Collection<P>> {
+	public class MyParameterizedInterfaceType<P> implements MyInterfaceType<Collection<P>> {
 	}
 
-	public static class MyOptionalInterfaceType extends MyParameterizedInterfaceType<Optional<String>> {
+	public class MyOptionalInterfaceType extends MyParameterizedInterfaceType<Optional<String>> {
 		@Override
 		public Collection<Optional<String>> get() {
 			return super.get();
