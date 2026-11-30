@@ -109,7 +109,57 @@ public class FormTest
             Arguments.of(MAX_FORM_CONTENT_SIZE, MAX_FORM_CONTENT_SIZE, true, HttpStatus.OK_200),
             Arguments.of(MAX_FORM_CONTENT_SIZE, MAX_FORM_CONTENT_SIZE, false, HttpStatus.OK_200)
         );
+    }<<<<<<< MINE
+@ParameterizedTest
+    @MethodSource("formContentSizeScenarios")
+    public void testMaxFormContentSizeExceeded(Integer maxFormContentSize, boolean withContentLength) throws Exception
+    {
+        start(handler ->
+        {
+            if (maxFormContentSize != null)
+                handler.setMaxFormContentSize(maxFormContentSize);
+            return new HttpServlet()
+            {
+                @Override
+                protected void service(HttpServletRequest request, HttpServletResponse response)
+                {
+                    request.getParameterMap();
+                }
+            };
+        });
+
+        byte[] key = "foo=".getBytes(StandardCharsets.US_ASCII);
+        int length = (maxFormContentSize == null || maxFormContentSize < 0)
+            ? ContextHandler.DEFAULT_MAX_FORM_CONTENT_SIZE
+            : maxFormContentSize;
+        // Avoid empty value.
+        length = length + 1;
+        byte[] value = new byte[length];
+        Arrays.fill(value, (byte)'x');
+        AsyncRequestContent content = new AsyncRequestContent(ByteBuffer.wrap(key), ByteBuffer.wrap(value));
+
+        ContentResponse response = client.newRequest("localhost", connector.getLocalPort())
+            .method(HttpMethod.POST)
+            .path(contextPath + servletPath)
+            .headers(headers -> headers.put(HttpHeader.CONTENT_TYPE, MimeTypes.Type.FORM_ENCODED.asString()))
+            .body(content)
+            .onRequestBegin(request ->
+            {
+                if (withContentLength)
+                    content.close();
+            })
+            .onRequestCommit(request ->
+            {
+                if (!withContentLength)
+                    content.close();
+            })
+            .send();
+
+        assertEquals(HttpStatus.BAD_REQUEST_400, response.getStatus());
     }
+=======
+>>>>>>> YOURS
+
 
     @ParameterizedTest
     @MethodSource("formContentSizeScenarios")
