@@ -1168,14 +1168,6 @@ public class ResolvableType implements Serializable {
 		}
 		return forClassWithGenerics(clazz, resolvableGenerics);
 	}
-
-	/**
-	 * Return a {@code ResolvableType} for the specified {@link Class} with pre-declared generics.
-	 * @param clazz the class (or interface) to introspect
-	 * @param generics the generics of the class
-	 * @return a {@code ResolvableType} for the specific class and generics
-	 * @see #forClassWithGenerics(Class, Class...)
-	 */
 	public static ResolvableType forClassWithGenerics(Class<?> clazz, @Nullable ResolvableType @Nullable ... generics) {
 		Assert.notNull(clazz, "Class must not be null");
 		TypeVariable<?>[] variables = clazz.getTypeParameters();
@@ -1192,6 +1184,14 @@ public class ResolvableType implements Serializable {
 		return forType(new SyntheticParameterizedType(clazz, arguments),
 				(generics != null ? new TypeVariablesVariableResolver(variables, generics) : null));
 	}
+
+	/**
+ * Return a {@code ResolvableType} for the specified {@link Class} with pre-declared generics.
+ * @param clazz the class (or interface) to introspect
+ * @param generics the generics of the class
+ * @return a {@code ResolvableType} for the specific class and generics
+ * @see #forClassWithGenerics(Class, Class...)
+ */
 
 	/**
 	 * Return a {@code ResolvableType} for the specified instance. The instance does not
