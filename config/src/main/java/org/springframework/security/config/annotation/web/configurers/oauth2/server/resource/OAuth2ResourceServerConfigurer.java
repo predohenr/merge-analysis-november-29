@@ -376,10 +376,6 @@ public final class OAuth2ResourceServerConfigurer<H extends HttpSecurityBuilder<
 		return http.getSharedObject(AuthenticationManager.class);
 	}
 
-	AuthenticationManagerResolver<HttpServletRequest> getAuthenticationManagerResolver() {
-		return this.authenticationManagerResolver;
-	}
-
 	AuthenticationConverter getAuthenticationConverter() {
 		if (this.authenticationConverter != null) {
 			return this.authenticationConverter;
@@ -395,6 +391,10 @@ public final class OAuth2ResourceServerConfigurer<H extends HttpSecurityBuilder<
 			this.authenticationConverter = new BearerTokenAuthenticationConverter();
 		}
 		return this.authenticationConverter;
+	}
+
+	AuthenticationManagerResolver<HttpServletRequest> getAuthenticationManagerResolver() {
+		return this.authenticationManagerResolver;
 	}
 
 	BearerTokenResolver getBearerTokenResolver() {
