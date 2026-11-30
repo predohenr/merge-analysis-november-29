@@ -41,7 +41,7 @@ class ResultMappingTest {
 
   // Issue 4: column is mandatory on nested queries
   @Test
-  void shouldFailWithAMissingColumnInNestedSelect() {
+  void shouldFailWithAMissingColumnInNetstedSelect() {
     assertThrows(IllegalStateException.class,
         () -> new ResultMapping.Builder(configuration, "prop").nestedQueryId("nested query ID").build());
   }
@@ -58,6 +58,12 @@ class ResultMappingTest {
   void shouldNestedCursorNotRequireForeignColumns() {
     assertNotNull(new ResultMapping.Builder(configuration, "books").jdbcType(JdbcType.CURSOR)
         .nestedResultMapId("bookRM").column("books").build());
+  }
+
+  @Test
+  void shouldFailWithAMissingColumnInNestedSelect() {
+    Assertions.assertThrows(IllegalStateException.class,
+        () -> new ResultMapping.Builder(configuration, "prop").nestedQueryId("nested query ID").build());
   }
 
 }
