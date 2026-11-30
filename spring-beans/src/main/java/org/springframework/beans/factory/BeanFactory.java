@@ -152,26 +152,27 @@ public interface BeanFactory {
 	 * @throws BeansException if the bean could not be obtained
 	 */
 	Object getBean(String name) throws BeansException;
+	Object getBean(String name, @Nullable Object @Nullable ... args) throws BeansException;
 
 	/**
-	 * Return an instance, which may be shared or independent, of the specified bean.
-	 * <p>Behaves the same as {@link #getBean(String)}, but provides a measure of type
-	 * safety by throwing a BeanNotOfRequiredTypeException if the bean is not of the
-	 * required type. This means that ClassCastException can't be thrown on casting
-	 * the result correctly, as can happen with {@link #getBean(String)}.
-	 * <p>Translates aliases back to the corresponding canonical bean name.
-	 * <p>Will ask the parent factory if the bean cannot be found in this factory instance.
-	 * @param name the name of the bean to retrieve
-	 * @param requiredType type the bean must match; can be an interface or superclass
-	 * @return an instance of the bean.
-	 * Note that the return value will never be {@code null}. In case of a stub for
-	 * {@code null} from a factory method having been resolved for the requested bean, a
-	 * {@code BeanNotOfRequiredTypeException} against the NullBean stub will be raised.
-	 * Consider using {@link #getBeanProvider(Class)} for resolving optional dependencies.
-	 * @throws NoSuchBeanDefinitionException if there is no such bean definition
-	 * @throws BeanNotOfRequiredTypeException if the bean is not of the required type
-	 * @throws BeansException if the bean could not be created
-	 */
+ * Return an instance, which may be shared or independent, of the specified bean.
+ * <p>Behaves the same as {@link #getBean(String)}, but provides a measure of type
+ * safety by throwing a BeanNotOfRequiredTypeException if the bean is not of the
+ * required type. This means that ClassCastException can't be thrown on casting
+ * the result correctly, as can happen with {@link #getBean(String)}.
+ * <p>Translates aliases back to the corresponding canonical bean name.
+ * <p>Will ask the parent factory if the bean cannot be found in this factory instance.
+ * @param name the name of the bean to retrieve
+ * @param requiredType type the bean must match; can be an interface or superclass
+ * @return an instance of the bean.
+ * Note that the return value will never be {@code null}. In case of a stub for
+ * {@code null} from a factory method having been resolved for the requested bean, a
+ * {@code BeanNotOfRequiredTypeException} against the NullBean stub will be raised.
+ * Consider using {@link #getBeanProvider(Class)} for resolving optional dependencies.
+ * @throws NoSuchBeanDefinitionException if there is no such bean definition
+ * @throws BeanNotOfRequiredTypeException if the bean is not of the required type
+ * @throws BeansException if the bean could not be created
+ */
 	<T> T getBean(String name, Class<T> requiredType) throws BeansException;
 
 	/**
@@ -190,7 +191,6 @@ public interface BeanFactory {
 	 * @throws BeansException if the bean could not be created
 	 * @since 2.5
 	 */
-	Object getBean(String name, @Nullable Object @Nullable ... args) throws BeansException;
 
 	/**
 	 * Return the bean instance that uniquely matches the given object type, if any.
@@ -207,28 +207,28 @@ public interface BeanFactory {
 	 * @see ListableBeanFactory
 	 */
 	<T> T getBean(Class<T> requiredType) throws BeansException;
+	<T> T getBean(Class<T> requiredType, @Nullable Object @Nullable ... args) throws BeansException;
 
 	/**
-	 * Return an instance, which may be shared or independent, of the specified bean.
-	 * <p>Allows for specifying explicit constructor arguments / factory method arguments,
-	 * overriding the specified default arguments (if any) in the bean definition.
-	 * Note that the provided arguments need to match a specific candidate constructor /
-	 * factory method in the order of declared parameters.
-	 * <p>This method goes into {@link ListableBeanFactory} by-type lookup territory
-	 * but may also be translated into a conventional by-name lookup based on the name
-	 * of the given type. For more extensive retrieval operations across sets of beans,
-	 * use {@link ListableBeanFactory} and/or {@link BeanFactoryUtils}.
-	 * @param requiredType type the bean must match; can be an interface or superclass
-	 * @param args arguments to use when creating a bean instance using explicit arguments
-	 * (only applied when creating a new instance as opposed to retrieving an existing one)
-	 * @return an instance of the bean
-	 * @throws NoSuchBeanDefinitionException if there is no such bean definition
-	 * @throws BeanDefinitionStoreException if arguments have been given but
-	 * the affected bean isn't a prototype
-	 * @throws BeansException if the bean could not be created
-	 * @since 4.1
-	 */
-	<T> T getBean(Class<T> requiredType, @Nullable Object @Nullable ... args) throws BeansException;
+ * Return an instance, which may be shared or independent, of the specified bean.
+ * <p>Allows for specifying explicit constructor arguments / factory method arguments,
+ * overriding the specified default arguments (if any) in the bean definition.
+ * Note that the provided arguments need to match a specific candidate constructor /
+ * factory method in the order of declared parameters.
+ * <p>This method goes into {@link ListableBeanFactory} by-type lookup territory
+ * but may also be translated into a conventional by-name lookup based on the name
+ * of the given type. For more extensive retrieval operations across sets of beans,
+ * use {@link ListableBeanFactory} and/or {@link BeanFactoryUtils}.
+ * @param requiredType type the bean must match; can be an interface or superclass
+ * @param args arguments to use when creating a bean instance using explicit arguments
+ * (only applied when creating a new instance as opposed to retrieving an existing one)
+ * @return an instance of the bean
+ * @throws NoSuchBeanDefinitionException if there is no such bean definition
+ * @throws BeanDefinitionStoreException if arguments have been given but
+ * the affected bean isn't a prototype
+ * @throws BeansException if the bean could not be created
+ * @since 4.1
+ */
 
 	/**
 	 * Return a provider for the specified bean, allowing for lazy on-demand retrieval
