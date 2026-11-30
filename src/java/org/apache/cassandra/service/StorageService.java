@@ -2156,9 +2156,9 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             if (ks != null)
             {
                 AbstractReplicationStrategy strategy = ks.getReplicationStrategy();
-                for (Range<Token> range : ranges)
-                    rangeToEndpointMap.put(range, strategy.calculateNaturalReplicas(range.right, metadata));
-            }
+            for (Range<Token> range : ranges)
+                rangeToEndpointMap.put(range, strategy.calculateNaturalReplicas(range.right, metadata));
+        }
             else
             {
                 throw new IllegalArgumentException("Unknown keyspace " + keyspace);

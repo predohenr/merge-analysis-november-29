@@ -55,7 +55,34 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
 public class ClusterMetadataUpgradeUnexpectedFailureTest extends UpgradeTestBase
-{
+{<<<<<<< MINE
+@Test
+    public void upgradeFailsUnexpectedlyAfterInitiation() throws Throwable
+    {
+        Consumer<UpgradeableCluster.Builder > builderUpdater = builder -> builder.withInstanceInitializer(BBInstaller::installUpgradeVersionBB);
+        new TestCase()
+                .nodes(3)
+                .nodesToUpgrade(1, 2, 3)
+                .withConfig((cfg) -> cfg.with(Feature.NETWORK, Feature.GOSSIP)
+                        .set(Constants.KEY_DTEST_FULL_STARTUP, true))
+                .singleUpgradeToCurrentFrom(v41)
+                .withBuilder(builderUpdater)
+                .setup((cluster) -> {
+                    cluster.schemaChange(withKeyspace("ALTER KEYSPACE %s WITH replication = {'class': 'SimpleStrategy', 'replication_factor':2}"));
+                    cluster.schemaChange("CREATE TABLE " + KEYSPACE + ".tbl (pk int, ck int, v int, PRIMARY KEY (pk, ck))");
+                })
+                .runAfterClusterUpgrade((cluster) -> {
+                    // we injected a BB helper to trigger an unexpected failure on the first attempt at initialization.
+                    // i.e. an exception that must be caught as opposed to a mismatch in metadata or down peer.
+                    cluster.get(1).nodetoolResult("cms", "initialize").asserts().failure().errorContains("Something unexpected went wrong");
+                    // handling the failure should have included cleaning up any state so that another attempt can be
+                    // made, which this time should succeed.
+                    cluster.get(1).nodetoolResult("cms", "initialize").asserts().success();
+                }).run();
+    }
+=======
+>>>>>>> YOURS
+
     @Test
     public void upgradeFailsUnexpectedlyBeforePreInitialize() throws Throwable
     {
@@ -78,7 +105,7 @@ public class ClusterMetadataUpgradeUnexpectedFailureTest extends UpgradeTestBase
             .nodesToUpgrade(1, 2, 3)
             .withConfig((cfg) -> cfg.with(Feature.NETWORK, Feature.GOSSIP)
                                     .set(Constants.KEY_DTEST_FULL_STARTUP, true))
-            .singleUpgradeToCurrentFrom(v50)
+            .upgradesToCurrentFrom(v41)
             .withBuilder(builderUpdater)
             .setup((cluster) -> {
                 BBState.failBeforePreInitialize.set(failBeforePreInit);
