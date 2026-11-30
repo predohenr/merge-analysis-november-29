@@ -36,6 +36,19 @@ import java.util.concurrent.TimeoutException;
  * @author Mitchell Herrijgers
  * @since 4.11.0
  */
+
+/**
+ * Represents a {@link MessageHandlingMember} that wraps another {@link MessageHandlingMember} and enforces a timeout on
+ * the invocation of the wrapped member. It does this by starting a {@link AxonTimeLimitedTask} and completes this upon
+ * completion. When the execution takes too long, it will throw a {@link TimeoutException}.
+ * <p>
+ * If the {@code warningThreshold} is lower than the {@code timeout}, warnings will be logged at the configured
+ * {@code warningInterval} before the timeout is reached.
+ *
+ * @param <T> The type of the target object
+ * @author Mitchell Herrijgers
+ * @since 4.11.0
+ */
 class TimeoutWrappedMessageHandlingMember<T> extends WrappedMessageHandlingMember<T> {
 
     private final int timeout;
@@ -64,6 +77,12 @@ class TimeoutWrappedMessageHandlingMember<T> extends WrappedMessageHandlingMembe
 
     @Override
     public MessageStream<?> handle(Message message, ProcessingContext context, @Nullable T target) {
+        // TODO #3559 - Add timeout logic
+        return super.handle(message, context, target);
+    }<<<<<<< MINE
+=======
+@Override
+    public Object handleSync(Message message, ProcessingContext context, @Nullable T target) throws Exception {
         String taskName = String.format("Message [%s] for handler [%s]",
                                         message.type().name(),
                                         target != null ? target.getClass().getName() : null);
@@ -76,15 +95,17 @@ class TimeoutWrappedMessageHandlingMember<T> extends WrappedMessageHandlingMembe
         );
         task.start();
         try {
-            MessageStream<?> result = super.handle(message, context, target);
+            Object result = super.handleSync(message, context, target);
             task.ensureNoInterruptionWasSwallowed();
             return result;
         } catch (Exception e) {
-            return MessageStream.failed(task.detectInterruptionInsteadOfException(e));
+            throw task.detectInterruptionInsteadOfException(e);
         } finally {
             task.complete();
         }
     }
+>>>>>>> YOURS
+
 
     /**
      * Returns the timeout of the message handler in milliseconds.
