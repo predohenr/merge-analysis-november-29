@@ -38,7 +38,15 @@ public class ElytronOidcClientSubsystemTransformerTestCase extends AbstractSubsy
             ModelTestControllerVersion.EAP_8_0_0, ModelTestControllerVersion.EAP_8_1_0
         );
     }
-    private final ModelTestControllerVersion controllerVersion;
+    private final ModelTestControllerVersion controllerVersion;<<<<<<< MINE
+public ElytronOidcClientSubsystemTransformerTestCase(ModelTestControllerVersion controllerVersion, ModelVersion version) {
+        super(ElytronOidcExtension.SUBSYSTEM_NAME, new ElytronOidcExtension(), ElytronOidcSubsystemSchema.VERSION_2_0_COMMUNITY, ElytronOidcSubsystemSchema.CURRENT.get(Stability.COMMUNITY));
+        this.controllerVersion = controllerVersion;
+        this.modelVersion = version;
+    }
+=======
+>>>>>>> YOURS
+
 
     public ElytronOidcClientSubsystemTransformerTestCase(ModelTestControllerVersion controllerVersion) {
         super(ElytronOidcExtension.SUBSYSTEM_NAME, new ElytronOidcExtension(), CURRENT_SCHEMA, CURRENT_SCHEMA);

@@ -41,7 +41,13 @@ public class OidcTestCase extends AbstractSubsystemSchemaTest<ElytronOidcSubsyst
         return ElytronOidcSubsystemSchema.CURRENT.values();
     }
     private OidcConfigService configService;
-    private KernelServices services = null;
+    private KernelServices services = null;<<<<<<< MINE
+public OidcTestCase() {
+        super(ElytronOidcExtension.SUBSYSTEM_NAME, new ElytronOidcExtension(), ElytronOidcSubsystemSchema.VERSION_2_0_COMMUNITY, ElytronOidcSubsystemSchema.CURRENT.get(Stability.COMMUNITY));
+    }
+=======
+>>>>>>> YOURS
+
 
     public OidcTestCase(ElytronOidcSubsystemSchema schema) {
         super(ElytronOidcExtension.SUBSYSTEM_NAME, new ElytronOidcExtension(), schema, ElytronOidcSubsystemSchema.CURRENT.get(schema.getStability()));
