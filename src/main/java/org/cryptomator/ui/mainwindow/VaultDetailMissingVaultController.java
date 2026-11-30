@@ -3,8 +3,8 @@ package org.cryptomator.ui.mainwindow;
 import org.cryptomator.common.vaults.Vault;
 import org.cryptomator.common.vaults.VaultListManager;
 import org.cryptomator.ui.common.FxController;
-import org.cryptomator.ui.dialogs.Dialogs;
 import org.cryptomator.ui.recoverykey.RecoveryKeyComponent;
+import org.cryptomator.ui.dialogs.Dialogs;
 
 import javax.inject.Inject;
 import javafx.beans.property.ObjectProperty;
@@ -25,20 +25,34 @@ public class VaultDetailMissingVaultController implements FxController {
 	private final ResourceBundle resourceBundle;
 	private final Stage window;
 	private final RecoveryKeyComponent.Factory recoveryKeyWindow;
+
+
+
+	@Inject
+	public VaultDetailMissingVaultController(ObjectProperty<Vault> vault, RemoveVaultComponent.Builder removeVault, ResourceBundle resourceBundle, @MainWindow Stage window, RecoveryKeyComponent.Factory recoveryKeyWindow) {
+		this.vault = vault;
+		this.vaults = vaults;
+		this.resourceBundle = resourceBundle;
+		this.window = window;
+		this.recoveryKeyWindow = recoveryKeyWindow;
+	}
+
+
+
 	private final Dialogs dialogs;
+
+
 
 	@Inject
 	public VaultDetailMissingVaultController(ObjectProperty<Vault> vault, //
 											 ObservableList<Vault> vaults, //
 											 ResourceBundle resourceBundle, //
 											 @MainWindow Stage window, //
-											 Dialogs dialogs, //
-											 RecoveryKeyComponent.Factory recoveryKeyWindow) {
+											 Dialogs dialogs) {
 		this.vault = vault;
 		this.vaults = vaults;
 		this.resourceBundle = resourceBundle;
 		this.window = window;
-		this.recoveryKeyWindow = recoveryKeyWindow;
 		this.dialogs = dialogs;
 	}
 
@@ -53,12 +67,12 @@ public class VaultDetailMissingVaultController implements FxController {
 	}
 
 	@FXML
-	void restoreVaultConfig() {
+	void restoreVaultConfig(){
 		recoveryKeyWindow.create(vault.get(), window).showIsHubVaultDialogWindow();
 	}
 
 	@FXML
-	void restoreMasterkey() {
+	void restoreMasterkey(){
 		recoveryKeyWindow.create(vault.get(), window).showRecoveryKeyRecoverWindow("Recover Masterkey");
 	}
 
