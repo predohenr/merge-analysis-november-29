@@ -73,7 +73,7 @@ public class EnumValuesToWrite
             }
         } else {
             if ((strs = _enumNames) == null) {
-                _enumNames = strs = _fetch(config,
+                _enumNamesLC = strs = _fetch(config,
                         e -> _nameWithStrategy(config, e),
                         false);
             }
@@ -101,7 +101,27 @@ public class EnumValuesToWrite
             }
         }
         return strs;
+    }<<<<<<< MINE
+=======
+public SerializableString fromName(MapperConfig<?> config, Enum<?> en) {
+        SerializableString[] strs;
+        if (config.isEnabled(EnumFeature.WRITE_ENUMS_TO_LOWERCASE)) {
+            if ((strs = _enumNamesLC) == null) {
+                _enumNamesLC = strs = _fetch(config,
+                        e -> _nameWithStrategy(config, e),
+                        true);
+            }
+        } else {
+            if ((strs = _enumNames) == null) {
+                _enumNames = strs = _fetch(config,
+                        e -> _nameWithStrategy(config, e),
+                        false);
+            }
+        }
+        return strs[en.ordinal()];
     }
+>>>>>>> YOURS
+
 
     private String _nameWithStrategy(MapperConfig<?> config, Enum<?> en) {
         String str = en.name();
