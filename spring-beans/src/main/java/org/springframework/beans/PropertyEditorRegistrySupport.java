@@ -98,7 +98,8 @@ public class PropertyEditorRegistrySupport implements PropertyEditorRegistry {
 
 	private boolean configValueEditorsActive = false;
 
-	private @Nullable PropertyEditorRegistrar defaultEditorRegistrar;
+	@Nullable
+	private PropertyEditorRegistrar defaultEditorRegistrar;
 
 	@SuppressWarnings("NullAway.Init")
 	private Map<Class<?>, PropertyEditor> defaultEditors;
