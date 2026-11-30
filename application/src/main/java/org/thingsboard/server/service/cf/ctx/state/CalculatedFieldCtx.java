@@ -54,6 +54,7 @@ import org.thingsboard.server.common.data.tenant.profile.DefaultTenantProfileCon
 import org.thingsboard.server.common.data.util.CollectionsUtil;
 import org.thingsboard.server.common.util.ProtoUtils;
 import org.thingsboard.server.dao.relation.RelationService;
+import org.thingsboard.server.gen.transport.TransportProtos.CalculatedFieldTelemetryMsgProto;
 import org.thingsboard.server.service.cf.ctx.CalculatedFieldEntityCtxId;
 import org.thingsboard.server.service.cf.ctx.state.geofencing.GeofencingCalculatedFieldState;
 import org.thingsboard.server.service.telemetry.AlarmSubscriptionService;
@@ -65,8 +66,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.ScheduledFuture;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 @Data
@@ -82,36 +83,28 @@ public class CalculatedFieldCtx implements Closeable {
     private final Map<String, Argument> arguments;
     private final Map<ReferencedEntityKey, Set<String>> mainEntityArguments;
     private final Map<EntityId, Map<ReferencedEntityKey, Set<String>>> linkedEntityArguments;
-    private final Map<ReferencedEntityKey, Set<String>> dynamicEntityArguments;
+    private final Map<ReferencedEntityKey, String> dynamicEntityArguments;
     private final List<String> argNames;
     private Output output;
     private String expression;
     private boolean useLatestTs;
     private boolean requiresScheduledReevaluation;
-
     private ActorSystemContext systemContext;
     private TbelInvokeService tbelInvokeService;
     private RelationService relationService;
     private AlarmSubscriptionService alarmService;
-
     private Map<String, CalculatedFieldScriptEngine> tbelExpressions;
     private Map<String, ThreadLocal<Expression>> simpleExpressions;
-
     private boolean initialized;
-
     private long maxDataPointsPerRollingArg;
     private long maxStateSize;
     private long maxSingleValueArgumentSize;
-
     private boolean relationQueryDynamicArguments;
     private List<String> mainEntityGeofencingArgumentNames;
     private List<String> linkedEntityAndCurrentOwnerGeofencingArgumentNames;
-
     private long scheduledUpdateIntervalMillis;
-
     private Argument propagationArgument;
     private boolean applyExpressionForResolvedArguments;
-
     public CalculatedFieldCtx(CalculatedField calculatedField,
                               ActorSystemContext systemContext) {
         this.calculatedField = calculatedField;
@@ -139,15 +132,14 @@ public class CalculatedFieldCtx implements Closeable {
                         continue;
                     }
                     if (entry.getValue().hasOwnerSource()) {
-                        dynamicEntityArguments.compute(refKey, (key, existingNames) -> CollectionsUtil.addToSet(existingNames, entry.getKey()));
+                        dynamicEntityArguments.put(refKey, entry.getKey());
                     } else {
-                        mainEntityArguments.compute(refKey, (key, existingNames) -> CollectionsUtil.addToSet(existingNames, entry.getKey()));
+                        mainEntityArguments.put(refKey, entry.getKey());
                     }
                 } else if (refId.equals(calculatedField.getEntityId())) {
-                    mainEntityArguments.compute(refKey, (key, existingNames) -> CollectionsUtil.addToSet(existingNames, entry.getKey()));
+                    mainEntityArguments.put(refKey, entry.getKey());
                 } else {
-                    linkedEntityArguments.computeIfAbsent(refId, key -> new HashMap<>())
-                            .compute(refKey, (key, existingNames) -> CollectionsUtil.addToSet(existingNames, entry.getKey()));
+                    linkedEntityArguments.computeIfAbsent(refId, key -> new HashMap<>()).put(refKey, entry.getKey());
                 }
             }
             this.argNames.addAll(arguments.keySet());
@@ -185,7 +177,6 @@ public class CalculatedFieldCtx implements Closeable {
         this.maxStateSize = systemContext.getApiLimitService().getLimit(tenantId, DefaultTenantProfileConfiguration::getMaxStateSizeInKBytes) * 1024;
         this.maxSingleValueArgumentSize = systemContext.getApiLimitService().getLimit(tenantId, DefaultTenantProfileConfiguration::getMaxSingleValueArgumentSizeInKBytes) * 1024;
     }
-
     public void init() {
         switch (cfType) {
             case SCRIPT -> {
@@ -215,7 +206,6 @@ public class CalculatedFieldCtx implements Closeable {
             }
         }
     }
-
     public double evaluateSimpleExpression(Expression expression, CalculatedFieldState state) {
         for (Map.Entry<String, ArgumentEntry> entry : state.getArguments().entrySet()) {
             try {
@@ -233,11 +223,9 @@ public class CalculatedFieldCtx implements Closeable {
         }
         return expression.evaluate();
     }
-
     public ListenableFuture<Object> evaluateTbelExpression(String expression, CalculatedFieldState state) {
         return evaluateTbelExpression(tbelExpressions.get(expression), state);
     }
-
     public ListenableFuture<Object> evaluateTbelExpression(CalculatedFieldScriptEngine expression, CalculatedFieldState state) {
         Map<String, TbelCfArg> arguments = new LinkedHashMap<>();
         List<Object> args = new ArrayList<>(argNames.size() + 1);
@@ -255,16 +243,13 @@ public class CalculatedFieldCtx implements Closeable {
 
         return expression.executeScriptAsync(args.toArray());
     }
-
     public ScheduledFuture<?> scheduleReevaluation(long delayMs, TbActorRef actorCtx) {
         log.debug("[{}] Scheduling CF reevaluation in {} ms", cfId, delayMs);
         return systemContext.scheduleMsgWithDelay(actorCtx, new CalculatedFieldReevaluateMsg(tenantId, this), delayMs);
     }
-
     private TbelCfArg toTbelArgument(String key, CalculatedFieldState state) {
         return state.getArguments().get(key).toTbelCfArg();
     }
-
     private void initTbelExpression(String expression) {
         if (tbelExpressions == null) {
             tbelExpressions = new HashMap<>();
@@ -279,7 +264,6 @@ public class CalculatedFieldCtx implements Closeable {
             throw new RuntimeException("Failed to init calculated field ctx. Invalid expression syntax.", e);
         }
     }
-
     private void initSimpleExpression(String expression) {
         if (simpleExpressions == null) {
             simpleExpressions = new HashMap<>();
@@ -296,7 +280,6 @@ public class CalculatedFieldCtx implements Closeable {
             throw new RuntimeException("Failed to init calculated field ctx. Invalid expression syntax.");
         }
     }
-
     private CalculatedFieldScriptEngine initEngine(TenantId tenantId, String expression, TbelInvokeService tbelInvokeService) {
         if (tbelInvokeService == null) {
             throw new IllegalArgumentException("TBEL script engine is disabled!");
@@ -312,7 +295,6 @@ public class CalculatedFieldCtx implements Closeable {
                 ctxAndArgNames.toArray(String[]::new)
         );
     }
-
     private boolean isValidExpression(String expression) {
         try {
             MVEL.compileExpression(expression);
@@ -321,130 +303,46 @@ public class CalculatedFieldCtx implements Closeable {
             return false;
         }
     }
-
     public boolean matches(List<AttributeKvEntry> values, AttributeScope scope) {
         return matchesAttributes(mainEntityArguments, values, scope);
     }
-
     public boolean linkMatches(EntityId entityId, List<AttributeKvEntry> values, AttributeScope scope) {
         var map = linkedEntityArguments.get(entityId);
         return map != null && matchesAttributes(map, values, scope);
     }
-
     public boolean matches(List<TsKvEntry> values) {
         return matchesTimeSeries(mainEntityArguments, values);
     }
-
     public boolean linkMatches(EntityId entityId, List<TsKvEntry> values) {
         var map = linkedEntityArguments.get(entityId);
         return map != null && matchesTimeSeries(map, values);
     }
-
     public boolean dynamicSourceMatches(List<TsKvEntry> values) {
         return matchesTimeSeries(dynamicEntityArguments, values);
     }
-
     public boolean dynamicSourceMatches(List<AttributeKvEntry> values, AttributeScope scope) {
         return matchesAttributes(dynamicEntityArguments, values, scope);
     }
-
-    private boolean matchesAttributes(Map<ReferencedEntityKey, Set<String>> argMap, List<AttributeKvEntry> values, AttributeScope scope) {
-        if (argMap.isEmpty() || values.isEmpty()) {
-            return false;
-        }
-
-        for (AttributeKvEntry attrKv : values) {
-            if (argMap.containsKey(new ReferencedEntityKey(attrKv.getKey(), ArgumentType.ATTRIBUTE, scope))) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private boolean matchesTimeSeries(Map<ReferencedEntityKey, Set<String>> argMap, List<TsKvEntry> values) {
-        if (argMap.isEmpty() || values.isEmpty()) {
-            return false;
-        }
-
-        for (TsKvEntry tsKv : values) {
-
-            ReferencedEntityKey latestKey = new ReferencedEntityKey(tsKv.getKey(), ArgumentType.TS_LATEST, null);
-            if (argMap.containsKey(latestKey)) {
-                return true;
-            }
-
-            ReferencedEntityKey rollingKey = new ReferencedEntityKey(tsKv.getKey(), ArgumentType.TS_ROLLING, null);
-            if (argMap.containsKey(rollingKey)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     public boolean matchesKeys(List<String> keys, AttributeScope scope) {
         return matchesAttributesKeys(mainEntityArguments, keys, scope);
     }
-
     public boolean matchesKeys(List<String> keys) {
         return matchesTimeSeriesKeys(mainEntityArguments, keys);
     }
-
     public boolean matchesDynamicSourceKeys(List<String> keys, AttributeScope scope) {
         return matchesAttributesKeys(dynamicEntityArguments, keys, scope);
     }
-
     public boolean matchesDynamicSourceKeys(List<String> keys) {
         return matchesTimeSeriesKeys(dynamicEntityArguments, keys);
     }
-
-    private boolean matchesAttributesKeys(Map<ReferencedEntityKey, Set<String>> argMap, List<String> keys, AttributeScope scope) {
-        if (argMap.isEmpty() || keys.isEmpty()) {
-            return false;
-        }
-
-        for (String key : keys) {
-            ReferencedEntityKey attrKey = new ReferencedEntityKey(key, ArgumentType.ATTRIBUTE, scope);
-            if (argMap.containsKey(attrKey)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private boolean matchesTimeSeriesKeys(Map<ReferencedEntityKey, Set<String>> argMap, List<String> keys) {
-        if (argMap.isEmpty() || keys.isEmpty()) {
-            return false;
-        }
-
-        for (String key : keys) {
-
-            ReferencedEntityKey latestKey = new ReferencedEntityKey(key, ArgumentType.TS_LATEST, null);
-            if (argMap.containsKey(latestKey)) {
-                return true;
-            }
-
-            ReferencedEntityKey rollingKey = new ReferencedEntityKey(key, ArgumentType.TS_ROLLING, null);
-            if (argMap.containsKey(rollingKey)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     public boolean linkMatchesAttrKeys(EntityId entityId, List<String> keys, AttributeScope scope) {
         var map = linkedEntityArguments.get(entityId);
         return map != null && matchesAttributesKeys(map, keys, scope);
     }
-
     public boolean linkMatchesTsKeys(EntityId entityId, List<String> keys) {
         var map = linkedEntityArguments.get(entityId);
         return map != null && matchesTimeSeriesKeys(map, keys);
     }
-
     public boolean dynamicSourceMatches(CalculatedFieldTelemetryMsgProto proto) {
         if (!proto.getTsDataList().isEmpty()) {
             List<TsKvEntry> updatedTelemetry = proto.getTsDataList().stream()
@@ -463,7 +361,6 @@ public class CalculatedFieldCtx implements Closeable {
             return matchesDynamicSourceKeys(proto.getRemovedAttrKeysList(), AttributeScope.valueOf(proto.getScope().name()));
         }
     }
-
     public boolean linkMatches(EntityId entityId, CalculatedFieldTelemetryMsgProto proto) {
         if (!proto.getTsDataList().isEmpty()) {
             List<TsKvEntry> updatedTelemetry = proto.getTsDataList().stream()
@@ -482,9 +379,8 @@ public class CalculatedFieldCtx implements Closeable {
             return linkMatchesAttrKeys(entityId, proto.getRemovedAttrKeysList(), AttributeScope.valueOf(proto.getScope().name()));
         }
     }
-
-    public Map<ReferencedEntityKey, Set<String>> getLinkedAndDynamicArgs(EntityId entityId) {
-        var argNames = new HashMap<ReferencedEntityKey, Set<String>>();
+    public Map<ReferencedEntityKey, String> getLinkedAndDynamicArgs(EntityId entityId) {
+        var argNames = new HashMap<ReferencedEntityKey, String>();
         var linkedArgNames = linkedEntityArguments.get(entityId);
         if (linkedArgNames != null && !linkedArgNames.isEmpty()) {
             argNames.putAll(linkedArgNames);
@@ -494,11 +390,9 @@ public class CalculatedFieldCtx implements Closeable {
         }
         return argNames;
     }
-
     public CalculatedFieldEntityCtxId toCalculatedFieldEntityCtxId() {
         return new CalculatedFieldEntityCtxId(tenantId, cfId, entityId);
     }
-
     public boolean hasContextOnlyChanges(CalculatedFieldCtx other) { // has changes that do not require state reinit and will be picked up by the state on the fly
         if (calculatedField.getConfiguration() instanceof ExpressionBasedCalculatedFieldConfiguration && !Objects.equals(expression, other.expression)) {
             return true;
@@ -520,7 +414,6 @@ public class CalculatedFieldCtx implements Closeable {
         }
         return scheduledUpdateIntervalMillis != other.scheduledUpdateIntervalMillis;
     }
-
     public boolean hasStateChanges(CalculatedFieldCtx other) {
         if (!arguments.equals(other.arguments)) {
             return true;
@@ -537,7 +430,6 @@ public class CalculatedFieldCtx implements Closeable {
         }
         return hasGeofencingZoneGroupConfigurationChanges(other);
     }
-
     private boolean hasGeofencingZoneGroupConfigurationChanges(CalculatedFieldCtx other) {
         if (calculatedField.getConfiguration() instanceof GeofencingCalculatedFieldConfiguration thisConfig
             && other.calculatedField.getConfiguration() instanceof GeofencingCalculatedFieldConfiguration otherConfig) {
@@ -545,11 +437,9 @@ public class CalculatedFieldCtx implements Closeable {
         }
         return false;
     }
-
     private boolean isScheduledUpdateEnabled() {
         return scheduledUpdateIntervalMillis != -1;
     }
-
     public boolean shouldFetchRelationQueryDynamicArgumentsFromDb(CalculatedFieldState state) {
         if (!relationQueryDynamicArguments) {
             return false;
@@ -570,7 +460,6 @@ public class CalculatedFieldCtx implements Closeable {
             default -> false;
         };
     }
-
     @Override
     public void close() {
         try {
@@ -584,15 +473,12 @@ public class CalculatedFieldCtx implements Closeable {
             log.warn("Failed to stop {}", this, e);
         }
     }
-
     public String getSizeExceedsLimitMessage() {
         return "Failed to init CF state. State size exceeds limit of " + (maxStateSize / 1024) + "Kb!";
     }
-
     public boolean hasCurrentOwnerSourceArguments() {
         return !dynamicEntityArguments.isEmpty();
     }
-
     @Override
     public String toString() {
         return "CalculatedFieldCtx{" +
@@ -600,6 +486,73 @@ public class CalculatedFieldCtx implements Closeable {
                ", cfType=" + cfType +
                ", entityId=" + entityId +
                '}';
+    }
+    private boolean matchesAttributes(Map<ReferencedEntityKey, Set<String>> argMap, List<AttributeKvEntry> values, AttributeScope scope) {
+        if (argMap.isEmpty() || values.isEmpty()) {
+            return false;
+        }
+
+        for (AttributeKvEntry attrKv : values) {
+            if (argMap.containsKey(new ReferencedEntityKey(attrKv.getKey(), ArgumentType.ATTRIBUTE, scope))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+    private boolean matchesTimeSeries(Map<ReferencedEntityKey, Set<String>> argMap, List<TsKvEntry> values) {
+        if (argMap.isEmpty() || values.isEmpty()) {
+            return false;
+        }
+
+        for (TsKvEntry tsKv : values) {
+
+            ReferencedEntityKey latestKey = new ReferencedEntityKey(tsKv.getKey(), ArgumentType.TS_LATEST, null);
+            if (argMap.containsKey(latestKey)) {
+                return true;
+            }
+
+            ReferencedEntityKey rollingKey = new ReferencedEntityKey(tsKv.getKey(), ArgumentType.TS_ROLLING, null);
+            if (argMap.containsKey(rollingKey)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+    private boolean matchesAttributesKeys(Map<ReferencedEntityKey, Set<String>> argMap, List<String> keys, AttributeScope scope) {
+        if (argMap.isEmpty() || keys.isEmpty()) {
+            return false;
+        }
+
+        for (String key : keys) {
+            ReferencedEntityKey attrKey = new ReferencedEntityKey(key, ArgumentType.ATTRIBUTE, scope);
+            if (argMap.containsKey(attrKey)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+    private boolean matchesTimeSeriesKeys(Map<ReferencedEntityKey, Set<String>> argMap, List<String> keys) {
+        if (argMap.isEmpty() || keys.isEmpty()) {
+            return false;
+        }
+
+        for (String key : keys) {
+
+            ReferencedEntityKey latestKey = new ReferencedEntityKey(key, ArgumentType.TS_LATEST, null);
+            if (argMap.containsKey(latestKey)) {
+                return true;
+            }
+
+            ReferencedEntityKey rollingKey = new ReferencedEntityKey(key, ArgumentType.TS_ROLLING, null);
+            if (argMap.containsKey(rollingKey)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
 }
