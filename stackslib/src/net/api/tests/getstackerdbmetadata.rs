@@ -23,6 +23,9 @@ use stacks_common::util::secp256k1::MessageSignature;
 use super::test_rpc;
 use crate::net::api::*;
 use crate::net::connection::ConnectionOptions;
+use crate::net::httpcore::{
+    HttpPreambleExtensions as _, RPCRequestHandler, StacksHttp, StacksHttpRequest,
+};
 use crate::net::httpcore::{RPCRequestHandler, StacksHttp, StacksHttpRequest};
 use crate::net::ProtocolFamily;
 
