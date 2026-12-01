@@ -89,9 +89,10 @@ class MockitoBeanOverrideProcessorTests {
 
 		static class TestCase {
 
+			@Nullable
 			@MockitoBean
 			@MockitoSpyBean
-			public @Nullable Integer number;
+			Integer number;
 
 			@MockitoBean(types = Integer.class)
 			String typesNotSupported;
