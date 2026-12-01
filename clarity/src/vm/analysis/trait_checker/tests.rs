@@ -21,8 +21,8 @@ use rstest_reuse::{self, *};
 use stacks_common::types::StacksEpochId;
 
 use crate::vm::analysis::errors::CheckErrors;
-use crate::vm::analysis::{type_check, StaticCheckError};
 use crate::vm::ast::errors::ParseErrorKind;
+use crate::vm::analysis::{type_check, StaticCheckError};
 use crate::vm::ast::{build_ast, parse};
 use crate::vm::database::MemoryBackingStore;
 use crate::vm::tests::test_clarity_versions;
