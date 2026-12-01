@@ -19,9 +19,8 @@ pub mod cost;
 pub mod lexer;
 
 use std::{error, fmt};
-
-pub use analysis::{CheckErrorKind, StaticCheckError};
 pub use ast::{ParseError, ParseErrorKind, ParseResult};
+pub use analysis::{CheckErrorKind, StaticCheckError};
 pub use cost::CostErrors;
 pub use lexer::LexerError;
 #[cfg(feature = "rusqlite")]
