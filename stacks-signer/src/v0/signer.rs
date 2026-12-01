@@ -489,7 +489,6 @@ impl Signer {
                 burn_header_hash,
                 consensus_hash,
                 received_time,
-                parent_burn_block_hash,
             } => {
                 info!("{self}: Received a new burn block event for block height {burn_height}");
                 self.signer_db
@@ -498,7 +497,6 @@ impl Signer {
                         consensus_hash,
                         *burn_height,
                         received_time,
-                        parent_burn_block_hash,
                     )
                     .unwrap_or_else(|e| {
                         error!(
@@ -510,10 +508,7 @@ impl Signer {
                         panic!("{self} Failed to write burn block event to signerdb: {e}");
                     });
                 self.local_state_machine
-                    .bitcoin_block_arrival(&self.signer_db, stacks_client, &self.proposal_config, Some(NewBurnBlock {
-                        burn_block_height: *burn_height,
-                        consensus_hash: *consensus_hash,
-                    }))
+                    .bitcoin_block_arrival(&self.signer_db, stacks_client, &self.proposal_config, Some(*burn_height))
                     .unwrap_or_else(|e| error!("{self}: failed to update local state machine for latest bitcoin block arrival"; "err" => ?e));
                 *sortition_state = None;
             }
