@@ -37,7 +37,10 @@ use crate::vm::database::{
     NonFungibleTokenMetadata,
 };
 use crate::vm::errors::{
-    CheckErrorKind, InterpreterResult as Result, RuntimeErrorType, VmInternalError,
+    CheckErrors, InterpreterResult as Result, RuntimeErrorType, VmInternalError,
+};
+use crate::vm::errors::{
+    CheckErrorKind, InterpreterError, InterpreterResult as Result, RuntimeErrorType,
 };
 use crate::vm::events::*;
 use crate::vm::representations::SymbolicExpression;
@@ -1766,7 +1769,7 @@ impl<'a, 'hooks> GlobalContext<'a, 'hooks> {
                 self.commit()?;
                 Ok(result)
             } else {
-                Err(CheckErrorKind::PublicFunctionMustReturnResponse(Box::new(
+                Err(CheckErrors::PublicFunctionMustReturnResponse(Box::new(
                     TypeSignature::type_of(&result)?,
                 ))
                 .into())

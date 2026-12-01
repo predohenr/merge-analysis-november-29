@@ -38,7 +38,10 @@ use crate::vm::database::structures::{
 };
 use crate::vm::database::{ClarityBackingStore, RollbackWrapper};
 use crate::vm::errors::{
-    CheckErrorKind, Error, InterpreterResult as Result, RuntimeErrorType, VmInternalError,
+    CheckErrors, Error, InterpreterResult as Result, RuntimeErrorType, VmInternalError,
+};
+use crate::vm::errors::{
+    CheckErrorKind, Error, InterpreterError, InterpreterResult as Result, RuntimeErrorType,
 };
 use crate::vm::representations::ClarityName;
 use crate::vm::types::serialization::NONE_SERIALIZATION_LEN;

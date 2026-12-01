@@ -21,7 +21,10 @@ use integer_sqrt::IntegerSquareRoot;
 use crate::vm::costs::cost_functions::ClarityCostFunction;
 use crate::vm::costs::runtime_cost;
 use crate::vm::errors::{
-    check_argument_count, CheckErrorKind, InterpreterResult, RuntimeErrorType, VmInternalError,
+    check_argument_count, CheckErrors, InterpreterResult, RuntimeErrorType, VmInternalError,
+};
+use crate::vm::errors::{
+    check_argument_count, CheckErrorKind, InterpreterError, InterpreterResult, RuntimeErrorType,
 };
 use crate::vm::representations::SymbolicExpression;
 use crate::vm::types::{

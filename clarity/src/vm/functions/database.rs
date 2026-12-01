@@ -22,8 +22,12 @@ use crate::vm::callables::DefineType;
 use crate::vm::costs::cost_functions::ClarityCostFunction;
 use crate::vm::costs::{constants as cost_constants, runtime_cost, CostTracker, MemoryConsumer};
 use crate::vm::errors::{
-    check_argument_count, check_arguments_at_least, CheckErrorKind, InterpreterResult as Result,
+    check_argument_count, check_arguments_at_least, CheckErrors, InterpreterResult as Result,
     RuntimeErrorType, VmInternalError,
+};
+use crate::vm::errors::{
+    check_argument_count, check_arguments_at_least, CheckErrorKind, InterpreterError,
+    InterpreterResult as Result, RuntimeErrorType,
 };
 use crate::vm::representations::{SymbolicExpression, SymbolicExpressionType};
 use crate::vm::types::{

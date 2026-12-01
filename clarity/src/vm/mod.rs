@@ -73,7 +73,10 @@ use crate::vm::costs::{
 // publish the non-generic StacksEpoch form for use throughout module
 pub use crate::vm::database::clarity_db::StacksEpoch;
 use crate::vm::errors::{
-    CheckErrorKind, Error, InterpreterResult as Result, RuntimeErrorType, VmInternalError,
+    CheckErrors, Error, InterpreterResult as Result, RuntimeErrorType, VmInternalError,
+};
+use crate::vm::errors::{
+    CheckErrorKind, Error, InterpreterError, InterpreterResult as Result, RuntimeErrorType,
 };
 use crate::vm::events::StacksTransactionEvent;
 use crate::vm::functions::define::DefineResult;

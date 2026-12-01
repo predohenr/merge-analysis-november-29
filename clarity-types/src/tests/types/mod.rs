@@ -19,7 +19,8 @@ use rstest::rstest;
 use stacks_common::types::StacksEpochId;
 
 use crate::Error;
-use crate::errors::{CheckErrorKind, RuntimeErrorType, VmInternalError};
+use crate::errors::{CheckErrors, RuntimeErrorType, VmInternalError};
+use crate::errors::{CheckErrorKind, InterpreterError, RuntimeErrorType};
 use crate::types::{
     ASCIIData, BuffData, CharType, ListTypeData, MAX_VALUE_SIZE, PrincipalData,
     QualifiedContractIdentifier, SequenceData, SequencedValue as _, StandardPrincipalData,
