@@ -657,13 +657,13 @@ impl core::Renderer for Renderer {
     }
 
     fn allocate_image(
-        &self,
+        &mut self,
         _handle: &core::image::Handle,
         _callback: impl FnOnce(Result<core::image::Allocation, core::image::Error>) + Send + 'static,
     ) {
         #[cfg(feature = "image")]
         self.image_cache
-            .borrow_mut()
+            .get_mut()
             .allocate_image(_handle, _callback);
     }
 
