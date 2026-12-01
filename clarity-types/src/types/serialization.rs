@@ -23,7 +23,8 @@ use stacks_common::util::hash::{hex_bytes, to_hex};
 use stacks_common::util::retry::BoundReader;
 
 use super::{ListTypeData, TupleTypeSignature};
-use crate::errors::{CheckErrorKind, IncomparableError, VmInternalError};
+use crate::errors::{CheckErrors, IncomparableError, VmInternalError};
+use crate::errors::{CheckErrorKind, IncomparableError, InterpreterError};
 use crate::representations::{ClarityName, ContractName, MAX_STRING_LEN};
 use crate::types::{
     BOUND_VALUE_SERIALIZATION_BYTES, BufferLength, CallableData, CharType, MAX_TYPE_DEPTH,

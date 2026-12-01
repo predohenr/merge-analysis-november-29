@@ -37,8 +37,9 @@ pub use self::signatures::{
     ListTypeData, SequenceSubtype, StringSubtype, StringUTF8Length, TupleTypeSignature,
     TypeSignature,
 };
+use crate::errors::{CheckErrors, InterpreterResult as Result, RuntimeErrorType, VmInternalError};
 use crate::errors::{
-    CheckErrorKind, InterpreterResult as Result, RuntimeErrorType, VmInternalError,
+    CheckErrorKind, InterpreterError, InterpreterResult as Result, RuntimeErrorType,
 };
 use crate::representations::{ClarityName, ContractName, SymbolicExpression};
 // use crate::vm::ClarityVersion;

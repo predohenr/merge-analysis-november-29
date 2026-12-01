@@ -18,8 +18,12 @@ use crate::vm::contexts::{Environment, LocalContext};
 use crate::vm::costs::cost_functions::ClarityCostFunction;
 use crate::vm::costs::{runtime_cost, CostTracker, MemoryConsumer};
 use crate::vm::errors::{
-    check_arguments_at_least, CheckErrorKind, EarlyReturnError, InterpreterResult as Result,
+    check_arguments_at_least, CheckErrors, EarlyReturnError, InterpreterResult as Result,
     RuntimeErrorType, VmInternalError,
+};
+use crate::vm::errors::{
+    check_arguments_at_least, CheckErrorKind, EarlyReturnError, InterpreterError,
+    InterpreterResult as Result, RuntimeErrorType,
 };
 use crate::vm::types::{CallableData, OptionalData, ResponseData, TypeSignature, Value};
 use crate::vm::Value::CallableContract;

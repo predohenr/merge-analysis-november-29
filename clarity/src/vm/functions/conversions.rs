@@ -19,7 +19,10 @@ use clarity_types::types::serialization::SerializationError;
 use crate::vm::costs::cost_functions::ClarityCostFunction;
 use crate::vm::costs::runtime_cost;
 use crate::vm::errors::{
-    check_argument_count, CheckErrorKind, InterpreterResult as Result, VmInternalError,
+    check_argument_count, CheckErrors, InterpreterResult as Result, VmInternalError,
+};
+use crate::vm::errors::{
+    check_argument_count, CheckErrorKind, InterpreterError, InterpreterResult as Result,
 };
 use crate::vm::representations::SymbolicExpression;
 use crate::vm::types::signatures::TO_ASCII_MAX_BUFF;

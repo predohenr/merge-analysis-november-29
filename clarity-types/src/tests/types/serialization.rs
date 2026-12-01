@@ -15,7 +15,8 @@
 use std::io::Write;
 
 use crate::Error;
-use crate::errors::{CheckErrorKind, VmInternalError};
+use crate::errors::{CheckErrors, VmInternalError};
+use crate::errors::{CheckErrorKind, InterpreterError};
 use crate::types::serialization::SerializationError;
 use crate::types::{
     ASCIIData, CharType, MAX_VALUE_SIZE, PrincipalData, QualifiedContractIdentifier, SequenceData,
