@@ -100,6 +100,193 @@ def test_unstyle_other_ansi(text, expect):
     assert click.unstyle(text) == expect
 
 
+@pytest.mark.skipif(WIN, reason="Different behavior on windows.")
+def test_prompts_abort(monkeypatch, capsys):
+    def f(_):
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr("click.termui.hidden_prompt_func", f)
+
+    try:
+        click.prompt("Password", hide_input=True)
+    except click.Abort:
+        click.echo("interrupted")
+
+    out, err = capsys.readouterr()
+    assert out == "Password:\ninterrupted\n"
+
+
+@pytest.mark.skipif(WIN, reason="Different behavior on windows.")
+@pytest.mark.parametrize("cat", ["cat", "cat ", "cat "])
+@pytest.mark.parametrize(
+    "test",
+    [
+        # We need lambda here, because pytest will
+        # reuse the parameters, and then the generators
+        # are already used and will not yield anymore
+        ("just text\n", lambda: "just text"),
+        ("iterable\n", lambda: ["itera", "ble"]),
+        ("abcabc\n", lambda: _test_gen_func),
+        ("abcabc\n", lambda: _test_gen_func()),
+        ("012345\n", lambda: (c for c in range(6))),
+    ],
+)
+def test_echo_via_pager(monkeypatch, capfd, cat, test):
+    monkeypatch.setitem(os.environ, "PAGER", cat)
+    monkeypatch.setattr(click._termui_impl, "isatty", lambda x: True)
+
+    expected_output = test[0]
+    test_input = test[1]()
+
+    click.echo_via_pager(test_input)
+
+    out, err = capfd.readouterr()
+    assert out == expected_output
+
+
+@pytest.mark.skipif(WIN, reason="Test too complex to make work windows.")
+def test_echo_writing_to_standard_error(capfd, monkeypatch):
+    def emulate_input(text):
+        """Emulate keyboard input."""
+        monkeypatch.setattr(sys, "stdin", StringIO(text))
+
+    click.echo("Echo to standard output")
+    out, err = capfd.readouterr()
+    assert out == "Echo to standard output\n"
+    assert err == ""
+
+    click.echo("Echo to standard error", err=True)
+    out, err = capfd.readouterr()
+    assert out == ""
+    assert err == "Echo to standard error\n"
+
+    emulate_input("asdlkj\n")
+    click.prompt("Prompt to stdin")
+    out, err = capfd.readouterr()
+    assert out == "Prompt to stdin: "
+    assert err == ""
+
+    emulate_input("asdlkj\n")
+    click.prompt("Prompt to stderr", err=True)
+    out, err = capfd.readouterr()
+    assert out == " "
+    assert err == "Prompt to stderr:"
+
+    emulate_input("y\n")
+    click.confirm("Prompt to stdin")
+    out, err = capfd.readouterr()
+    assert out == "Prompt to stdin [y/N]: "
+    assert err == ""
+
+    emulate_input("y\n")
+    click.confirm("Prompt to stderr", err=True)
+    out, err = capfd.readouterr()
+    assert out == " "
+    assert err == "Prompt to stderr [y/N]:"
+
+    monkeypatch.setattr(click.termui, "isatty", lambda x: True)
+    monkeypatch.setattr(click.termui, "getchar", lambda: " ")
+
+    click.pause("Pause to stdout")
+    out, err = capfd.readouterr()
+    assert out == "Pause to stdout\n"
+    assert err == ""
+
+    click.pause("Pause to stderr", err=True)
+    out, err = capfd.readouterr()
+    assert out == ""
+    assert err == "Pause to stderr\n"
+
+
+@pytest.mark.skipif(WIN, reason="os.chmod() is not fully supported on Windows.")
+@pytest.mark.parametrize("permissions", [0o400, 0o444, 0o600, 0o644])
+def test_open_file_atomic_permissions_existing_file(runner, permissions):
+    with runner.isolated_filesystem():
+        with open("existing.txt", "w") as f:
+            f.write("content")
+        os.chmod("existing.txt", permissions)
+
+        @click.command()
+        @click.argument("filename")
+        def cli(filename):
+            click.open_file(filename, "w", atomic=True).close()
+
+        result = runner.invoke(cli, ["existing.txt"])
+        assert result.exception is None
+        assert stat.S_IMODE(os.stat("existing.txt").st_mode) == permissions
+
+
+@pytest.mark.skipif(WIN, reason="os.stat() is not fully supported on Windows.")
+def test_open_file_atomic_permissions_new_file(runner):
+    with runner.isolated_filesystem():
+
+        @click.command()
+        @click.argument("filename")
+        def cli(filename):
+            click.open_file(filename, "w", atomic=True).close()
+
+        # Create a test file to get the expected permissions for new files
+        # according to the current umask.
+        with open("test.txt", "w"):
+            pass
+        permissions = stat.S_IMODE(os.stat("test.txt").st_mode)
+
+        result = runner.invoke(cli, ["new.txt"])
+        assert result.exception is None
+        assert stat.S_IMODE(os.stat("new.txt").st_mode) == permissions
+
+
+@pytest.mark.parametrize(
+    ("path", "main", "expected"),
+    [
+        ("example.py", None, "example.py"),
+        (str(pathlib.Path("/foo/bar/example.py")), None, "example.py"),
+        ("example", None, "example"),
+        (str(pathlib.Path("example/__main__.py")), "example", "python -m example"),
+        (str(pathlib.Path("example/cli.py")), "example", "python -m example.cli"),
+        (str(pathlib.Path("./example")), "", "example"),
+    ],
+)
+def test_detect_program_name(path, main, expected):
+    assert click.utils._detect_program_name(path, _main=MockMain(main)) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "max_length", "expect"),
+    [
+        pytest.param("", 10, "", id="empty"),
+        pytest.param("123 567 90", 10, "123 567 90", id="equal length, no dot"),
+        pytest.param("123 567 9. aaaa bbb", 10, "123 567 9.", id="sentence < max"),
+        pytest.param("123 567\n\n 9. aaaa bbb", 10, "123 567", id="paragraph < max"),
+        pytest.param("123 567 90123.", 10, "123 567...", id="truncate"),
+        pytest.param("123 5678 xxxxxx", 10, "123...", id="length includes suffix"),
+        pytest.param(
+            "token in ~/.netrc ciao ciao",
+            20,
+            "token in ~/.netrc...",
+            id="ignore dot in word",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "alter",
+    [
+        pytest.param(None, id=""),
+        pytest.param(
+            lambda text: "\n\b\n" + "  ".join(text.split(" ")) + "\n", id="no-wrap mark"
+        ),
+    ],
+)
+def test_make_default_short_help(value, max_length, alter, expect):
+    assert len(expect) <= max_length
+
+    if alter:
+        value = alter(value)
+
+    out = click.utils.make_default_short_help(value, max_length)
+    assert out == expect
+
+
 def test_filename_formatting():
     assert click.format_filename(b"foo.txt") == "foo.txt"
     assert click.format_filename(b"/x/foo.txt") == "/x/foo.txt"
@@ -156,55 +343,11 @@ def test_confirm_repeat(runner):
     assert result.output == "A [y/n]: \nError: invalid input\nA [y/n]: y\n"
 
 
-@pytest.mark.skipif(WIN, reason="Different behavior on windows.")
-def test_prompts_abort(monkeypatch, capsys):
-    def f(_):
-        raise KeyboardInterrupt()
-
-    monkeypatch.setattr("click.termui.hidden_prompt_func", f)
-
-    try:
-        click.prompt("Password", hide_input=True)
-    except click.Abort:
-        click.echo("interrupted")
-
-    out, err = capsys.readouterr()
-    assert out == "Password:\ninterrupted\n"
-
-
 def _test_gen_func():
     yield "a"
     yield "b"
     yield "c"
     yield "abc"
-
-
-@pytest.mark.skipif(WIN, reason="Different behavior on windows.")
-@pytest.mark.parametrize("cat", ["cat", "cat ", "cat "])
-@pytest.mark.parametrize(
-    "test",
-    [
-        # We need lambda here, because pytest will
-        # reuse the parameters, and then the generators
-        # are already used and will not yield anymore
-        ("just text\n", lambda: "just text"),
-        ("iterable\n", lambda: ["itera", "ble"]),
-        ("abcabc\n", lambda: _test_gen_func),
-        ("abcabc\n", lambda: _test_gen_func()),
-        ("012345\n", lambda: (c for c in range(6))),
-    ],
-)
-def test_echo_via_pager(monkeypatch, capfd, cat, test):
-    monkeypatch.setitem(os.environ, "PAGER", cat)
-    monkeypatch.setattr(click._termui_impl, "isatty", lambda x: True)
-
-    expected_output = test[0]
-    test_input = test[1]()
-
-    click.echo_via_pager(test_input)
-
-    out, err = capfd.readouterr()
-    assert out == expected_output
 
 
 def test_echo_color_flag(monkeypatch, capfd):
@@ -246,60 +389,6 @@ def test_prompt_cast_default(capfd, monkeypatch):
     value = click.prompt("value", default="100", type=int)
     capfd.readouterr()
     assert isinstance(value, int)
-
-
-@pytest.mark.skipif(WIN, reason="Test too complex to make work windows.")
-def test_echo_writing_to_standard_error(capfd, monkeypatch):
-    def emulate_input(text):
-        """Emulate keyboard input."""
-        monkeypatch.setattr(sys, "stdin", StringIO(text))
-
-    click.echo("Echo to standard output")
-    out, err = capfd.readouterr()
-    assert out == "Echo to standard output\n"
-    assert err == ""
-
-    click.echo("Echo to standard error", err=True)
-    out, err = capfd.readouterr()
-    assert out == ""
-    assert err == "Echo to standard error\n"
-
-    emulate_input("asdlkj\n")
-    click.prompt("Prompt to stdin")
-    out, err = capfd.readouterr()
-    assert out == "Prompt to stdin: "
-    assert err == ""
-
-    emulate_input("asdlkj\n")
-    click.prompt("Prompt to stderr", err=True)
-    out, err = capfd.readouterr()
-    assert out == " "
-    assert err == "Prompt to stderr:"
-
-    emulate_input("y\n")
-    click.confirm("Prompt to stdin")
-    out, err = capfd.readouterr()
-    assert out == "Prompt to stdin [y/N]: "
-    assert err == ""
-
-    emulate_input("y\n")
-    click.confirm("Prompt to stderr", err=True)
-    out, err = capfd.readouterr()
-    assert out == " "
-    assert err == "Prompt to stderr [y/N]:"
-
-    monkeypatch.setattr(click.termui, "isatty", lambda x: True)
-    monkeypatch.setattr(click.termui, "getchar", lambda: " ")
-
-    click.pause("Pause to stdout")
-    out, err = capfd.readouterr()
-    assert out == "Pause to stdout\n"
-    assert err == ""
-
-    click.pause("Pause to stderr", err=True)
-    out, err = capfd.readouterr()
-    assert out == ""
-    assert err == "Pause to stderr\n"
 
 
 def test_echo_with_capsys(capsys):
@@ -384,44 +473,6 @@ def test_open_file_ignore_no_encoding(runner):
             f.read()
 
 
-@pytest.mark.skipif(WIN, reason="os.chmod() is not fully supported on Windows.")
-@pytest.mark.parametrize("permissions", [0o400, 0o444, 0o600, 0o644])
-def test_open_file_atomic_permissions_existing_file(runner, permissions):
-    with runner.isolated_filesystem():
-        with open("existing.txt", "w") as f:
-            f.write("content")
-        os.chmod("existing.txt", permissions)
-
-        @click.command()
-        @click.argument("filename")
-        def cli(filename):
-            click.open_file(filename, "w", atomic=True).close()
-
-        result = runner.invoke(cli, ["existing.txt"])
-        assert result.exception is None
-        assert stat.S_IMODE(os.stat("existing.txt").st_mode) == permissions
-
-
-@pytest.mark.skipif(WIN, reason="os.stat() is not fully supported on Windows.")
-def test_open_file_atomic_permissions_new_file(runner):
-    with runner.isolated_filesystem():
-
-        @click.command()
-        @click.argument("filename")
-        def cli(filename):
-            click.open_file(filename, "w", atomic=True).close()
-
-        # Create a test file to get the expected permissions for new files
-        # according to the current umask.
-        with open("test.txt", "w"):
-            pass
-        permissions = stat.S_IMODE(os.stat("test.txt").st_mode)
-
-        result = runner.invoke(cli, ["new.txt"])
-        assert result.exception is None
-        assert stat.S_IMODE(os.stat("new.txt").st_mode) == permissions
-
-
 def test_iter_keepopenfile(tmpdir):
     expected = list(map(str, range(10)))
     p = tmpdir.mkdir("testdir").join("testfile")
@@ -448,21 +499,6 @@ class MockMain:
         self.__package__ = package_name
 
 
-@pytest.mark.parametrize(
-    ("path", "main", "expected"),
-    [
-        ("example.py", None, "example.py"),
-        (str(pathlib.Path("/foo/bar/example.py")), None, "example.py"),
-        ("example", None, "example"),
-        (str(pathlib.Path("example/__main__.py")), "example", "python -m example"),
-        (str(pathlib.Path("example/cli.py")), "example", "python -m example.cli"),
-        (str(pathlib.Path("./example")), "", "example"),
-    ],
-)
-def test_detect_program_name(path, main, expected):
-    assert click.utils._detect_program_name(path, _main=MockMain(main)) == expected
-
-
 def test_expand_args(monkeypatch):
     user = os.path.expanduser("~")
     assert user in click.utils._expand_args(["~"])
@@ -473,39 +509,3 @@ def test_expand_args(monkeypatch):
     assert "*.not-found" in click.utils._expand_args(["*.not-found"])
     # a bad glob pattern, such as a pytest identifier, should return itself
     assert click.utils._expand_args(["test.py::test_bad"])[0] == "test.py::test_bad"
-
-
-@pytest.mark.parametrize(
-    ("value", "max_length", "expect"),
-    [
-        pytest.param("", 10, "", id="empty"),
-        pytest.param("123 567 90", 10, "123 567 90", id="equal length, no dot"),
-        pytest.param("123 567 9. aaaa bbb", 10, "123 567 9.", id="sentence < max"),
-        pytest.param("123 567\n\n 9. aaaa bbb", 10, "123 567", id="paragraph < max"),
-        pytest.param("123 567 90123.", 10, "123 567...", id="truncate"),
-        pytest.param("123 5678 xxxxxx", 10, "123...", id="length includes suffix"),
-        pytest.param(
-            "token in ~/.netrc ciao ciao",
-            20,
-            "token in ~/.netrc...",
-            id="ignore dot in word",
-        ),
-    ],
-)
-@pytest.mark.parametrize(
-    "alter",
-    [
-        pytest.param(None, id=""),
-        pytest.param(
-            lambda text: "\n\b\n" + "  ".join(text.split(" ")) + "\n", id="no-wrap mark"
-        ),
-    ],
-)
-def test_make_default_short_help(value, max_length, alter, expect):
-    assert len(expect) <= max_length
-
-    if alter:
-        value = alter(value)
-
-    out = click.utils.make_default_short_help(value, max_length)
-    assert out == expect
