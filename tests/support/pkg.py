@@ -249,6 +249,16 @@ class SaltPkgInstall:
             )
         return version
 
+    @staticmethod
+    def salt_factories_root_dir(system_service: bool = False) -> pathlib.Path:
+        if system_service is False:
+            return None
+        if platform.is_windows():
+            return pathlib.Path("C:\\salt")
+        if platform.is_darwin():
+            return pathlib.Path("/opt/salt")
+        return pathlib.Path("/")
+
     def update_process_path(self):
         # The installer updates the path for the system, but that doesn't
         # make it to this python session, so we need to update that
@@ -414,16 +424,6 @@ class SaltPkgInstall:
         log.debug("python_bin: %s", python_bin)
         log.debug("binary_paths: %s", self.binary_paths)
         log.debug("install_dir: %s", self.install_dir)
-
-    @staticmethod
-    def salt_factories_root_dir(system_service: bool = False) -> pathlib.Path:
-        if system_service is False:
-            return None
-        if platform.is_windows():
-            return pathlib.Path("C:\\salt")
-        if platform.is_darwin():
-            return pathlib.Path("/opt/salt")
-        return pathlib.Path("/")
 
     def _check_retcode(self, ret):
         """
