@@ -204,6 +204,20 @@ class Token(models.Model):
         """
         return self.enabled and not self.is_expired
 
+    @classmethod
+    def generate_key(cls):
+        """
+        Generate and return a random alphanumeric key for v2 tokens.
+        """
+        return cls.generate(length=TOKEN_KEY_LENGTH)
+
+    @staticmethod
+    def generate(length=TOKEN_DEFAULT_LENGTH):
+        """
+        Generate and return a random token value of the given length.
+        """
+        return ''.join(secrets.choice(TOKEN_CHARSET) for _ in range(length))
+
     def get_auth_header_prefix(self):
         """
         Return the HTTP Authorization header prefix for this token.
@@ -254,20 +268,6 @@ class Token(models.Model):
             self.token = self.generate()
 
         return super().save(*args, **kwargs)
-
-    @classmethod
-    def generate_key(cls):
-        """
-        Generate and return a random alphanumeric key for v2 tokens.
-        """
-        return cls.generate(length=TOKEN_KEY_LENGTH)
-
-    @staticmethod
-    def generate(length=TOKEN_DEFAULT_LENGTH):
-        """
-        Generate and return a random token value of the given length.
-        """
-        return ''.join(secrets.choice(TOKEN_CHARSET) for _ in range(length))
 
     def update_digest(self):
         """
