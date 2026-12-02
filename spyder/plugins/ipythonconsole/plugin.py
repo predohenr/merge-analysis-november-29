@@ -10,8 +10,8 @@ IPython Console plugin based on QtConsole.
 
 # Standard library imports
 import sys
-from typing import List, Optional
 from functools import cached_property
+from typing import List, Optional
 
 # Third party imports
 from qtpy.QtCore import Signal
