@@ -1556,6 +1556,113 @@ class Corpus(typing.Generic[T_co]):
         """The test split as a :class:`torch.utils.data.Dataset` object."""
         return self._test
 
+    @staticmethod
+    def _filter_long_sentences(dataset, max_charlength: int) -> Dataset:
+        # find out empty sentence indices
+        empty_sentence_indices = []
+        non_empty_sentence_indices = []
+
+        for index, sentence in Tqdm.tqdm(enumerate(_iter_dataset(dataset))):
+            if len(sentence.to_plain_string()) > max_charlength:
+                empty_sentence_indices.append(index)
+            else:
+                non_empty_sentence_indices.append(index)
+
+        # create subset of non-empty sentence indices
+        subset = Subset(dataset, non_empty_sentence_indices)
+
+        return subset
+
+    @staticmethod
+    def _filter_empty_sentences(dataset) -> Dataset:
+        # find out empty sentence indices
+        empty_sentence_indices = []
+        non_empty_sentence_indices = []
+
+        for index, sentence in enumerate(_iter_dataset(dataset)):
+            if len(sentence) == 0:
+                empty_sentence_indices.append(index)
+            else:
+                non_empty_sentence_indices.append(index)
+
+        # create subset of non-empty sentence indices
+        subset = Subset(dataset, non_empty_sentence_indices)
+
+        return subset
+
+    @staticmethod
+    def _downsample_to_proportion(dataset: Dataset, proportion: float, random_seed: Optional[int] = None) -> Subset:
+        sampled_size: int = round(_len_dataset(dataset) * proportion)
+        splits = randomly_split_into_two_datasets(dataset, sampled_size, random_seed=random_seed)
+        return splits[0]
+
+    @staticmethod
+    def _obtain_statistics_for(sentences, name, tag_type) -> dict:
+        if len(sentences) == 0:
+            return {}
+
+        classes_to_count = Corpus._count_sentence_labels(sentences)
+        tags_to_count = Corpus._count_token_labels(sentences, tag_type)
+        tokens_per_sentence = Corpus._get_tokens_per_sentence(sentences)
+
+        label_size_dict = dict(classes_to_count)
+        tag_size_dict = dict(tags_to_count)
+
+        return {
+            "dataset": name,
+            "total_number_of_documents": len(sentences),
+            "number_of_documents_per_class": label_size_dict,
+            "number_of_tokens_per_tag": tag_size_dict,
+            "number_of_tokens": {
+                "total": sum(tokens_per_sentence),
+                "min": min(tokens_per_sentence),
+                "max": max(tokens_per_sentence),
+                "avg": sum(tokens_per_sentence) / len(sentences),
+            },
+        }
+
+    @staticmethod
+    def _get_tokens_per_sentence(sentences: Iterable[Sentence]) -> list[int]:
+        return [len(x.tokens) for x in sentences]
+
+    @staticmethod
+    def _count_sentence_labels(sentences: Iterable[Sentence]) -> defaultdict[str, int]:
+        label_count: defaultdict[str, int] = defaultdict(lambda: 0)
+        for sent in sentences:
+            for label in sent.labels:
+                label_count[label.value] += 1
+        return label_count
+
+    @staticmethod
+    def _count_token_labels(sentences: Iterable[Sentence], label_type: str) -> defaultdict[str, int]:
+        label_count: defaultdict[str, int] = defaultdict(lambda: 0)
+        for sent in sentences:
+            for token in sent.tokens:
+                if label_type in token.annotation_layers:
+                    label = token.get_label(label_type)
+                    label_count[label.value] += 1
+        return label_count
+
+    @deprecated(version="0.8", reason="Use 'make_label_dictionary' instead.")
+    def make_tag_dictionary(self, tag_type: str) -> Dictionary:
+        """Create a tag dictionary of a given label type.
+
+        Args:
+            tag_type: the label type to gather the tag labels
+
+        Returns:
+            A Dictionary containing the labeled tags, including "O" and "<START>" and "<STOP>"
+
+        """
+        tag_dictionary: Dictionary = Dictionary(add_unk=False)
+        tag_dictionary.add_item("O")
+        for sentence in _iter_dataset(self.get_all_sentences()):
+            for token in sentence.tokens:
+                tag_dictionary.add_item(token.get_label(tag_type).value)
+        tag_dictionary.add_item("<START>")
+        tag_dictionary.add_item("<STOP>")
+        return tag_dictionary
+
     def downsample(
         self,
         percentage: float = 0.1,
@@ -1623,40 +1730,6 @@ class Corpus(typing.Generic[T_co]):
             self._dev = Corpus._filter_long_sentences(self._dev, max_charlength)
         log.info(self)
 
-    @staticmethod
-    def _filter_long_sentences(dataset, max_charlength: int) -> Dataset:
-        # find out empty sentence indices
-        empty_sentence_indices = []
-        non_empty_sentence_indices = []
-
-        for index, sentence in Tqdm.tqdm(enumerate(_iter_dataset(dataset))):
-            if len(sentence.to_plain_string()) > max_charlength:
-                empty_sentence_indices.append(index)
-            else:
-                non_empty_sentence_indices.append(index)
-
-        # create subset of non-empty sentence indices
-        subset = Subset(dataset, non_empty_sentence_indices)
-
-        return subset
-
-    @staticmethod
-    def _filter_empty_sentences(dataset) -> Dataset:
-        # find out empty sentence indices
-        empty_sentence_indices = []
-        non_empty_sentence_indices = []
-
-        for index, sentence in enumerate(_iter_dataset(dataset)):
-            if len(sentence) == 0:
-                empty_sentence_indices.append(index)
-            else:
-                non_empty_sentence_indices.append(index)
-
-        # create subset of non-empty sentence indices
-        subset = Subset(dataset, non_empty_sentence_indices)
-
-        return subset
-
     def make_vocab_dictionary(self, max_tokens: int = -1, min_freq: int = 1) -> Dictionary:
         """Creates a :class:`Dictionary` of all tokens contained in the corpus.
 
@@ -1698,12 +1771,6 @@ class Corpus(typing.Generic[T_co]):
         tokens = [token for sublist in tokens for token in sublist]
         return [t.text for t in tokens]
 
-    @staticmethod
-    def _downsample_to_proportion(dataset: Dataset, proportion: float, random_seed: Optional[int] = None) -> Subset:
-        sampled_size: int = round(_len_dataset(dataset) * proportion)
-        splits = randomly_split_into_two_datasets(dataset, sampled_size, random_seed=random_seed)
-        return splits[0]
-
     def obtain_statistics(self, label_type: Optional[str] = None, pretty_print: bool = True) -> Union[dict, str]:
         """Print statistics about the corpus, including the length of the sentences and the labels in the corpus.
 
@@ -1727,53 +1794,6 @@ class Corpus(typing.Generic[T_co]):
 
             return json.dumps(json_data, indent=4)
         return json_data
-
-    @staticmethod
-    def _obtain_statistics_for(sentences, name, tag_type) -> dict:
-        if len(sentences) == 0:
-            return {}
-
-        classes_to_count = Corpus._count_sentence_labels(sentences)
-        tags_to_count = Corpus._count_token_labels(sentences, tag_type)
-        tokens_per_sentence = Corpus._get_tokens_per_sentence(sentences)
-
-        label_size_dict = dict(classes_to_count)
-        tag_size_dict = dict(tags_to_count)
-
-        return {
-            "dataset": name,
-            "total_number_of_documents": len(sentences),
-            "number_of_documents_per_class": label_size_dict,
-            "number_of_tokens_per_tag": tag_size_dict,
-            "number_of_tokens": {
-                "total": sum(tokens_per_sentence),
-                "min": min(tokens_per_sentence),
-                "max": max(tokens_per_sentence),
-                "avg": sum(tokens_per_sentence) / len(sentences),
-            },
-        }
-
-    @staticmethod
-    def _get_tokens_per_sentence(sentences: Iterable[Sentence]) -> list[int]:
-        return [len(x.tokens) for x in sentences]
-
-    @staticmethod
-    def _count_sentence_labels(sentences: Iterable[Sentence]) -> defaultdict[str, int]:
-        label_count: defaultdict[str, int] = defaultdict(lambda: 0)
-        for sent in sentences:
-            for label in sent.labels:
-                label_count[label.value] += 1
-        return label_count
-
-    @staticmethod
-    def _count_token_labels(sentences: Iterable[Sentence], label_type: str) -> defaultdict[str, int]:
-        label_count: defaultdict[str, int] = defaultdict(lambda: 0)
-        for sent in sentences:
-            for token in sent.tokens:
-                if label_type in token.annotation_layers:
-                    label = token.get_label(label_type)
-                    label_count[label.value] += 1
-        return label_count
 
     def __str__(self) -> str:
         return f"Corpus: {_len_dataset(self.train) if self.train else 0} train + {_len_dataset(self.dev) if self.dev else 0} dev + {_len_dataset(self.test) if self.test else 0} test sentences"
@@ -2003,26 +2023,6 @@ class Corpus(typing.Generic[T_co]):
         if self.test:
             parts.append(self.test)
         return ConcatDataset(parts)
-
-    @deprecated(version="0.8", reason="Use 'make_label_dictionary' instead.")
-    def make_tag_dictionary(self, tag_type: str) -> Dictionary:
-        """Create a tag dictionary of a given label type.
-
-        Args:
-            tag_type: the label type to gather the tag labels
-
-        Returns:
-            A Dictionary containing the labeled tags, including "O" and "<START>" and "<STOP>"
-
-        """
-        tag_dictionary: Dictionary = Dictionary(add_unk=False)
-        tag_dictionary.add_item("O")
-        for sentence in _iter_dataset(self.get_all_sentences()):
-            for token in sentence.tokens:
-                tag_dictionary.add_item(token.get_label(tag_type).value)
-        tag_dictionary.add_item("<START>")
-        tag_dictionary.add_item("<STOP>")
-        return tag_dictionary
 
 
 class MultiCorpus(Corpus):
