@@ -115,6 +115,14 @@ class QRCode(Generic[GenericImage]):
         _check_mask_pattern(pattern)
         self._mask_pattern = pattern
 
+    @overload
+    def make_image(self, image_factory: None = None, **kwargs) -> GenericImage: ...
+
+    @overload
+    def make_image(
+        self, image_factory: type[GenericImageLocal] | None = None, **kwargs
+    ) -> GenericImageLocal: ...
+
     def clear(self):
         """
         Reset the internal data.
@@ -320,14 +328,6 @@ class QRCode(Generic[GenericImage]):
                 out.write("\x1b[0m")
             out.write("\n")
         out.flush()
-
-    @overload
-    def make_image(self, image_factory: None = None, **kwargs) -> GenericImage: ...
-
-    @overload
-    def make_image(
-        self, image_factory: type[GenericImageLocal] | None = None, **kwargs
-    ) -> GenericImageLocal: ...
 
     def make_image(self, image_factory=None, **kwargs):
         """
