@@ -90,6 +90,312 @@ class Set(Basic, EvalfMixin):
     def is_EmptySet(self):
         return None
 
+    @staticmethod
+    def _infimum_key(expr):
+        """
+        Return infimum (if possible) else S.Infinity.
+        """
+        try:
+            infimum = expr.inf
+            assert infimum.is_comparable
+            infimum = infimum.evalf()  # issue #18505
+        except (NotImplementedError,
+                AttributeError, AssertionError, ValueError):
+            infimum = S.Infinity
+        return infimum
+
+    @property
+    def inf(self):
+        """
+        The infimum of ``self``.
+
+        Examples
+        ========
+
+        >>> from sympy import Interval, Union
+        >>> Interval(0, 1).inf
+        0
+        >>> Union(Interval(0, 1), Interval(2, 3)).inf
+        0
+
+        """
+        return self._inf
+
+    @property
+    def _inf(self):
+        raise NotImplementedError("(%s)._inf" % self)
+
+    @property
+    def sup(self):
+        """
+        The supremum of ``self``.
+
+        Examples
+        ========
+
+        >>> from sympy import Interval, Union
+        >>> Interval(0, 1).sup
+        1
+        >>> Union(Interval(0, 1), Interval(2, 3)).sup
+        3
+
+        """
+        return self._sup
+
+    @property
+    def _sup(self):
+        raise NotImplementedError("(%s)._sup" % self)
+
+    @property
+    def measure(self):
+        """
+        The (Lebesgue) measure of ``self``.
+
+        Examples
+        ========
+
+        >>> from sympy import Interval, Union
+        >>> Interval(0, 1).measure
+        1
+        >>> Union(Interval(0, 1), Interval(2, 3)).measure
+        2
+
+        """
+        return self._measure
+
+    @property
+    def kind(self):
+        """
+        The kind of a Set
+
+        Explanation
+        ===========
+
+        Any :class:`Set` will have kind :class:`SetKind` which is
+        parametrised by the kind of the elements of the set. For example
+        most sets are sets of numbers and will have kind
+        ``SetKind(NumberKind)``. If elements of sets are different in kind than
+        their kind will ``SetKind(UndefinedKind)``. See
+        :class:`sympy.core.kind.Kind` for an explanation of the kind system.
+
+        Examples
+        ========
+
+        >>> from sympy import Interval, Matrix, FiniteSet, EmptySet, ProductSet, PowerSet
+
+        >>> FiniteSet(Matrix([1, 2])).kind
+        SetKind(MatrixKind(NumberKind))
+
+        >>> Interval(1, 2).kind
+        SetKind(NumberKind)
+
+        >>> EmptySet.kind
+        SetKind()
+
+        A :class:`sympy.sets.powerset.PowerSet` is a set of sets:
+
+        >>> PowerSet({1, 2, 3}).kind
+        SetKind(SetKind(NumberKind))
+
+        A :class:`ProductSet` represents the set of tuples of elements of
+        other sets. Its kind is :class:`sympy.core.containers.TupleKind`
+        parametrised by the kinds of the elements of those sets:
+
+        >>> p = ProductSet(FiniteSet(1, 2), FiniteSet(3, 4))
+        >>> list(p)
+        [(1, 3), (2, 3), (1, 4), (2, 4)]
+        >>> p.kind
+        SetKind(TupleKind(NumberKind, NumberKind))
+
+        When all elements of the set do not have same kind, the kind
+        will be returned as ``SetKind(UndefinedKind)``:
+
+        >>> FiniteSet(0, Matrix([1, 2])).kind
+        SetKind(UndefinedKind)
+
+        The kind of the elements of a set are given by the ``element_kind``
+        attribute of ``SetKind``:
+
+        >>> Interval(1, 2).kind.element_kind
+        NumberKind
+
+        See Also
+        ========
+
+        NumberKind
+        sympy.core.kind.UndefinedKind
+        sympy.core.containers.TupleKind
+        MatrixKind
+        sympy.matrices.expressions.sets.MatrixSet
+        sympy.sets.conditionset.ConditionSet
+        Rationals
+        Naturals
+        Integers
+        sympy.sets.fancysets.ImageSet
+        sympy.sets.fancysets.Range
+        sympy.sets.fancysets.ComplexRegion
+        sympy.sets.powerset.PowerSet
+        sympy.sets.sets.ProductSet
+        sympy.sets.sets.Interval
+        sympy.sets.sets.Union
+        sympy.sets.sets.Intersection
+        sympy.sets.sets.Complement
+        sympy.sets.sets.EmptySet
+        sympy.sets.sets.UniversalSet
+        sympy.sets.sets.FiniteSet
+        sympy.sets.sets.SymmetricDifference
+        sympy.sets.sets.DisjointUnion
+        """
+        return self._kind()
+
+    @property
+    def boundary(self):
+        """
+        The boundary or frontier of a set.
+
+        Explanation
+        ===========
+
+        A point x is on the boundary of a set S if
+
+        1.  x is in the closure of S.
+            I.e. Every neighborhood of x contains a point in S.
+        2.  x is not in the interior of S.
+            I.e. There does not exist an open set centered on x contained
+            entirely within S.
+
+        There are the points on the outer rim of S.  If S is open then these
+        points need not actually be contained within S.
+
+        For example, the boundary of an interval is its start and end points.
+        This is true regardless of whether or not the interval is open.
+
+        Examples
+        ========
+
+        >>> from sympy import Interval
+        >>> Interval(0, 1).boundary
+        {0, 1}
+        >>> Interval(0, 1, True, False).boundary
+        {0, 1}
+        """
+        return self._boundary
+
+    @property
+    def is_open(self):
+        """
+        Property method to check whether a set is open.
+
+        Explanation
+        ===========
+
+        A set is open if and only if it has an empty intersection with its
+        boundary. In particular, a subset A of the reals is open if and only
+        if each one of its points is contained in an open interval that is a
+        subset of A.
+
+        Examples
+        ========
+        >>> from sympy import S
+        >>> S.Reals.is_open
+        True
+        >>> S.Rationals.is_open
+        False
+        """
+        return Intersection(self, self.boundary).is_empty
+
+    @property
+    def is_closed(self):
+        """
+        A property method to check whether a set is closed.
+
+        Explanation
+        ===========
+
+        A set is closed if its complement is an open set. The closedness of a
+        subset of the reals is determined with respect to R and its standard
+        topology.
+
+        Examples
+        ========
+        >>> from sympy import Interval
+        >>> Interval(0, 1).is_closed
+        True
+        """
+        return self.boundary.is_subset(self)
+
+    @property
+    def closure(self):
+        """
+        Property method which returns the closure of a set.
+        The closure is defined as the union of the set itself and its
+        boundary.
+
+        Examples
+        ========
+        >>> from sympy import S, Interval
+        >>> S.Reals.closure
+        Reals
+        >>> Interval(0, 1).closure
+        Interval(0, 1)
+        """
+        return self + self.boundary
+
+    @property
+    def interior(self):
+        """
+        Property method which returns the interior of a set.
+        The interior of a set S consists all points of S that do not
+        belong to the boundary of S.
+
+        Examples
+        ========
+        >>> from sympy import Interval
+        >>> Interval(0, 1).interior
+        Interval.open(0, 1)
+        >>> Interval(0, 1).boundary.interior
+        EmptySet
+        """
+        return self - self.boundary
+
+    @property
+    def _boundary(self):
+        raise NotImplementedError()
+
+    @property
+    def _measure(self):
+        raise NotImplementedError("(%s)._measure" % self)
+
+    @sympify_return([('other', 'Set')], NotImplemented)
+    def __add__(self, other):
+        return self.union(other)
+
+    @sympify_return([('other', 'Set')], NotImplemented)
+    def __or__(self, other):
+        return self.union(other)
+
+    @sympify_return([('other', 'Set')], NotImplemented)
+    def __and__(self, other):
+        return self.intersect(other)
+
+    @sympify_return([('other', 'Set')], NotImplemented)
+    def __mul__(self, other):
+        return ProductSet(self, other)
+
+    @sympify_return([('other', 'Set')], NotImplemented)
+    def __xor__(self, other):
+        return SymmetricDifference(self, other)
+
+    @sympify_return([('exp', Expr)], NotImplemented)
+    def __pow__(self, exp):
+        if not (exp.is_Integer and exp >= 0):
+            raise ValueError("%s: Exponent must be a positive Integer" % exp)
+        return ProductSet(*[self]*exp)
+
+    @sympify_return([('other', 'Set')], NotImplemented)
+    def __sub__(self, other):
+        return Complement(self, other)
+
     if TYPE_CHECKING:
 
         def __new__(cls, *args: Basic | complex) -> Set:
@@ -121,20 +427,6 @@ class Set(Basic, EvalfMixin):
             ...
 
         n = evalf
-
-    @staticmethod
-    def _infimum_key(expr):
-        """
-        Return infimum (if possible) else S.Infinity.
-        """
-        try:
-            infimum = expr.inf
-            assert infimum.is_comparable
-            infimum = infimum.evalf()  # issue #18505
-        except (NotImplementedError,
-                AttributeError, AssertionError, ValueError):
-            infimum = S.Infinity
-        return infimum
 
     def union(self, other):
         """
@@ -295,48 +587,6 @@ class Set(Basic, EvalfMixin):
 
     def _symmetric_difference(self, other):
         return Union(Complement(self, other), Complement(other, self))
-
-    @property
-    def inf(self):
-        """
-        The infimum of ``self``.
-
-        Examples
-        ========
-
-        >>> from sympy import Interval, Union
-        >>> Interval(0, 1).inf
-        0
-        >>> Union(Interval(0, 1), Interval(2, 3)).inf
-        0
-
-        """
-        return self._inf
-
-    @property
-    def _inf(self):
-        raise NotImplementedError("(%s)._inf" % self)
-
-    @property
-    def sup(self):
-        """
-        The supremum of ``self``.
-
-        Examples
-        ========
-
-        >>> from sympy import Interval, Union
-        >>> Interval(0, 1).sup
-        1
-        >>> Union(Interval(0, 1), Interval(2, 3)).sup
-        3
-
-        """
-        return self._sup
-
-    @property
-    def _sup(self):
-        raise NotImplementedError("(%s)._sup" % self)
 
     def contains(self, other):
         """
@@ -579,262 +829,12 @@ class Set(Basic, EvalfMixin):
         """
         return self._eval_powerset()
 
-    @property
-    def measure(self):
-        """
-        The (Lebesgue) measure of ``self``.
-
-        Examples
-        ========
-
-        >>> from sympy import Interval, Union
-        >>> Interval(0, 1).measure
-        1
-        >>> Union(Interval(0, 1), Interval(2, 3)).measure
-        2
-
-        """
-        return self._measure
-
-    @property
-    def kind(self):
-        """
-        The kind of a Set
-
-        Explanation
-        ===========
-
-        Any :class:`Set` will have kind :class:`SetKind` which is
-        parametrised by the kind of the elements of the set. For example
-        most sets are sets of numbers and will have kind
-        ``SetKind(NumberKind)``. If elements of sets are different in kind than
-        their kind will ``SetKind(UndefinedKind)``. See
-        :class:`sympy.core.kind.Kind` for an explanation of the kind system.
-
-        Examples
-        ========
-
-        >>> from sympy import Interval, Matrix, FiniteSet, EmptySet, ProductSet, PowerSet
-
-        >>> FiniteSet(Matrix([1, 2])).kind
-        SetKind(MatrixKind(NumberKind))
-
-        >>> Interval(1, 2).kind
-        SetKind(NumberKind)
-
-        >>> EmptySet.kind
-        SetKind()
-
-        A :class:`sympy.sets.powerset.PowerSet` is a set of sets:
-
-        >>> PowerSet({1, 2, 3}).kind
-        SetKind(SetKind(NumberKind))
-
-        A :class:`ProductSet` represents the set of tuples of elements of
-        other sets. Its kind is :class:`sympy.core.containers.TupleKind`
-        parametrised by the kinds of the elements of those sets:
-
-        >>> p = ProductSet(FiniteSet(1, 2), FiniteSet(3, 4))
-        >>> list(p)
-        [(1, 3), (2, 3), (1, 4), (2, 4)]
-        >>> p.kind
-        SetKind(TupleKind(NumberKind, NumberKind))
-
-        When all elements of the set do not have same kind, the kind
-        will be returned as ``SetKind(UndefinedKind)``:
-
-        >>> FiniteSet(0, Matrix([1, 2])).kind
-        SetKind(UndefinedKind)
-
-        The kind of the elements of a set are given by the ``element_kind``
-        attribute of ``SetKind``:
-
-        >>> Interval(1, 2).kind.element_kind
-        NumberKind
-
-        See Also
-        ========
-
-        NumberKind
-        sympy.core.kind.UndefinedKind
-        sympy.core.containers.TupleKind
-        MatrixKind
-        sympy.matrices.expressions.sets.MatrixSet
-        sympy.sets.conditionset.ConditionSet
-        Rationals
-        Naturals
-        Integers
-        sympy.sets.fancysets.ImageSet
-        sympy.sets.fancysets.Range
-        sympy.sets.fancysets.ComplexRegion
-        sympy.sets.powerset.PowerSet
-        sympy.sets.sets.ProductSet
-        sympy.sets.sets.Interval
-        sympy.sets.sets.Union
-        sympy.sets.sets.Intersection
-        sympy.sets.sets.Complement
-        sympy.sets.sets.EmptySet
-        sympy.sets.sets.UniversalSet
-        sympy.sets.sets.FiniteSet
-        sympy.sets.sets.SymmetricDifference
-        sympy.sets.sets.DisjointUnion
-        """
-        return self._kind()
-
-    @property
-    def boundary(self):
-        """
-        The boundary or frontier of a set.
-
-        Explanation
-        ===========
-
-        A point x is on the boundary of a set S if
-
-        1.  x is in the closure of S.
-            I.e. Every neighborhood of x contains a point in S.
-        2.  x is not in the interior of S.
-            I.e. There does not exist an open set centered on x contained
-            entirely within S.
-
-        There are the points on the outer rim of S.  If S is open then these
-        points need not actually be contained within S.
-
-        For example, the boundary of an interval is its start and end points.
-        This is true regardless of whether or not the interval is open.
-
-        Examples
-        ========
-
-        >>> from sympy import Interval
-        >>> Interval(0, 1).boundary
-        {0, 1}
-        >>> Interval(0, 1, True, False).boundary
-        {0, 1}
-        """
-        return self._boundary
-
-    @property
-    def is_open(self):
-        """
-        Property method to check whether a set is open.
-
-        Explanation
-        ===========
-
-        A set is open if and only if it has an empty intersection with its
-        boundary. In particular, a subset A of the reals is open if and only
-        if each one of its points is contained in an open interval that is a
-        subset of A.
-
-        Examples
-        ========
-        >>> from sympy import S
-        >>> S.Reals.is_open
-        True
-        >>> S.Rationals.is_open
-        False
-        """
-        return Intersection(self, self.boundary).is_empty
-
-    @property
-    def is_closed(self):
-        """
-        A property method to check whether a set is closed.
-
-        Explanation
-        ===========
-
-        A set is closed if its complement is an open set. The closedness of a
-        subset of the reals is determined with respect to R and its standard
-        topology.
-
-        Examples
-        ========
-        >>> from sympy import Interval
-        >>> Interval(0, 1).is_closed
-        True
-        """
-        return self.boundary.is_subset(self)
-
-    @property
-    def closure(self):
-        """
-        Property method which returns the closure of a set.
-        The closure is defined as the union of the set itself and its
-        boundary.
-
-        Examples
-        ========
-        >>> from sympy import S, Interval
-        >>> S.Reals.closure
-        Reals
-        >>> Interval(0, 1).closure
-        Interval(0, 1)
-        """
-        return self + self.boundary
-
-    @property
-    def interior(self):
-        """
-        Property method which returns the interior of a set.
-        The interior of a set S consists all points of S that do not
-        belong to the boundary of S.
-
-        Examples
-        ========
-        >>> from sympy import Interval
-        >>> Interval(0, 1).interior
-        Interval.open(0, 1)
-        >>> Interval(0, 1).boundary.interior
-        EmptySet
-        """
-        return self - self.boundary
-
-    @property
-    def _boundary(self):
-        raise NotImplementedError()
-
-    @property
-    def _measure(self):
-        raise NotImplementedError("(%s)._measure" % self)
-
     def _kind(self):
         return SetKind(UndefinedKind)
 
     def _eval_evalf(self, prec):
         dps = prec_to_dps(prec)
         return self.func(*[arg.evalf(n=dps) for arg in self.args])
-
-    @sympify_return([('other', 'Set')], NotImplemented)
-    def __add__(self, other):
-        return self.union(other)
-
-    @sympify_return([('other', 'Set')], NotImplemented)
-    def __or__(self, other):
-        return self.union(other)
-
-    @sympify_return([('other', 'Set')], NotImplemented)
-    def __and__(self, other):
-        return self.intersect(other)
-
-    @sympify_return([('other', 'Set')], NotImplemented)
-    def __mul__(self, other):
-        return ProductSet(self, other)
-
-    @sympify_return([('other', 'Set')], NotImplemented)
-    def __xor__(self, other):
-        return SymmetricDifference(self, other)
-
-    @sympify_return([('exp', Expr)], NotImplemented)
-    def __pow__(self, exp):
-        if not (exp.is_Integer and exp >= 0):
-            raise ValueError("%s: Exponent must be a positive Integer" % exp)
-        return ProductSet(*[self]*exp)
-
-    @sympify_return([('other', 'Set')], NotImplemented)
-    def __sub__(self, other):
-        return Complement(self, other)
 
     def __contains__(self, other):
         other = _sympify(other)
