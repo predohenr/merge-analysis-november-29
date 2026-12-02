@@ -64,8 +64,8 @@ class TemplatePassthroughManager {
 	}
 
 	get inputDir() {
-		return this.templateConfig.directories.input;
-	}
+	return this.templateConfig.directories.input;
+}
 
 	get outputDir() {
 		return this.templateConfig.directories.output;
