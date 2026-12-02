@@ -862,9 +862,6 @@ class ClientRequest:
         self.__writer = writer
         writer.add_done_callback(self.__reset_writer)
 
-    def is_ssl(self) -> bool:
-        return self.url.scheme in _SSL_SCHEMES
-
     @property
     def ssl(self) -> Union["SSLContext", bool, Fingerprint]:
         return self._ssl
@@ -949,6 +946,9 @@ class ClientRequest:
         using the same session.
         """
         return self._session
+
+    def is_ssl(self) -> bool:
+        return self.url.scheme in _SSL_SCHEMES
 
     def update_host(self, url: URL) -> None:
         """Update destination host, port and connection type (ssl)."""
@@ -1258,7 +1258,7 @@ class ClientRequest:
         self,
         writer: AbstractStreamWriter,
         conn: "Connection",
-        content_length: Optional[int],
+        content_length: Optional[int] = None,
     ) -> None:
         """
         Write the request body to the connection stream.
