@@ -122,8 +122,6 @@ class _DictStack(object):
 
     def copy(self):
         return self._current.copy()
-
-    # Pass-through container emulation routines
     def __len__(self):              return self._current.__len__()
     def __delitem__(self, k):       return self._current.__delitem__(k)
     def __getitem__(self, k):       return self._current.__getitem__(k)
@@ -132,11 +130,13 @@ class _DictStack(object):
     def __iter__(self):             return self._current.__iter__()
     def __repr__(self):             return self._current.__repr__()
     def __eq__(self, other):        return self._current.__eq__(other)
-
-    # Required for keyword expansion operator ** to work
     def keys(self):                 return self._current.keys()
     def values(self):               return self._current.values()
     def items(self):                return self._current.items()
+
+    # Pass-through container emulation routines
+
+    # Required for keyword expansion operator ** to work
 
 
 class _Tls_DictStack(threading.local, _DictStack):
@@ -179,6 +179,104 @@ def _validator(validator):
         self._tls._current.pop(name,None)
 
     return property(fget, fset, fdel, doc)
+
+def _longest(d):
+    """
+    Returns an OrderedDict with the contents of the input dictionary ``d``
+    sorted by the length of the keys, in descending order.
+
+    This is useful for performing substring matching via ``str.startswith``,
+    as it ensures the most complete match will be found.
+
+    >>> data = {'a': 1, 'bb': 2, 'ccc': 3}
+    >>> pwnlib.context._longest(data) == data
+    True
+    >>> for i in pwnlib.context._longest(data):
+    ...     print(i)
+    ccc
+    bb
+    a
+    """
+    return collections.OrderedDict((k,d[k]) for k in sorted(d, key=len, reverse=True))
+
+def LocalContext(function):
+    """
+    Wraps the specified function on a context.local() block, using kwargs.
+
+    Example:
+
+        >>> context.clear()
+        >>> @LocalContext
+        ... def printArch():
+        ...     print(context.arch)
+        >>> printArch()
+        i386
+        >>> printArch(arch='arm')
+        arm
+    """
+    @functools.wraps(function)
+    def setter(*a, **kw):
+        with context.local(**{k:kw.pop(k) for k,v in tuple(kw.items()) if isinstance(getattr(ContextType, k, None), property)}):
+            arch = context.arch
+            bits = context.bits
+            endian = context.endian
+
+            # Prevent the user from doing silly things with invalid
+            # architecture / bits / endianness combinations.
+            if (arch == 'i386' and bits != 32) \
+              or (arch == 'amd64' and bits != 64):
+                raise AttributeError("Invalid arch/bits combination: %s/%s" % (arch, bits))
+
+            if arch in ('i386', 'amd64') and endian == 'big':
+                raise AttributeError("Invalid arch/endianness combination: %s/%s" % (arch, endian))
+
+            return function(*a, **kw)
+    return setter
+
+def LocalNoarchContext(function):
+    """
+    Same as LocalContext, but resets arch to :const:`'none'` by default
+
+    Example:
+
+        >>> @LocalNoarchContext
+        ... def printArch():
+        ...     print(context.arch)
+        >>> printArch()
+        none
+    """
+    @functools.wraps(function)
+    def setter(*a, **kw):
+        kw.setdefault('arch', 'none')
+        with context.local(**{k:kw.pop(k) for k,v in tuple(kw.items()) if isinstance(getattr(ContextType, k, None), property)}):
+            return function(*a, **kw)
+    return setter
+def update_context_defaults(section):
+    # Circular imports FTW!
+    from pwnlib.util import safeeval
+    from pwnlib.log import getLogger
+    log = getLogger(__name__)
+    for key, value in section.items():
+        if key not in ContextType.defaults:
+            log.warn("Unknown configuration option %r in section %r" % (key, 'context'))
+            continue
+
+        default = ContextType.defaults[key]
+
+        if isinstance(default, six.string_types + six.integer_types + (tuple, list, dict)):
+            value = safeeval.expr(value)
+        else:
+            log.warn("Unsupported configuration option %r in section %r" % (key, 'context'))
+
+        # Attempt to set the value, to see if it is value:
+        try:
+            with context.local(**{key: value}):
+                value = getattr(context, key)
+        except (ValueError, AttributeError) as e:
+            log.warn("Could not set context.%s=%s via pwn.conf (%s)", key, section[key], e)
+            continue
+
+        ContextType.defaults[key] = value
 
 class Thread(threading.Thread):
     """
@@ -254,25 +352,6 @@ class Thread(threading.Thread):
         else:
             bootstrap()
     _bootstrap = __bootstrap
-
-def _longest(d):
-    """
-    Returns an OrderedDict with the contents of the input dictionary ``d``
-    sorted by the length of the keys, in descending order.
-
-    This is useful for performing substring matching via ``str.startswith``,
-    as it ensures the most complete match will be found.
-
-    >>> data = {'a': 1, 'bb': 2, 'ccc': 3}
-    >>> pwnlib.context._longest(data) == data
-    True
-    >>> for i in pwnlib.context._longest(data):
-    ...     print(i)
-    ccc
-    bb
-    a
-    """
-    return collections.OrderedDict((k,d[k]) for k in sorted(d, key=len, reverse=True))
 
 class ContextType(object):
     r"""
@@ -1503,7 +1582,7 @@ class ContextType(object):
         # circular imports
         from pwnlib.util.packing import _need_bytes
         return _need_bytes(v)
-    
+
     @_validator
     def throw_eof_on_incomplete_line(self, v):
         """Whether to raise an :class:`EOFError` if an EOF is received before a newline in ``tube.recvline``.
@@ -1682,85 +1761,6 @@ if 'ANDROID_ADB_SERVER_HOST' in os.environ:
 if 'ANDROID_ADB_SERVER_PORT' in os.environ:
     context.adb_port = int(os.getenv('ANDROID_ADB_SERVER_PORT'))
 
-def LocalContext(function):
-    """
-    Wraps the specified function on a context.local() block, using kwargs.
-
-    Example:
-
-        >>> context.clear()
-        >>> @LocalContext
-        ... def printArch():
-        ...     print(context.arch)
-        >>> printArch()
-        i386
-        >>> printArch(arch='arm')
-        arm
-    """
-    @functools.wraps(function)
-    def setter(*a, **kw):
-        with context.local(**{k:kw.pop(k) for k,v in tuple(kw.items()) if isinstance(getattr(ContextType, k, None), property)}):
-            arch = context.arch
-            bits = context.bits
-            endian = context.endian
-
-            # Prevent the user from doing silly things with invalid
-            # architecture / bits / endianness combinations.
-            if (arch == 'i386' and bits != 32) \
-              or (arch == 'amd64' and bits != 64):
-                raise AttributeError("Invalid arch/bits combination: %s/%s" % (arch, bits))
-
-            if arch in ('i386', 'amd64') and endian == 'big':
-                raise AttributeError("Invalid arch/endianness combination: %s/%s" % (arch, endian))
-
-            return function(*a, **kw)
-    return setter
-
-def LocalNoarchContext(function):
-    """
-    Same as LocalContext, but resets arch to :const:`'none'` by default
-
-    Example:
-
-        >>> @LocalNoarchContext
-        ... def printArch():
-        ...     print(context.arch)
-        >>> printArch()
-        none
-    """
-    @functools.wraps(function)
-    def setter(*a, **kw):
-        kw.setdefault('arch', 'none')
-        with context.local(**{k:kw.pop(k) for k,v in tuple(kw.items()) if isinstance(getattr(ContextType, k, None), property)}):
-            return function(*a, **kw)
-    return setter
-
 # Read configuration options from the context section
-def update_context_defaults(section):
-    # Circular imports FTW!
-    from pwnlib.util import safeeval
-    from pwnlib.log import getLogger
-    log = getLogger(__name__)
-    for key, value in section.items():
-        if key not in ContextType.defaults:
-            log.warn("Unknown configuration option %r in section %r" % (key, 'context'))
-            continue
-
-        default = ContextType.defaults[key]
-
-        if isinstance(default, six.string_types + six.integer_types + (tuple, list, dict)):
-            value = safeeval.expr(value)
-        else:
-            log.warn("Unsupported configuration option %r in section %r" % (key, 'context'))
-
-        # Attempt to set the value, to see if it is value:
-        try:
-            with context.local(**{key: value}):
-                value = getattr(context, key)
-        except (ValueError, AttributeError) as e:
-            log.warn("Could not set context.%s=%s via pwn.conf (%s)", key, section[key], e)
-            continue
-
-        ContextType.defaults[key] = value
 
 register_config('context', update_context_defaults)
