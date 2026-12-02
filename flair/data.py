@@ -936,6 +936,81 @@ class Sentence(DataPoint):
             raise ValueError("Tokens are None after tokenization - this indicates a bug in the tokenization process")
         return self._tokens
 
+    @property
+    def unlabeled_identifier(self):
+        return f'Sentence[{len(self)}]: "{self.text}"'
+
+    @property
+    def text(self) -> str:
+        """Returns the original text of this sentence. Does not trigger tokenization."""
+        return self._text
+
+    @property
+    def embedding(self):
+        return self.get_embedding()
+
+    @typing.overload
+    def __getitem__(self, idx: int) -> Token: ...
+
+    @typing.overload
+    def __getitem__(self, s: slice) -> Span: ...
+
+    @property
+    def start_position(self) -> int:
+        return self._start_position
+
+    @start_position.setter
+    def start_position(self, value: int) -> None:
+        self._start_position = value
+
+    @property
+    def end_position(self) -> int:
+        # The sentence's start position is not propagated to its tokens.
+        # Therefore, we need to add the sentence's start position to its last token's end position, including whitespaces.
+        return self.start_position + self[-1].end_position + self[-1].whitespace_after
+
+    @staticmethod
+    def _handle_problem_characters(text: str) -> str:
+        text = Sentence.__restore_windows_1252_characters(text)
+        return text
+
+    @staticmethod
+    def __remove_zero_width_characters(text: str) -> str:
+        text = text.replace("\u200c", "")
+        text = text.replace("\u200b", "")
+        text = text.replace("\ufe0f", "")
+        text = text.replace("\ufeff", "")
+
+        text = text.replace(
+            "\u2028", ""
+        )  # LINE SEPARATOR & PARAGRAPH SEPARATOR are usually used for wrapping & displaying texts,
+        text = text.replace("\u2029", "")  # but not for semantic meaning -> ignore them.
+        return text
+
+    @staticmethod
+    def __restore_windows_1252_characters(text: str) -> str:
+        def to_windows_1252(match):
+            try:
+                return bytes([ord(match.group(0))]).decode("windows-1252")
+            except UnicodeDecodeError:
+                # No character at the corresponding code point: remove it
+                return ""
+
+        return re.sub(r"[\u0080-\u0099]", to_windows_1252, text)
+
+    @classmethod
+    def set_context_for_sentences(cls, sentences: list["Sentence"]) -> None:
+        previous_sentence = None
+        for sentence in sentences:
+            if sentence.is_context_set():
+                continue
+            sentence._previous_sentence = previous_sentence
+            sentence._next_sentence = None
+            sentence._has_context = True
+            if previous_sentence is not None:
+                previous_sentence._next_sentence = sentence
+            previous_sentence = sentence
+
     def _tokenize(self) -> None:
         """Internal method that performs tokenization."""
 
@@ -971,15 +1046,6 @@ class Sentence(DataPoint):
     def __len__(self) -> int:
         """Returns the number of tokens in this sentence. Triggers tokenization if not yet tokenized."""
         return len(self.tokens)
-
-    @property
-    def unlabeled_identifier(self):
-        return f'Sentence[{len(self)}]: "{self.text}"'
-
-    @property
-    def text(self) -> str:
-        """Returns the original text of this sentence. Does not trigger tokenization."""
-        return self._text
 
     def to_original_text(self) -> str:
         """Returns the original text of this sentence."""
@@ -1059,10 +1125,6 @@ class Sentence(DataPoint):
                     token.sentence.annotation_layers[typename] = [Label(token, label.value, label.score)]
                 else:
                     token.sentence.annotation_layers[typename].append(Label(token, label.value, label.score))
-
-    @property
-    def embedding(self):
-        return self.get_embedding()
 
     def to(self, device: str, pin_memory: bool = False):
         # move sentence embeddings to device
@@ -1170,12 +1232,6 @@ class Sentence(DataPoint):
         span_slice = slice(start, stop)
         return self[span_slice]
 
-    @typing.overload
-    def __getitem__(self, idx: int) -> Token: ...
-
-    @typing.overload
-    def __getitem__(self, s: slice) -> Span: ...
-
     def __getitem__(self, subscript):
         if isinstance(subscript, slice):
             return Span(self.tokens[subscript])
@@ -1184,20 +1240,6 @@ class Sentence(DataPoint):
 
     def __repr__(self) -> str:
         return self.__str__()
-
-    @property
-    def start_position(self) -> int:
-        return self._start_position
-
-    @start_position.setter
-    def start_position(self, value: int) -> None:
-        self._start_position = value
-
-    @property
-    def end_position(self) -> int:
-        # The sentence's start position is not propagated to its tokens.
-        # Therefore, we need to add the sentence's start position to its last token's end position, including whitespaces.
-        return self.start_position + self[-1].end_position + self[-1].whitespace_after
 
     def get_language_code(self) -> str:
         if self.language_code is None:
@@ -1210,35 +1252,6 @@ class Sentence(DataPoint):
                 self.language_code = "en"
 
         return self.language_code
-
-    @staticmethod
-    def _handle_problem_characters(text: str) -> str:
-        text = Sentence.__restore_windows_1252_characters(text)
-        return text
-
-    @staticmethod
-    def __remove_zero_width_characters(text: str) -> str:
-        text = text.replace("\u200c", "")
-        text = text.replace("\u200b", "")
-        text = text.replace("\ufe0f", "")
-        text = text.replace("\ufeff", "")
-
-        text = text.replace(
-            "\u2028", ""
-        )  # LINE SEPARATOR & PARAGRAPH SEPARATOR are usually used for wrapping & displaying texts,
-        text = text.replace("\u2029", "")  # but not for semantic meaning -> ignore them.
-        return text
-
-    @staticmethod
-    def __restore_windows_1252_characters(text: str) -> str:
-        def to_windows_1252(match):
-            try:
-                return bytes([ord(match.group(0))]).decode("windows-1252")
-            except UnicodeDecodeError:
-                # No character at the corresponding code point: remove it
-                return ""
-
-        return re.sub(r"[\u0080-\u0099]", to_windows_1252, text)
 
     def next_sentence(self):
         """Get the next sentence in the document.
@@ -1291,19 +1304,6 @@ class Sentence(DataPoint):
         self._previous_sentence = sentence._previous_sentence
         self._next_sentence = sentence._next_sentence
         self._position_in_dataset = sentence._position_in_dataset
-
-    @classmethod
-    def set_context_for_sentences(cls, sentences: list["Sentence"]) -> None:
-        previous_sentence = None
-        for sentence in sentences:
-            if sentence.is_context_set():
-                continue
-            sentence._previous_sentence = previous_sentence
-            sentence._next_sentence = None
-            sentence._has_context = True
-            if previous_sentence is not None:
-                previous_sentence._next_sentence = sentence
-            previous_sentence = sentence
 
     def get_labels(self, label_type: Optional[str] = None):
         # if no label if specified, return all labels
