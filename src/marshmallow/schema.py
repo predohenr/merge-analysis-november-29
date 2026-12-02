@@ -765,16 +765,16 @@ class Schema(metaclass=SchemaMeta):
 
     def _run_validator(
         self,
-        validator_func: types.SchemaValidator,
+        validator_func,
         output,
         *,
         original_data,
-        error_store: ErrorStore,
-        many: bool,
-        partial: bool | types.StrSequenceOrSet | None,
-        unknown: types.UnknownOption | None,
-        pass_original: bool,
-        index: int | None = None,
+        error_store,
+        many,
+        partial,
+        unknown,
+        pass_original,
+        index=None,
     ):
         try:
             if pass_original:  # Pass original, raw data (before unmarshalling)
@@ -784,26 +784,7 @@ class Schema(metaclass=SchemaMeta):
             else:
                 validator_func(output, partial=partial, many=many, unknown=unknown)
         except ValidationError as err:
-            field_name = err.field_name
-            data_key: str
-            if field_name == SCHEMA:
-                data_key = SCHEMA
-            else:
-                field_obj: Field | None = None
-                try:
-                    field_obj = self.fields[field_name]
-                except KeyError:
-                    if field_name in self.declared_fields:
-                        field_obj = self.declared_fields[field_name]
-                if field_obj:
-                    data_key = (
-                        field_obj.data_key
-                        if field_obj.data_key is not None
-                        else field_name
-                    )
-                else:
-                    data_key = field_name
-            error_store.store_error(err.messages, data_key, index=index)
+            error_store.store_error(err.messages, err.field_name, index=index)
 
     def validate(
         self,

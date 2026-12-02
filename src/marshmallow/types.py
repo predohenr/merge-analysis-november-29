@@ -33,7 +33,6 @@ class SchemaValidator(typing.Protocol):
         original_data: typing.Any = ...,
         *,
         partial: bool | StrSequenceOrSet | None = None,
-        unknown: UnknownOption | None = None,
         many: bool = False,
     ) -> None: ...
 
