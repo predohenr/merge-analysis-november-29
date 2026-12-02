@@ -2260,6 +2260,16 @@ class Parameter:
         """
         return self.name  # type: ignore
 
+    @t.overload
+    def get_default(
+        self, ctx: Context, call: t.Literal[True] = True
+    ) -> t.Any | None: ...
+
+    @t.overload
+    def get_default(
+        self, ctx: Context, call: bool = ...
+    ) -> t.Any | t.Callable[[], t.Any] | None: ...
+
     def make_metavar(self, ctx: Context) -> str:
         if self.metavar is not None:
             return self.metavar
@@ -2273,16 +2283,6 @@ class Parameter:
             metavar += "..."
 
         return metavar
-
-    @t.overload
-    def get_default(
-        self, ctx: Context, call: t.Literal[True] = True
-    ) -> t.Any | None: ...
-
-    @t.overload
-    def get_default(
-        self, ctx: Context, call: bool = ...
-    ) -> t.Any | t.Callable[[], t.Any] | None: ...
 
     def get_default(
         self, ctx: Context, call: bool = True
