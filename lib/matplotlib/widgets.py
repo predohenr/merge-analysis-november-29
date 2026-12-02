@@ -80,9 +80,6 @@ class Widget:
         """Get whether the widget is active."""
         return self._active
 
-    # set_active is overridden by SelectorWidgets.
-    active = property(get_active, set_active, doc="Is the widget active?")
-
     def ignore(self, event):
         """
         Return whether *event* should be ignored.
@@ -90,6 +87,9 @@ class Widget:
         This method should be called at the beginning of any event callback.
         """
         return not self.active
+
+    # set_active is overridden by SelectorWidgets.
+    active = property(get_active, set_active, doc="Is the widget active?")
 
 
 class AxesWidget(Widget):
@@ -117,10 +117,6 @@ class AxesWidget(Widget):
     def __init__(self, ax):
         self.ax = ax
         self._cids = []
-
-    canvas = property(
-        lambda self: getattr(self.ax.get_figure(root=True), 'canvas', None)
-    )
 
     def connect_event(self, event, callback):
         """
@@ -154,6 +150,10 @@ class AxesWidget(Widget):
     def _set_cursor(self, cursor):
         """Update the canvas cursor."""
         self.ax.get_figure(root=True).canvas.set_cursor(cursor)
+
+    canvas = property(
+        lambda self: getattr(self.ax.get_figure(root=True), 'canvas', None)
+    )
 
 
 class Button(AxesWidget):
