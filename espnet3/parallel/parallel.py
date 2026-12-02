@@ -91,6 +91,160 @@ def set_parallel(config: DictConfig) -> None:
     parallel_config = copy.copy(config)
 
 
+@contextmanager
+def get_client(
+    config: DictConfig = None, setup_fn: Optional[Callable[[], dict]] = None
+) -> Generator[Client, None, None]:
+    """Context manager to yield a Dask client from the global singleton cluster.
+
+    Args:
+        config (DictConfig, optional): Cluster config.
+        setup_fn (Callable[[], dict], optional): A setup function that runs
+            on each worker and returns a dictionary of environment variables.
+
+    Yields:
+        Client: A Dask client instance tied to the global cluster.
+
+    Example:
+        >>> with get_client() as client:
+        ...     results = client.map(lambda x: x**2, range(10))
+    """
+    client = make_client(config)
+    if setup_fn is not None:
+        plugin = DictReturnWorkerPlugin(setup_fn)
+        reg = getattr(client, "register_worker_plugin", None)
+        if reg is None:
+            raise RuntimeError(
+                "This Dask version lacks register_worker_plugin; please upgrade."
+            )
+        reg(plugin, name="env")
+    try:
+        yield client
+    finally:
+        # Avoid shutdown for LocalCluster and LocalCUDACluster
+        cluster = getattr(client, "cluster", None)
+
+        # always close the client first
+        client.close()
+
+        if cluster is not None:
+            close = getattr(cluster, "close", None)
+            if callable(close):
+                close()
+            else:
+                shutdown = getattr(cluster, "shutdown", None)
+                if callable(shutdown):
+                    shutdown()
+
+
+@contextmanager
+def _submit_tasks(
+    func: Callable[[Any], Any],
+    iterable: Iterable[Any],
+    client: Optional[Client] = None,
+    setup_fn: Optional[Callable[[], dict]] = None,
+    **kwargs: Any,
+):
+    """
+    Common submission path used by parallel_map and parallel_for.
+
+    - Creates/reuses a client (and handles its lifecycle if internal).
+    - Registers the setup plugin (client- and worker-side).
+    - Performs client-side conflict checks.
+    - Wraps the function to inject worker env.
+    - Submits tasks and yields (client, futures).
+    """
+    internal = client is None
+    if internal:
+        ctx = get_client(setup_fn=setup_fn)
+        client_cm = ctx
+        client = ctx.__enter__()
+    elif setup_fn is not None:
+        plugin = DictReturnWorkerPlugin(setup_fn)
+        getattr(client, "register_worker_plugin")(plugin, name="env")
+
+    try:
+        wrapped_func = wrap_func_with_worker_env(func)
+        futures = client.map(wrapped_func, iterable, **kwargs)
+        yield client, futures
+    finally:
+        if internal:
+            client_cm.__exit__(None, None, None)
+
+
+@typechecked
+def parallel_map(
+    func: Callable[[Any], Any],
+    data: Iterable[Any],
+    client: Optional[Client] = None,
+    setup_fn: Optional[Callable[[], dict]] = None,
+    **kwargs: Any,
+) -> list:
+    """
+    Apply a function to an iterable of inputs in parallel using Dask.
+
+    This helper takes care of:
+      - Creating (or reusing) a Dask client according to the global or
+        provided configuration.
+      - Optionally registering a per-worker environment via `setup_fn`,
+        making its returned dictionary available to `func` automatically.
+      - Detecting and preventing conflicts between explicit `kwargs` and
+        environment-provided arguments on the **client side** before
+        submitting tasks.
+      - Wrapping `func` with `wrap_func_with_worker_env` so that missing
+        keyword arguments can be injected from the worker environment.
+
+    Args:
+        func (Callable[[Any], Any]):
+            The function to execute on each element of `data`. May take
+            positional and/or keyword parameters.
+        data (Iterable[Any]):
+            Iterable of input elements to process.
+        client (Optional[Client], default=None):
+            An existing Dask client to use. If `None`, a temporary client
+            will be created using `get_client` and shut down afterwards.
+        setup_fn (Optional[Callable[[], dict]], default=None):
+            A function run once per worker that returns a dictionary of
+            environment variables. These variables are automatically
+            injected into `func` if they match parameter names and are not
+            explicitly provided.
+        **kwargs:
+            Additional keyword arguments to pass directly to `func` for all
+            elements.
+
+    Returns:
+        list:
+            The results of applying `func` to each element of `data`, in
+            order. The list has the same length as `data`.
+
+    Raises:
+        ValueError:
+            If any keyword argument name in `kwargs` is also present in the
+            worker environment keys (conflict detected before submission).
+
+    Example:
+        >>> def setup_fn():
+        ...     return {"bias": 10}
+        >>> def add_bias(x, bias):
+        ...     return x + bias
+        >>> # Automatic injection of 'bias' from worker environment:
+        >>> results = parallel_map(add_bias, [1, 2, 3], setup_fn=setup_fn)
+        >>> results
+        [11, 12, 13]
+    """
+    with _submit_tasks(func, data, client=client, setup_fn=setup_fn, **kwargs) as (
+        cli,
+        futures,
+    ):
+        try:
+            return list(tqdm(cli.gather(futures), total=len(futures)))
+        except Exception as e:
+            try:
+                cli.cancel(futures)
+            finally:
+                raise e
+
+
 def get_parallel_config() -> Optional[DictConfig]:
     """Return the global Dask cluster configuration."""
     return parallel_config
@@ -249,160 +403,6 @@ def wrap_func_with_worker_env(func: Callable) -> Callable:
         return func(*args, **kwargs, **filtered_env)
 
     return wrapped
-
-
-@contextmanager
-def get_client(
-    config: DictConfig = None, setup_fn: Optional[Callable[[], dict]] = None
-) -> Generator[Client, None, None]:
-    """Context manager to yield a Dask client from the global singleton cluster.
-
-    Args:
-        config (DictConfig, optional): Cluster config.
-        setup_fn (Callable[[], dict], optional): A setup function that runs
-            on each worker and returns a dictionary of environment variables.
-
-    Yields:
-        Client: A Dask client instance tied to the global cluster.
-
-    Example:
-        >>> with get_client() as client:
-        ...     results = client.map(lambda x: x**2, range(10))
-    """
-    client = make_client(config)
-    if setup_fn is not None:
-        plugin = DictReturnWorkerPlugin(setup_fn)
-        reg = getattr(client, "register_worker_plugin", None)
-        if reg is None:
-            raise RuntimeError(
-                "This Dask version lacks register_worker_plugin; please upgrade."
-            )
-        reg(plugin, name="env")
-    try:
-        yield client
-    finally:
-        # Avoid shutdown for LocalCluster and LocalCUDACluster
-        cluster = getattr(client, "cluster", None)
-
-        # always close the client first
-        client.close()
-
-        if cluster is not None:
-            close = getattr(cluster, "close", None)
-            if callable(close):
-                close()
-            else:
-                shutdown = getattr(cluster, "shutdown", None)
-                if callable(shutdown):
-                    shutdown()
-
-
-@contextmanager
-def _submit_tasks(
-    func: Callable[[Any], Any],
-    iterable: Iterable[Any],
-    client: Optional[Client] = None,
-    setup_fn: Optional[Callable[[], dict]] = None,
-    **kwargs: Any,
-):
-    """
-    Common submission path used by parallel_map and parallel_for.
-
-    - Creates/reuses a client (and handles its lifecycle if internal).
-    - Registers the setup plugin (client- and worker-side).
-    - Performs client-side conflict checks.
-    - Wraps the function to inject worker env.
-    - Submits tasks and yields (client, futures).
-    """
-    internal = client is None
-    if internal:
-        ctx = get_client(setup_fn=setup_fn)
-        client_cm = ctx
-        client = ctx.__enter__()
-    elif setup_fn is not None:
-        plugin = DictReturnWorkerPlugin(setup_fn)
-        getattr(client, "register_worker_plugin")(plugin, name="env")
-
-    try:
-        wrapped_func = wrap_func_with_worker_env(func)
-        futures = client.map(wrapped_func, iterable, **kwargs)
-        yield client, futures
-    finally:
-        if internal:
-            client_cm.__exit__(None, None, None)
-
-
-@typechecked
-def parallel_map(
-    func: Callable[[Any], Any],
-    data: Iterable[Any],
-    client: Optional[Client] = None,
-    setup_fn: Optional[Callable[[], dict]] = None,
-    **kwargs: Any,
-) -> list:
-    """
-    Apply a function to an iterable of inputs in parallel using Dask.
-
-    This helper takes care of:
-      - Creating (or reusing) a Dask client according to the global or
-        provided configuration.
-      - Optionally registering a per-worker environment via `setup_fn`,
-        making its returned dictionary available to `func` automatically.
-      - Detecting and preventing conflicts between explicit `kwargs` and
-        environment-provided arguments on the **client side** before
-        submitting tasks.
-      - Wrapping `func` with `wrap_func_with_worker_env` so that missing
-        keyword arguments can be injected from the worker environment.
-
-    Args:
-        func (Callable[[Any], Any]):
-            The function to execute on each element of `data`. May take
-            positional and/or keyword parameters.
-        data (Iterable[Any]):
-            Iterable of input elements to process.
-        client (Optional[Client], default=None):
-            An existing Dask client to use. If `None`, a temporary client
-            will be created using `get_client` and shut down afterwards.
-        setup_fn (Optional[Callable[[], dict]], default=None):
-            A function run once per worker that returns a dictionary of
-            environment variables. These variables are automatically
-            injected into `func` if they match parameter names and are not
-            explicitly provided.
-        **kwargs:
-            Additional keyword arguments to pass directly to `func` for all
-            elements.
-
-    Returns:
-        list:
-            The results of applying `func` to each element of `data`, in
-            order. The list has the same length as `data`.
-
-    Raises:
-        ValueError:
-            If any keyword argument name in `kwargs` is also present in the
-            worker environment keys (conflict detected before submission).
-
-    Example:
-        >>> def setup_fn():
-        ...     return {"bias": 10}
-        >>> def add_bias(x, bias):
-        ...     return x + bias
-        >>> # Automatic injection of 'bias' from worker environment:
-        >>> results = parallel_map(add_bias, [1, 2, 3], setup_fn=setup_fn)
-        >>> results
-        [11, 12, 13]
-    """
-    with _submit_tasks(func, data, client=client, setup_fn=setup_fn, **kwargs) as (
-        cli,
-        futures,
-    ):
-        try:
-            return list(tqdm(cli.gather(futures), total=len(futures)))
-        except Exception as e:
-            try:
-                cli.cancel(futures)
-            finally:
-                raise e
 
 
 def parallel_for(
