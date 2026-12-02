@@ -1151,13 +1151,6 @@ class CheckButtons(AxesWidget):
 
         self._observers = cbook.CallbackRegistry(signals=["clicked"])
 
-    def _clear(self, event):
-        """Internal event handler to clear the buttons."""
-        if self.ignore(event) or self.canvas.is_saving():
-            return
-        self._save_blit_background(self.canvas.copy_from_bbox(self.ax.bbox))
-        self.ax.draw_artist(self._checks)
-
     @_call_with_reparented_event
     def _clicked(self, event):
         if self.ignore(event) or event.button != 1 or not self.ax.contains(event)[0]:
@@ -1339,6 +1332,13 @@ class CheckButtons(AxesWidget):
         A connection id, which can be used to disconnect the callback.
         """
         return self._observers.connect('clicked', lambda text: func(text))
+
+    def _clear(self, event):
+        """Internal event handler to clear the buttons."""
+        if self.ignore(event) or self.canvas.is_saving():
+            return
+        self._save_blit_background(self.canvas.copy_from_bbox(self.ax.bbox))
+        self.ax.draw_artist(self._checks)
 
     def disconnect(self, cid):
         """Remove the observer with connection id *cid*."""
@@ -1739,13 +1739,6 @@ class RadioButtons(AxesWidget):
 
         self._observers = cbook.CallbackRegistry(signals=["clicked"])
 
-    def _clear(self, event):
-        """Internal event handler to clear the buttons."""
-        if self.ignore(event) or self.canvas.is_saving():
-            return
-        self._save_blit_background(self.canvas.copy_from_bbox(self.ax.bbox))
-        self.ax.draw_artist(self._buttons)
-
     @_call_with_reparented_event
     def _clicked(self, event):
         if self.ignore(event) or event.button != 1 or not self.ax.contains(event)[0]:
@@ -1872,6 +1865,13 @@ class RadioButtons(AxesWidget):
         A connection id, which can be used to disconnect the callback.
         """
         return self._observers.connect('clicked', func)
+
+    def _clear(self, event):
+        """Internal event handler to clear the buttons."""
+        if self.ignore(event) or self.canvas.is_saving():
+            return
+        self._save_blit_background(self.canvas.copy_from_bbox(self.ax.bbox))
+        self.ax.draw_artist(self._buttons)
 
     def disconnect(self, cid):
         """Remove the observer with connection id *cid*."""
