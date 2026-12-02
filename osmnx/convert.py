@@ -26,88 +26,88 @@ def graph_to_gdfs(
     node_geometry: bool = True,
     fill_edge_geometry: bool = True,
 ) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]: ...
+@overload
+def graph_to_gdfs(
+    G: nx.MultiGraph | nx.MultiDiGraph,
+    *,
+    nodes: Literal[True],
+    edges: Literal[True],
+    node_geometry: bool = True,
+    fill_edge_geometry: bool = True,
+) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]: ...
+@overload
+def graph_to_gdfs(
+    G: nx.MultiGraph | nx.MultiDiGraph,
+    *,
+    nodes: Literal[True],
+    edges: Literal[False],
+    node_geometry: bool = True,
+    fill_edge_geometry: bool = True,
+) -> gpd.GeoDataFrame: ...
+@overload
+def graph_to_gdfs(
+    G: nx.MultiGraph | nx.MultiDiGraph,
+    *,
+    nodes: Literal[False],
+    edges: Literal[True],
+    node_geometry: bool = True,
+    fill_edge_geometry: bool = True,
+) -> gpd.GeoDataFrame: ...
+@overload
+def graph_to_gdfs(
+    G: nx.MultiGraph | nx.MultiDiGraph,
+    *,
+    edges: Literal[True],
+    node_geometry: bool = True,
+    fill_edge_geometry: bool = True,
+) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]: ...
+@overload
+def graph_to_gdfs(
+    G: nx.MultiGraph | nx.MultiDiGraph,
+    *,
+    edges: Literal[False],
+    node_geometry: bool = True,
+    fill_edge_geometry: bool = True,
+) -> gpd.GeoDataFrame: ...
+@overload
+def graph_to_gdfs(
+    G: nx.MultiGraph | nx.MultiDiGraph,
+    *,
+    nodes: Literal[True],
+    edges: bool = True,
+    node_geometry: bool = True,
+    fill_edge_geometry: bool = True,
+) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]: ...
+@overload
+def graph_to_gdfs(
+    G: nx.MultiGraph | nx.MultiDiGraph,
+    *,
+    nodes: Literal[False],
+    edges: bool = True,
+    node_geometry: bool = True,
+    fill_edge_geometry: bool = True,
+) -> gpd.GeoDataFrame: ...
 
 
 # both present/True
-@overload
-def graph_to_gdfs(
-    G: nx.MultiGraph | nx.MultiDiGraph,
-    *,
-    nodes: Literal[True],
-    edges: Literal[True],
-    node_geometry: bool = True,
-    fill_edge_geometry: bool = True,
-) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]: ...
 
 
 # both present, nodes true, edges false
-@overload
-def graph_to_gdfs(
-    G: nx.MultiGraph | nx.MultiDiGraph,
-    *,
-    nodes: Literal[True],
-    edges: Literal[False],
-    node_geometry: bool = True,
-    fill_edge_geometry: bool = True,
-) -> gpd.GeoDataFrame: ...
 
 
 # both present, nodes false, edges true
-@overload
-def graph_to_gdfs(
-    G: nx.MultiGraph | nx.MultiDiGraph,
-    *,
-    nodes: Literal[False],
-    edges: Literal[True],
-    node_geometry: bool = True,
-    fill_edge_geometry: bool = True,
-) -> gpd.GeoDataFrame: ...
 
 
 # nodes missing (therefore default true), edges present/true
-@overload
-def graph_to_gdfs(
-    G: nx.MultiGraph | nx.MultiDiGraph,
-    *,
-    edges: Literal[True],
-    node_geometry: bool = True,
-    fill_edge_geometry: bool = True,
-) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]: ...
 
 
 # nodes missing (therefore default true), edges present/false
-@overload
-def graph_to_gdfs(
-    G: nx.MultiGraph | nx.MultiDiGraph,
-    *,
-    edges: Literal[False],
-    node_geometry: bool = True,
-    fill_edge_geometry: bool = True,
-) -> gpd.GeoDataFrame: ...
 
 
 # nodes present/true, edges missing (therefore default true)
-@overload
-def graph_to_gdfs(
-    G: nx.MultiGraph | nx.MultiDiGraph,
-    *,
-    nodes: Literal[True],
-    edges: bool = True,
-    node_geometry: bool = True,
-    fill_edge_geometry: bool = True,
-) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]: ...
 
 
 # nodes present/false, edges missing (therefore default true)
-@overload
-def graph_to_gdfs(
-    G: nx.MultiGraph | nx.MultiDiGraph,
-    *,
-    nodes: Literal[False],
-    edges: bool = True,
-    node_geometry: bool = True,
-    fill_edge_geometry: bool = True,
-) -> gpd.GeoDataFrame: ...
 
 
 def graph_to_gdfs(
