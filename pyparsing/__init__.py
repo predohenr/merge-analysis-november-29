@@ -23,15 +23,15 @@
 #
 
 __doc__ = """
-pyparsing - Classes and methods to define and execute parsing grammars
-======================================================================
+pyparsing module - Classes and methods to define and execute parsing grammars
+=============================================================================
 
-Pyparsing is an alternative approach to creating and executing simple
-grammars, vs. the traditional lex/yacc approach, or the use of regular
-expressions.  With pyparsing, you don't need to learn a new syntax for
-defining grammars or matching expressions - the parsing module provides
-a library of classes that you use to construct the grammar directly in
-Python.
+The pyparsing module is an alternative approach to creating and
+executing simple grammars, vs. the traditional lex/yacc approach, or the
+use of regular expressions.  With pyparsing, you don't need to learn
+a new syntax for defining grammars or matching expressions - the parsing
+module provides a library of classes that you use to construct the
+grammar directly in Python.
 
 Here is a program to parse "Hello, World!" (or any greeting of the form
 ``"<salutation>, <addressee>!"``), built up using :class:`Word`,
@@ -125,7 +125,7 @@ class version_info(NamedTuple):
 
 
 __version_info__ = version_info(3, 3, 0, "final", 1)
-__version_time__ = "07 Sep 2025 00:54 UTC"
+__version_time__ = "07 Sep 2025 00:47 UTC"
 __version__ = __version_info__.__version__
 __versionTime__ = __version_time__
 __author__ = "Paul McGuire <ptmcg.gm+pyparsing@gmail.com>"
@@ -160,6 +160,7 @@ core_builtin_exprs += common_builtin_exprs + helper_builtin_exprs
 
 __all__ = [
     "__version__",
+    "__version_info__",
     "__version_time__",
     "__author__",
     "__compat__",

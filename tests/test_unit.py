@@ -7035,13 +7035,13 @@ class Test02_WithoutPackrat(ppt.TestParseResultsAsserts, TestCase):
                 0:0:0:0:0:0:A00:1
                 1080::8:800:200C:417A
                 ::A00:1
-    
+
                 # loopback address
                 ::1
-    
+
                 # the null address
                 ::
-    
+
                 # ipv4 compatibility form
                 ::ffff:192.168.0.1
                 """
@@ -7053,7 +7053,7 @@ class Test02_WithoutPackrat(ppt.TestParseResultsAsserts, TestCase):
                 """
                 # too few values
                 1080:0:0:0:8:800:200C
-    
+
                 # too many ::'s, only 1 allowed
                 2134::1234:4567::2444:2106
                 """,
