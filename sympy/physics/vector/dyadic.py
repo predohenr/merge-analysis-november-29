@@ -71,8 +71,6 @@ class Dyadic(Printable, EvalfMixin):
         other = _check_dyadic(other)
         return Dyadic(self.args + other.args)
 
-    __radd__ = __add__
-
     def __mul__(self, other):
         """Multiplies the Dyadic by a sympifyable expression.
 
@@ -98,8 +96,6 @@ class Dyadic(Printable, EvalfMixin):
             newlist[i] = (other * newlist[i][0], newlist[i][1],
                           newlist[i][2])
         return Dyadic(newlist)
-
-    __rmul__ = __mul__
 
     def dot(self, other):
         """The inner product operator for a Dyadic and a Dyadic or Vector.
@@ -136,9 +132,6 @@ class Dyadic(Printable, EvalfMixin):
             for v in self.args:
                 ol += v[0] * v[1] * (v[2].dot(other))
         return ol
-
-    # NOTE : supports non-advertised Dyadic & Dyadic, Dyadic & Vector notation
-    __and__ = dot
 
     def __truediv__(self, other):
         """Divides the Dyadic by a sympifyable expression. """
@@ -316,9 +309,6 @@ class Dyadic(Printable, EvalfMixin):
         for v in self.args:
             ol += v[0] * (v[1].outer((v[2].cross(other))))
         return ol
-
-    # NOTE : supports non-advertised Dyadic ^ Vector notation
-    __xor__ = cross
 
     def express(self, frame1, frame2=None):
         """Expresses this Dyadic in alternate frame(s)
@@ -530,6 +520,16 @@ class Dyadic(Printable, EvalfMixin):
             new_inlist[0] = new_inlist[0].xreplace(rule)
             new_args.append(tuple(new_inlist))
         return Dyadic(new_args)
+
+    __radd__ = __add__
+
+    __rmul__ = __mul__
+
+    # NOTE : supports non-advertised Dyadic & Dyadic, Dyadic & Vector notation
+    __and__ = dot
+
+    # NOTE : supports non-advertised Dyadic ^ Vector notation
+    __xor__ = cross
 
 
 def _check_dyadic(other):
