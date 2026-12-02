@@ -154,20 +154,6 @@ class PluginApi:
     _module_cache: dict[str, 'PluginApi'] = {}  # Maps module name -> PluginApi instance (for faster lookup)
     _deprecation_warnings_emitted = set()  # Track emitted deprecation warnings
 
-    def __init__(self, manifest: PluginManifest, tagger) -> None:
-        from picard.tagger import Tagger
-
-        self._tagger: Tagger = tagger
-        self._manifest = manifest
-        self._plugin_module = None  # Will be set when plugin is enabled
-        full_name = f'plugin.{self._manifest.uuid}'
-        self._logger = getLogger(f'main.plugin.{self._manifest.module_name}')
-        self._api_config = ConfigSection(get_config(), full_name)
-        self._translations = {}
-        self._source_locale = manifest.source_locale
-        self._plugin_dir = None
-        self._qt_translator = None
-
     @staticmethod
     def get_caller_info(frame_depth=2):
         """Get caller information for deprecation warnings.
@@ -219,6 +205,97 @@ class PluginApi:
                 lineno,
                 *args,
             )
+
+    @property
+    def tagger(self):
+        """Access to the main Tagger instance."""
+        return self._tagger
+
+    @property
+    def web_service(self) -> WebService:
+        return self._tagger.webservice
+
+    @property
+    def mb_api(self) -> MBAPIHelper:
+        return MBAPIHelper(self._tagger.webservice)
+
+    @property
+    def logger(self) -> Logger:
+        return self._logger
+
+    @property
+    def plugin_id(self) -> str:
+        """Plugin identifier (module name)."""
+        return self._manifest.module_name
+
+    @property
+    def global_config(self) -> Config:
+        return get_config()
+
+    @property
+    def plugin_config(self) -> ConfigSection:
+        """Configuration private to the plugin"""
+        return self._api_config
+
+    @classmethod
+    def get_api(cls) -> 'PluginApi':
+        """Get the PluginApi instance for the calling plugin module.
+
+        This is a convenience method for accessing the API instance from
+        anywhere in plugin code without explicitly passing it around.
+
+        Returns:
+            PluginApi: The API instance for the calling plugin
+
+        Raises:
+            RuntimeError: If called from outside a plugin context
+
+        Example:
+            class MyWidget(QWidget):
+                def __init__(self):
+                    super().__init__()
+                    api = PluginApi.get_api()
+                    api.logger.info("Widget initialized")
+        """
+        frame = sys._getframe(1)
+        module_name = frame.f_globals.get('__name__')
+
+        # Check cache first
+        if module_name in cls._module_cache:
+            return cls._module_cache[module_name]
+
+        # Cache miss - do the lookup
+        # Try exact match first
+        if module_name in cls._instances:
+            api = cls._instances[module_name]
+        else:
+            # Try to find parent module (for submodules)
+            api = None
+            for registered_module in cls._instances:
+                if module_name.startswith(registered_module + '.'):
+                    api = cls._instances[registered_module]
+                    break
+
+            if api is None:
+                raise RuntimeError(f"No PluginApi instance found for module {module_name}")
+
+        # Cache the result
+        cls._module_cache[module_name] = api
+        return api
+
+    def __init__(self, manifest: PluginManifest, tagger) -> None:
+        from picard.tagger import Tagger
+
+        self._tagger: Tagger = tagger
+        self._manifest = manifest
+        self._plugin_module = None  # Will be set when plugin is enabled
+        full_name = f'plugin.{self._manifest.uuid}'
+        self._logger = getLogger(f'main.plugin.{self._manifest.module_name}')
+        self._api_config = ConfigSection(get_config(), full_name)
+        self._translations = {}
+        self._source_locale = manifest.source_locale
+        self._plugin_dir = None
+        self._qt_translator = None
 
     def _install_qt_translator(self) -> None:
         """Install Qt translator for .ui file translations."""
@@ -362,37 +439,6 @@ class PluginApi:
                     if lang == self._source_locale:
                         self._logger.debug(f"Loaded source locale ({self._source_locale}) translation file")
 
-    @property
-    def tagger(self):
-        """Access to the main Tagger instance."""
-        return self._tagger
-
-    @property
-    def web_service(self) -> WebService:
-        return self._tagger.webservice
-
-    @property
-    def mb_api(self) -> MBAPIHelper:
-        return MBAPIHelper(self._tagger.webservice)
-
-    @property
-    def logger(self) -> Logger:
-        return self._logger
-
-    @property
-    def plugin_id(self) -> str:
-        """Plugin identifier (module name)."""
-        return self._manifest.module_name
-
-    @property
-    def global_config(self) -> Config:
-        return get_config()
-
-    @property
-    def plugin_config(self) -> ConfigSection:
-        """Configuration private to the plugin"""
-        return self._api_config
-
     def get_locale(self) -> str:
         """Get the current locale used by Picard.
 
@@ -409,52 +455,6 @@ class PluginApi:
 
         # Fall back to system locale
         return QLocale().name()
-
-    @classmethod
-    def get_api(cls) -> 'PluginApi':
-        """Get the PluginApi instance for the calling plugin module.
-
-        This is a convenience method for accessing the API instance from
-        anywhere in plugin code without explicitly passing it around.
-
-        Returns:
-            PluginApi: The API instance for the calling plugin
-
-        Raises:
-            RuntimeError: If called from outside a plugin context
-
-        Example:
-            class MyWidget(QWidget):
-                def __init__(self):
-                    super().__init__()
-                    api = PluginApi.get_api()
-                    api.logger.info("Widget initialized")
-        """
-        frame = sys._getframe(1)
-        module_name = frame.f_globals.get('__name__')
-
-        # Check cache first
-        if module_name in cls._module_cache:
-            return cls._module_cache[module_name]
-
-        # Cache miss - do the lookup
-        # Try exact match first
-        if module_name in cls._instances:
-            api = cls._instances[module_name]
-        else:
-            # Try to find parent module (for submodules)
-            api = None
-            for registered_module in cls._instances:
-                if module_name.startswith(registered_module + '.'):
-                    api = cls._instances[registered_module]
-                    break
-
-            if api is None:
-                raise RuntimeError(f"No PluginApi instance found for module {module_name}")
-
-        # Cache the result
-        cls._module_cache[module_name] = api
-        return api
 
     # Translation
     def tr(self, key: str, text: str | None = None, **kwargs) -> str:
