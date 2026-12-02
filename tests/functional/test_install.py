@@ -12,7 +12,16 @@ import textwrap
 from collections.abc import Iterable
 from os.path import curdir, join, pardir
 from pathlib import Path
-
+import pytest
+import hashlib
+import io
+import os
+import re
+import ssl
+import sys
+import sysconfig
+import tarfile
+import textwrap
 import pytest
 
 from pip._internal.cli.status_codes import ERROR, SUCCESS
@@ -72,113 +81,6 @@ def test_pep518_uses_build_env(
         data.packages,
         data.src.joinpath("pep518-3.0"),
     )
-
-
-def test_pep518_build_env_uses_same_pip(
-    script: PipTestEnvironment,
-    data: TestData,
-    pip_src: Path,
-    common_wheels: Path,
-    deprecated_python: bool,
-) -> None:
-    """Ensure the subprocess call to pip for installing the
-    build dependencies is using the same version of pip.
-    """
-    with open(script.scratch_path / "pip.py", "w") as fp:
-        fp.write("raise ImportError")
-    script.run(
-        "python",
-        os.fspath(pip_src / "src/pip"),
-        "install",
-        "--no-index",
-        "-f",
-        os.fspath(common_wheels),
-        "-f",
-        os.fspath(data.packages),
-        os.fspath(data.src.joinpath("pep518-3.0")),
-        expect_stderr=deprecated_python,
-    )
-
-
-def test_pep518_refuses_conflicting_requires(
-    script: PipTestEnvironment, data: TestData
-) -> None:
-    create_basic_wheel_for_package(script, "setuptools", "1.0")
-    create_basic_wheel_for_package(script, "wheel", "1.0")
-    project_dir = data.src.joinpath("pep518_conflicting_requires")
-    result = script.pip(
-        "install",
-        "--no-index",
-        "-f",
-        script.scratch_path,
-        project_dir,
-        expect_error=True,
-    )
-    assert result.returncode != 0
-    assert (
-        f"Some build dependencies for {project_dir.as_uri()} conflict "
-        "with PEP 517/518 supported "
-        "requirements: setuptools==1.0 is incompatible with "
-        "setuptools>=40.8.0."
-    ) in result.stderr, str(result)
-
-
-def test_pep518_refuses_invalid_requires(
-    script: PipTestEnvironment, data: TestData, common_wheels: Path
-) -> None:
-    result = script.pip(
-        "install",
-        "-f",
-        common_wheels,
-        data.src.joinpath("pep518_invalid_requires"),
-        expect_error=True,
-    )
-    assert result.returncode == 1
-
-    # Ensure the relevant things are mentioned.
-    assert "PEP 518" in result.stderr
-    assert "not a list of strings" in result.stderr
-    assert "build-system.requires" in result.stderr
-    assert "pyproject.toml" in result.stderr
-
-
-def test_pep518_refuses_invalid_build_system(
-    script: PipTestEnvironment, data: TestData, common_wheels: Path
-) -> None:
-    result = script.pip(
-        "install",
-        "-f",
-        common_wheels,
-        data.src.joinpath("pep518_invalid_build_system"),
-        expect_error=True,
-    )
-    assert result.returncode == 1
-
-    # Ensure the relevant things are mentioned.
-    assert "PEP 518" in result.stderr
-    assert "mandatory `requires` key" in result.stderr
-    assert "[build-system] table" in result.stderr
-    assert "pyproject.toml" in result.stderr
-
-
-def test_pep518_allows_missing_requires(
-    script: PipTestEnvironment, data: TestData
-) -> None:
-    result = script.pip_install_local(
-        "-f",
-        data.common_wheels,
-        data.src / "pep518_missing_requires",
-        build_isolation=True,
-        expect_stderr=True,
-    )
-    # Make sure we don't warn when this occurs.
-    assert "PEP 518" not in result.stderr
-
-    # We want it to go through isolation for now.
-    assert "Installing build dependencies" in result.stdout, result.stdout
-
-    assert result.returncode == 0
-    assert result.files_created
 
 
 @pytest.mark.usefixtures("enable_user_site")
@@ -288,64 +190,6 @@ def test_pep518_forkbombs(
     ), str(result)
 
 
-def test_pip_second_command_line_interface_works(
-    script: PipTestEnvironment,
-    pip_src: Path,
-    data: TestData,
-    common_wheels: Path,
-    deprecated_python: bool,
-) -> None:
-    """
-    Check if ``pip<PYVERSION>`` commands behaves equally
-    """
-    # Re-install pip so we get the launchers.
-    script.pip("install", "--no-index", "-f", common_wheels, pip_src)
-    args = [f"pip{pyversion}"]
-    args.extend(["install", "simplewheel==2.0"])
-    args.extend(["-f", str(data.packages), "--no-index"])
-    result = script.run(*args)
-    dist_info_folder = script.site_packages / "simplewheel-2.0.dist-info"
-    initools_folder = script.site_packages / "simplewheel"
-    result.did_create(dist_info_folder)
-    result.did_create(initools_folder)
-
-
-def test_install_exit_status_code_when_no_requirements(
-    script: PipTestEnvironment,
-) -> None:
-    """
-    Test install exit status code when no requirements specified
-    """
-    result = script.pip("install", expect_error=True)
-    assert "You must give at least one requirement to install" in result.stderr
-    assert result.returncode == ERROR
-
-
-def test_install_exit_status_code_when_blank_requirements_file(
-    script: PipTestEnvironment,
-) -> None:
-    """
-    Test install exit status code when blank requirements file specified
-    """
-    script.scratch_path.joinpath("blank.txt").write_text("\n")
-    script.pip("install", "-r", "blank.txt")
-
-
-def test_install_exit_status_code_when_empty_dependency_group(
-    script: PipTestEnvironment,
-) -> None:
-    """
-    Test install exit status code is 0 when empty dependency group specified
-    """
-    script.scratch_path.joinpath("pyproject.toml").write_text(
-        """\
-[dependency-groups]
-empty = []
-"""
-    )
-    script.pip("install", "--group", "empty")
-
-
 @pytest.mark.parametrize("file_exists", [True, False])
 def test_install_dependency_group_bad_filename_error(
     script: PipTestEnvironment, file_exists: bool
@@ -393,15 +237,6 @@ def test_basic_install_from_pypi(script: PipTestEnvironment) -> None:
     assert "https://" not in result.stdout
 
 
-def test_basic_editable_install(script: PipTestEnvironment) -> None:
-    """
-    Test editable installation.
-    """
-    result = script.pip("install", "-e", "INITools==0.2", expect_error=True)
-    assert "INITools==0.2 is not a valid editable requirement" in result.stderr
-    assert not result.files_created
-
-
 @need_svn
 def test_basic_install_editable_from_svn(script: PipTestEnvironment) -> None:
     """
@@ -413,27 +248,6 @@ def test_basic_install_editable_from_svn(script: PipTestEnvironment) -> None:
         "install", "--no-build-isolation", "-e", "svn+" + repo_url + "#egg=version-pkg"
     )
     result.assert_installed("version_pkg", with_files=[".svn"])
-
-
-def _test_install_editable_from_git(script: PipTestEnvironment) -> None:
-    """Test cloning from Git."""
-    pkg_path = _create_test_package(script.scratch_path, name="testpackage", vcs="git")
-    args = [
-        "install",
-        "--no-build-isolation",
-        "-e",
-        f"git+{pkg_path.as_uri()}#egg=testpackage",
-    ]
-    result = script.pip(*args)
-    result.assert_installed("testpackage", with_files=[".git"])
-
-
-def test_basic_install_editable_from_git(script: PipTestEnvironment) -> None:
-    _test_install_editable_from_git(script)
-
-
-def test_install_editable_from_git_autobuild_wheel(script: PipTestEnvironment) -> None:
-    _test_install_editable_from_git(script)
 
 
 @pytest.mark.network
@@ -469,28 +283,6 @@ def test_install_editable_uninstalls_existing(
     assert "Found existing installation: pip-test-package 0.1" in result.stdout
     assert "Uninstalling pip-test-package-" in result.stdout
     assert "Successfully uninstalled pip-test-package" in result.stdout
-
-
-def test_install_editable_uninstalls_existing_from_path(
-    script: PipTestEnvironment, data: TestData
-) -> None:
-    """
-    Test that installing an editable uninstalls a previously installed
-    non-editable version from path
-    """
-    to_install = data.src.joinpath("simplewheel-1.0")
-    result = script.pip_install_local(to_install)
-    assert "Successfully installed simplewheel" in result.stdout
-    simple_folder = script.site_packages / "simplewheel"
-    result.assert_installed("simplewheel", editable=False)
-    result.did_create(simple_folder)
-
-    result = script.pip_install_local("-e", to_install)
-    script.assert_installed_editable("simplewheel")
-    assert "Found existing installation: simplewheel 1.0" in result.stdout
-    assert "Uninstalling simplewheel-" in result.stdout
-    assert "Successfully uninstalled simplewheel" in result.stdout
-    assert simple_folder in result.files_deleted, str(result.stdout)
 
 
 @need_mercurial
@@ -534,17 +326,6 @@ def test_install_editable_from_bazaar(script: PipTestEnvironment) -> None:
     ]
     result = script.pip(*args)
     result.assert_installed("testpackage", with_files=[".bzr"])
-
-
-def test_vcs_url_urlquote_normalization(script: PipTestEnvironment) -> None:
-    """
-    Test that urlquoted characters are normalized for repo URL comparison.
-    """
-    pkg_path = _create_test_package(
-        script.scratch_path, name="django_wikiapp", vcs="git"
-    )
-    url = f"git+{pkg_path.as_uri().replace('django_', 'django%5F')}/#egg=django_wikiapp"
-    script.pip("install", "--no-build-isolation", "-e", url)
 
 
 @pytest.mark.parametrize("resolver", ["", "--use-deprecated=legacy-resolver"])
@@ -614,6 +395,828 @@ def test_basic_install_relative_directory(
         direct_url = result.get_created_direct_url("fspkg")
         assert direct_url
         assert direct_url.is_local_editable()
+
+
+@pytest.mark.network
+@pytest.mark.skip("Fails on new resolver")
+def test_hashed_install_failure_later_flag(
+    script: PipTestEnvironment, tmpdir: Path
+) -> None:
+    with requirements_file(
+        "blessings==1.0\n"
+        "tracefront==0.1 --hash=sha256:somehash\n"
+        "https://files.pythonhosted.org/packages/source/m/more-itertools/"
+        "more-itertools-1.0.tar.gz#md5=b21850c3cfa7efbb70fd662ab5413bdd\n"
+        "https://files.pythonhosted.org/"
+        "packages/source/p/peep/peep-3.1.1.tar.gz\n",
+        tmpdir,
+    ) as reqs_file:
+        result = script.pip("install", "-r", reqs_file.resolve(), expect_error=True)
+
+    assert_re_match(
+        r"Hashes are required in --require-hashes mode, but they are "
+        r"missing .*\n"
+        r"    https://files\.pythonhosted\.org/packages/source/p/peep/peep"
+        r"-3\.1\.1\.tar\.gz --hash=sha256:[0-9a-f]+\n"
+        r"    blessings==1.0 --hash=sha256:[0-9a-f]+\n"
+        r"THESE PACKAGES DO NOT MATCH THE HASHES.*\n"
+        r"    tracefront==0.1 .*:\n"
+        r"        Expected sha256 somehash\n"
+        r"             Got        [0-9a-f]+",
+        result.stderr,
+    )
+
+
+@pytest.mark.network
+def test_upgrade_argparse_shadowed(script: PipTestEnvironment) -> None:
+    # If argparse is installed - even if shadowed for imported - we support
+    # upgrading it and properly remove the older versions files.
+    script.pip("install", "argparse==1.3")
+    result = script.pip("install", "argparse>=1.4")
+    assert "Not uninstalling argparse" not in result.stdout
+
+
+@pytest.mark.parametrize("target_option", ["--target", "-t"])
+def test_install_package_to_usersite_with_target_must_fail(
+    script: PipTestEnvironment, target_option: str
+) -> None:
+    """
+    Test that installing package to usersite with target
+    must raise error
+    """
+    target_dir = script.scratch_path / "target"
+    result = script.pip_install_local(
+        "--user", target_option, target_dir, "simple==1.0", expect_error=True
+    )
+    assert "Can not combine '--user' and '--target'" in result.stderr, str(result)
+
+
+@pytest.mark.parametrize("opt", ["--target", "--prefix"])
+def test_install_with_target_or_prefix_and_scripts_no_warning(
+    opt: str, script: PipTestEnvironment
+) -> None:
+    """
+    Test that installing with --target does not trigger the "script not
+    in PATH" warning (issue #5201)
+    """
+    target_dir = script.scratch_path / "target"
+    pkga_path = script.scratch_path / "pkga"
+    pkga_path.mkdir()
+    pkga_path.joinpath("setup.py").write_text(
+        textwrap.dedent(
+            """
+        from setuptools import setup
+        setup(name='pkga',
+              version='0.1',
+              py_modules=["pkga"],
+              entry_points={
+                  'console_scripts': ['pkga=pkga:main']
+              }
+        )
+    """
+        )
+    )
+    pkga_path.joinpath("pkga.py").write_text(
+        textwrap.dedent(
+            """
+        def main(): pass
+    """
+        )
+    )
+    result = script.pip("install", "--no-build-isolation", opt, target_dir, pkga_path)
+    # This assertion isn't actually needed, if we get the script warning
+    # the script.pip() call will fail with "stderr not expected". But we
+    # leave the assertion to make the intention of the code clearer.
+    assert "--no-warn-script-location" not in result.stderr, str(result)
+
+
+@pytest.mark.parametrize("flag", ["", "--use-feature=inprocess-build-deps"])
+def test_install_no_binary_builds_pep_517_wheel(
+    script: PipTestEnvironment, data: TestData, flag: str
+) -> None:
+    res = script.pip_install_local(
+        "--no-binary=:all:", data.packages / "pep517_setup_and_pyproject", flag
+    )
+    expected = "Successfully installed pep517-setup-and-pyproject"
+    # Must have installed the package
+    assert expected in str(res), str(res)
+
+    assert "Building wheel for pep517-setup" in str(res), str(res)
+
+
+@pytest.mark.parametrize("flag", ["", "--use-feature=inprocess-build-deps"])
+def test_install_no_binary_uses_local_backend(
+    script: PipTestEnvironment, data: TestData, tmpdir: Path, flag: str
+) -> None:
+    to_install = data.packages.joinpath("pep517_wrapper_buildsys")
+    script.environ["PIP_TEST_MARKER_FILE"] = marker = str(tmpdir / "marker")
+    res = script.pip_install_local("--no-binary=:all:", to_install, flag)
+    expected = "Successfully installed pep517-wrapper-buildsys"
+    # Must have installed the package
+    assert expected in str(res), str(res)
+
+    assert os.path.isfile(marker), "Local PEP 517 backend not used"
+
+
+@pytest.mark.parametrize("flag", ["", "--use-feature=inprocess-build-deps"])
+def test_install_no_binary_uses_cached_wheels(
+    script: PipTestEnvironment, data: TestData, flag: str
+) -> None:
+    # Seed the cache
+    script.pip(
+        "install", "--no-build-isolation", "--no-index", "-f", data.find_links, "upper"
+    )
+    script.pip("uninstall", "upper", "-y")
+    res = script.pip(
+        "install",
+        "--no-build-isolation",
+        "--no-index",
+        "--no-binary=:all:",
+        "-f",
+        data.find_links,
+        "upper",
+        flag,
+        expect_stderr=True,
+    )
+    assert "Successfully installed upper-2.0" in str(res), str(res)
+    # upper is built and not obtained from cache
+    assert "Building wheel for upper" not in str(res), str(res)
+
+
+@pytest.mark.network
+def test_install_pep508_with_url(script: PipTestEnvironment) -> None:
+    res = script.pip(
+        "install",
+        "--no-index",
+        "packaging@https://files.pythonhosted.org/packages/2f/2b/"
+        "c681de3e1dbcd469537aefb15186b800209aa1f299d933d23b48d85c9d56/"
+        "packaging-15.3-py2.py3-none-any.whl#sha256="
+        "ce1a869fe039fbf7e217df36c4653d1dbe657778b2d41709593a0003584405f4",
+    )
+    assert "Successfully installed packaging-15.3" in str(res), str(res)
+
+
+@pytest.mark.network
+def test_install_pep508_with_url_in_install_requires(
+    script: PipTestEnvironment,
+) -> None:
+    pkga_path = create_test_package_with_setup(
+        script,
+        name="pkga",
+        version="1.0",
+        install_requires=[
+            "packaging@https://files.pythonhosted.org/packages/2f/2b/"
+            "c681de3e1dbcd469537aefb15186b800209aa1f299d933d23b48d85c9d56/"
+            "packaging-15.3-py2.py3-none-any.whl#sha256="
+            "ce1a869fe039fbf7e217df36c4653d1dbe657778b2d41709593a0003584405f4"
+        ],
+    )
+    res = script.pip("install", pkga_path)
+    assert "Successfully installed packaging-15.3" in str(res), str(res)
+
+
+@pytest.mark.network
+@pytest.mark.parametrize("index", [PyPI.simple_url, TestPyPI.simple_url])
+def test_install_from_test_pypi_with_ext_url_dep_is_blocked(
+    script: PipTestEnvironment, index: str
+) -> None:
+    res = script.pip(
+        "install",
+        "--no-build-isolation",
+        "--index-url",
+        index,
+        "pep-508-url-deps",
+        expect_error=True,
+    )
+    error_message = (
+        "Packages installed from PyPI cannot depend on packages "
+        "which are not also hosted on PyPI."
+    )
+    error_cause = (
+        "pep-508-url-deps depends on sampleproject @ "
+        "https://github.com/pypa/sampleproject/archive/master.zip"
+    )
+    assert res.returncode == 1
+    assert error_message in res.stderr, str(res)
+    assert error_cause in res.stderr, str(res)
+
+
+@pytest.mark.xfail(
+    reason="No longer possible to trigger the warning with either --prefix or --target"
+)
+def test_installing_scripts_outside_path_prints_warning(
+    script: PipTestEnvironment,
+) -> None:
+    result = script.pip_install_local("--prefix", script.scratch_path, "script_wheel1")
+    assert "Successfully installed script_wheel1" in result.stdout, str(result)
+    assert "--no-warn-script-location" in result.stderr
+
+
+@pytest.mark.usefixtures("enable_user_site")
+def test_user_config_accepted(script: PipTestEnvironment) -> None:
+    # user set in the config file is parsed as 0/1 instead of True/False.
+    # Check that this doesn't cause a problem.
+    config_file = script.scratch_path / "pip.conf"
+    script.environ["PIP_CONFIG_FILE"] = str(config_file)
+    config_file.write_text("[install]\nuser = true")
+    result = script.pip_install_local("simplewheel")
+
+    assert "Successfully installed simplewheel" in result.stdout
+
+    relative_user = os.path.relpath(script.user_site_path, script.base_path)
+    result.did_create(join(relative_user, "simplewheel"))
+
+
+@pytest.mark.parametrize(
+    "install_args, expected_message",
+    [
+        ([], "Requirement already satisfied: pip"),
+        (["--upgrade"], "Requirement already {}: pip in"),
+    ],
+)
+@pytest.mark.parametrize("use_module", [True, False])
+def test_install_pip_does_not_modify_pip_when_satisfied(
+    script: PipTestEnvironment,
+    install_args: list[str],
+    expected_message: str,
+    use_module: bool,
+    resolver_variant: ResolverVariant,
+) -> None:
+    """
+    Test it doesn't upgrade the pip if it already satisfies the requirement.
+    """
+    variation = "satisfied" if resolver_variant else "up-to-date"
+    expected_message = expected_message.format(variation)
+    result = script.pip_install_local("pip", *install_args, use_module=use_module)
+    assert expected_message in result.stdout, str(result)
+
+
+@pytest.mark.parametrize(
+    "install_args",
+    [
+        (),
+        ("--trusted-host", "localhost"),
+    ],
+)
+def test_install_sends_client_cert(
+    install_args: tuple[str, ...],
+    script: PipTestEnvironment,
+    cert_factory: CertFactory,
+    data: TestData,
+) -> None:
+    cert_path = cert_factory()
+    ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH, cafile=cert_path)
+    ctx.load_cert_chain(cert_path, cert_path)
+    ctx.verify_mode = ssl.CERT_REQUIRED
+
+    server = make_mock_server(ssl_context=ctx)
+    server.mock.side_effect = [
+        package_page(
+            {
+                "simple-3.0.tar.gz": "/files/simple-3.0.tar.gz",
+            }
+        ),
+        file_response(data.packages / "simple-3.0.tar.gz"),
+    ]
+
+    url = f"https://{server.host}:{server.port}/simple"
+
+    args = [
+        "install",
+        "--no-build-isolation",
+        "-vvv",
+        "--cert",
+        cert_path,
+        "--client-cert",
+        cert_path,
+    ]
+    args.extend(["--index-url", url])
+    args.extend(install_args)
+    args.append("simple")
+
+    with server_running(server):
+        script.pip(*args)
+
+    assert server.mock.call_count == 2
+    for call_args in server.mock.call_args_list:
+        # Legacy: replace call_args[0] with call_args.args
+        # when pip drops support for python3.7
+        environ, _ = call_args[0]
+        assert "SSL_CLIENT_CERT" in environ
+        assert environ["SSL_CLIENT_CERT"]
+
+
+@pytest.mark.parametrize("flag", ["", "--use-feature=inprocess-build-deps"])
+def test_install_sends_certs_for_pep518_deps(
+    script: PipTestEnvironment,
+    cert_factory: CertFactory,
+    data: TestData,
+    common_wheels: Path,
+    flag: str,
+) -> None:
+    cert_path = cert_factory()
+    ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH, cafile=cert_path)
+    ctx.load_cert_chain(cert_path, cert_path)
+    ctx.verify_mode = ssl.CERT_REQUIRED
+
+    setuptools_pkg = next(common_wheels.glob("setuptools*")).name
+    server = make_mock_server(ssl_context=ctx)
+    server.mock.side_effect = [
+        package_page({setuptools_pkg: f"/files/{setuptools_pkg}"}),
+        file_response(common_wheels / setuptools_pkg),
+    ]
+    url = f"https://{server.host}:{server.port}/simple"
+
+    args = ["install", str(data.packages / "pep517_setup_and_pyproject"), flag]
+    args.extend(["--index-url", url])
+    args.extend(["--cert", cert_path, "--client-cert", cert_path])
+
+    with server_running(server):
+        script.pip(*args)
+
+    for call_args in server.mock.call_args_list:
+        environ, _ = call_args.args
+        assert environ.get("SSL_CLIENT_CERT", "")
+
+
+@pytest.mark.parametrize(
+    "package_name", ["simple-package", "simple_package", "simple.package"]
+)
+def test_install_verify_package_name_normalization(
+    script: PipTestEnvironment, package_name: str
+) -> None:
+    """
+    Test that install of a package again using a name which
+    normalizes to the original package name, is a no-op
+    since the package is already installed
+    """
+    pkg_path = create_test_package_with_setup(
+        script, name="simple-package", version="1.0"
+    )
+    result = script.pip(
+        "install", "--no-build-isolation", "-e", ".", expect_stderr=True, cwd=pkg_path
+    )
+    assert "Successfully installed simple-package" in result.stdout
+
+    result = script.pip("install", package_name)
+    assert f"Requirement already satisfied: {package_name}" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "with_target_dir",
+    [True, False],
+)
+def test_install_dry_run_nothing_installed(
+    script: PipTestEnvironment,
+    data: TestData,
+    tmpdir: Path,
+    with_target_dir: bool,
+) -> None:
+    """Test that pip install --dry-run logs what it would install, but doesn't actually
+    install anything."""
+    if with_target_dir:
+        install_dir = tmpdir / "fake-install"
+        install_dir.mkdir()
+    else:
+        install_dir = None
+
+    result = install_find_links(
+        script, data, ["simple"], dry_run=True, target_dir=install_dir
+    )
+    assert "Would install simple-3.0" in result.stdout
+    assert "Successfully installed" not in result.stdout
+
+    script.assert_not_installed("simple")
+    if with_target_dir:
+        assert not os.listdir(install_dir)
+
+    # Ensure that the same install command would normally have worked if not for
+    # --dry-run.
+    install_find_links(script, data, ["simple"], dry_run=False, target_dir=install_dir)
+    if with_target_dir:
+        assert os.listdir(install_dir)
+    else:
+        script.assert_installed(simple="3.0")
+
+
+@pytest.mark.skipif(
+    sys.version_info < (3, 11),
+    reason="3.11 required to find distributions via importlib metadata",
+)
+def test_install_existing_memory_distribution(script: PipTestEnvironment) -> None:
+    sitecustomize_text = textwrap.dedent(
+        """
+        import sys
+        from importlib.metadata import Distribution, DistributionFinder
+
+
+        EXAMPLE_METADATA = '''Metadata-Version: 2.1
+        Name: example
+        Version: 1.0.0
+
+        '''
+
+        class ExampleDistribution(Distribution):
+            def locate_file(self, path):
+                return path
+
+            def read_text(self, filename):
+                if filename == 'METADATA':
+                    return EXAMPLE_METADATA
+
+
+        class CustomFinder(DistributionFinder):
+            def find_distributions(self, context=None):
+                return [ExampleDistribution()]
+
+
+        sys.meta_path.append(CustomFinder())
+        """
+    )
+    with open(script.site_packages_path / "sitecustomize.py", "w") as sitecustomize:
+        sitecustomize.write(sitecustomize_text)
+
+    result = script.pip("install", "example")
+
+    assert "Requirement already satisfied: example in <memory>" in result.stdout
+
+
+@pytest.mark.network
+def test_install_pip_prints_req_chain_pypi(script: PipTestEnvironment) -> None:
+    """
+    Test installing a package with a dependency from PyPI and check that the
+    dependency chain is reported.
+    """
+    req_path = script.scratch_path.joinpath("requirements.txt")
+    req_path.write_text("Paste[openid]==1.7.5.1")
+
+    result = script.pip(
+        "install",
+        "-r",
+        req_path,
+    )
+
+    assert (
+        f"Collecting python-openid "
+        f"(from Paste[openid]==1.7.5.1->-r {req_path} (line 1))" in result.stdout
+    )
+
+
+@pytest.mark.parametrize("common_prefix", ["", "linktest-1.0/"])
+def test_install_sdist_links(
+    script: PipTestEnvironment, data: TestData, common_prefix: str
+) -> None:
+    """
+    Test installing an sdist with hard and symbolic links.
+    """
+
+    # Build an unpack an sdist that contains data files:
+    # - root.dat
+    # - sub/inner.dat
+    # and links (symbolic and hard) to both of those, both in the top-level
+    # and 'sub/' directories. That's 8 links total.
+
+    # We build the sdist from in-memory data, since the filesystem
+    # might not support both kinds of links.
+
+    sdist_path = script.scratch_path.joinpath("linktest-1.0.tar.gz")
+
+    def add_file(tar: tarfile.TarFile, name: str, content: str) -> None:
+        info = tarfile.TarInfo(common_prefix + name)
+        content_bytes = content.encode("utf-8")
+        info.size = len(content_bytes)
+        tar.addfile(info, io.BytesIO(content_bytes))
+
+    def add_link(tar: tarfile.TarFile, name: str, linktype: str, target: str) -> None:
+        info = tarfile.TarInfo(common_prefix + name)
+        info.type = {"sym": tarfile.SYMTYPE, "hard": tarfile.LNKTYPE}[linktype]
+        info.linkname = target
+        tar.addfile(info)
+
+    with tarfile.open(sdist_path, "w:gz") as sdist_tar:
+        add_file(
+            sdist_tar,
+            "PKG-INFO",
+            textwrap.dedent(
+                """
+                    Metadata-Version: 2.1
+                    Name: linktest
+                    Version: 1.0
+                """
+            ),
+        )
+
+        add_file(sdist_tar, "src/linktest/__init__.py", "")
+        add_file(sdist_tar, "src/linktest/root.dat", "Data")
+        add_file(sdist_tar, "src/linktest/sub/__init__.py", "")
+        add_file(sdist_tar, "src/linktest/sub/inner.dat", "Data")
+        linknames = []
+
+        # Windows requires native path separators in symlink targets.
+        # (see https://github.com/python/cpython/issues/57911)
+        # (This is not needed for hardlinks, nor for the workaround tarfile
+        # uses if symlinking is disabled.)
+        SEP = os.path.sep
+
+        pkg_root = f"{common_prefix}src/linktest"
+        for prefix, target_tag, linktype, target in [
+            ("", "root", "sym", "root.dat"),
+            ("", "root", "hard", f"{pkg_root}/root.dat"),
+            ("", "inner", "sym", f"sub{SEP}inner.dat"),
+            ("", "inner", "hard", f"{pkg_root}/sub/inner.dat"),
+            ("sub/", "root", "sym", f"..{SEP}root.dat"),
+            ("sub/", "root", "hard", f"{pkg_root}/root.dat"),
+            ("sub/", "inner", "sym", "inner.dat"),
+            ("sub/", "inner", "hard", f"{pkg_root}/sub/inner.dat"),
+        ]:
+            name = f"{prefix}link.{target_tag}.{linktype}.dat"
+            add_link(sdist_tar, "src/linktest/" + name, linktype, target)
+            linknames.append(name)
+
+        add_file(
+            sdist_tar,
+            "pyproject.toml",
+            textwrap.dedent(
+                """
+                    [build-system]
+                    requires = ["setuptools"]
+                    build-backend = "setuptools.build_meta"
+                    [project]
+                    name = "linktest"
+                    version = "1.0"
+                    [tool.setuptools]
+                    include-package-data = true
+                    [tool.setuptools.packages.find]
+                    where = ["src"]
+                    [tool.setuptools.package-data]
+                    "*" = ["*.dat"]
+                """
+            ),
+        )
+
+        add_file(
+            sdist_tar,
+            "src/linktest/__main__.py",
+            textwrap.dedent(
+                f"""
+                    from pathlib import Path
+                    linknames = {linknames!r}
+
+                    # we could use importlib.resources here once
+                    # it has stable convenient API across supported versions
+                    res_path = Path(__file__).parent
+
+                    for name in linknames:
+                        data_text = res_path.joinpath(name).read_text()
+                        assert data_text == "Data"
+                    print(str(len(linknames)) + ' files checked')
+                """
+            ),
+        )
+
+    # Show sdist content, for debugging the test
+    result = script.run("python", "-m", "tarfile", "-vl", str(sdist_path))
+    print(result)
+
+    # Install the package
+    result = script.pip_install_local(sdist_path)
+    print(result)
+
+    # Show installed content, for debugging the test
+    result = script.pip("show", "-f", "linktest")
+    print(result)
+
+    # Run the internal test
+    result = script.run("python", "-m", "linktest")
+    assert result.stdout.strip() == "8 files checked"
+
+
+def test_pep518_build_env_uses_same_pip(
+    script: PipTestEnvironment,
+    data: TestData,
+    pip_src: Path,
+    common_wheels: Path,
+    deprecated_python: bool,
+) -> None:
+    """Ensure the subprocess call to pip for installing the
+    build dependencies is using the same version of pip.
+    """
+    with open(script.scratch_path / "pip.py", "w") as fp:
+        fp.write("raise ImportError")
+    script.run(
+        "python",
+        os.fspath(pip_src / "src/pip"),
+        "install",
+        "--no-index",
+        "-f",
+        os.fspath(common_wheels),
+        "-f",
+        os.fspath(data.packages),
+        os.fspath(data.src.joinpath("pep518-3.0")),
+        expect_stderr=deprecated_python,
+    )
+
+
+def test_pep518_refuses_conflicting_requires(
+    script: PipTestEnvironment, data: TestData
+) -> None:
+    create_basic_wheel_for_package(script, "setuptools", "1.0")
+    create_basic_wheel_for_package(script, "wheel", "1.0")
+    project_dir = data.src.joinpath("pep518_conflicting_requires")
+    result = script.pip(
+        "install",
+        "--no-index",
+        "-f",
+        script.scratch_path,
+        project_dir,
+        expect_error=True,
+    )
+    assert result.returncode != 0
+    assert (
+        f"Some build dependencies for {project_dir.as_uri()} conflict "
+        "with PEP 517/518 supported "
+        "requirements: setuptools==1.0 is incompatible with "
+        "setuptools>=40.8.0."
+    ) in result.stderr, str(result)
+
+
+def test_pep518_refuses_invalid_requires(
+    script: PipTestEnvironment, data: TestData, common_wheels: Path
+) -> None:
+    result = script.pip(
+        "install",
+        "-f",
+        common_wheels,
+        data.src.joinpath("pep518_invalid_requires"),
+        expect_error=True,
+    )
+    assert result.returncode == 1
+
+    # Ensure the relevant things are mentioned.
+    assert "PEP 518" in result.stderr
+    assert "not a list of strings" in result.stderr
+    assert "build-system.requires" in result.stderr
+    assert "pyproject.toml" in result.stderr
+
+
+def test_pep518_refuses_invalid_build_system(
+    script: PipTestEnvironment, data: TestData, common_wheels: Path
+) -> None:
+    result = script.pip(
+        "install",
+        "-f",
+        common_wheels,
+        data.src.joinpath("pep518_invalid_build_system"),
+        expect_error=True,
+    )
+    assert result.returncode == 1
+
+    # Ensure the relevant things are mentioned.
+    assert "PEP 518" in result.stderr
+    assert "mandatory `requires` key" in result.stderr
+    assert "[build-system] table" in result.stderr
+    assert "pyproject.toml" in result.stderr
+
+
+def test_pep518_allows_missing_requires(
+    script: PipTestEnvironment, data: TestData
+) -> None:
+    result = script.pip_install_local(
+        "-f",
+        data.common_wheels,
+        data.src / "pep518_missing_requires",
+        build_isolation=True,
+        expect_stderr=True,
+    )
+    # Make sure we don't warn when this occurs.
+    assert "PEP 518" not in result.stderr
+
+    # We want it to go through isolation for now.
+    assert "Installing build dependencies" in result.stdout, result.stdout
+
+    assert result.returncode == 0
+    assert result.files_created
+
+
+def test_pip_second_command_line_interface_works(
+    script: PipTestEnvironment,
+    pip_src: Path,
+    data: TestData,
+    common_wheels: Path,
+    deprecated_python: bool,
+) -> None:
+    """
+    Check if ``pip<PYVERSION>`` commands behaves equally
+    """
+    # Re-install pip so we get the launchers.
+    script.pip("install", "--no-index", "-f", common_wheels, pip_src)
+    args = [f"pip{pyversion}"]
+    args.extend(["install", "simplewheel==2.0"])
+    args.extend(["-f", str(data.packages), "--no-index"])
+    result = script.run(*args)
+    dist_info_folder = script.site_packages / "simplewheel-2.0.dist-info"
+    initools_folder = script.site_packages / "simplewheel"
+    result.did_create(dist_info_folder)
+    result.did_create(initools_folder)
+
+
+def test_install_exit_status_code_when_no_requirements(
+    script: PipTestEnvironment,
+) -> None:
+    """
+    Test install exit status code when no requirements specified
+    """
+    result = script.pip("install", expect_error=True)
+    assert "You must give at least one requirement to install" in result.stderr
+    assert result.returncode == ERROR
+
+
+def test_install_exit_status_code_when_blank_requirements_file(
+    script: PipTestEnvironment,
+) -> None:
+    """
+    Test install exit status code when blank requirements file specified
+    """
+    script.scratch_path.joinpath("blank.txt").write_text("\n")
+    script.pip("install", "-r", "blank.txt")
+
+
+def test_install_exit_status_code_when_empty_dependency_group(
+    script: PipTestEnvironment,
+) -> None:
+    """
+    Test install exit status code is 0 when empty dependency group specified
+    """
+    script.scratch_path.joinpath("pyproject.toml").write_text(
+        """\
+[dependency-groups]
+empty = []
+"""
+    )
+    script.pip("install", "--group", "empty")
+
+
+def test_basic_editable_install(script: PipTestEnvironment) -> None:
+    """
+    Test editable installation.
+    """
+    result = script.pip("install", "-e", "INITools==0.2", expect_error=True)
+    assert "INITools==0.2 is not a valid editable requirement" in result.stderr
+    assert not result.files_created
+
+
+def _test_install_editable_from_git(script: PipTestEnvironment) -> None:
+    """Test cloning from Git."""
+    pkg_path = _create_test_package(script.scratch_path, name="testpackage", vcs="git")
+    args = [
+        "install",
+        "--no-build-isolation",
+        "-e",
+        f"git+{pkg_path.as_uri()}#egg=testpackage",
+    ]
+    result = script.pip(*args)
+    result.assert_installed("testpackage", with_files=[".git"])
+
+
+def test_basic_install_editable_from_git(script: PipTestEnvironment) -> None:
+    _test_install_editable_from_git(script)
+
+
+def test_install_editable_from_git_autobuild_wheel(script: PipTestEnvironment) -> None:
+    _test_install_editable_from_git(script)
+
+
+def test_install_editable_uninstalls_existing_from_path(
+    script: PipTestEnvironment, data: TestData
+) -> None:
+    """
+    Test that installing an editable uninstalls a previously installed
+    non-editable version from path
+    """
+    to_install = data.src.joinpath("simplewheel-1.0")
+    result = script.pip_install_local(to_install)
+    assert "Successfully installed simplewheel" in result.stdout
+    simple_folder = script.site_packages / "simplewheel"
+    result.assert_installed("simplewheel", editable=False)
+    result.did_create(simple_folder)
+
+    result = script.pip_install_local("-e", to_install)
+    script.assert_installed_editable("simplewheel")
+    assert "Found existing installation: simplewheel 1.0" in result.stdout
+    assert "Uninstalling simplewheel-" in result.stdout
+    assert "Successfully uninstalled simplewheel" in result.stdout
+    assert simple_folder in result.files_deleted, str(result.stdout)
+
+
+def test_vcs_url_urlquote_normalization(script: PipTestEnvironment) -> None:
+    """
+    Test that urlquoted characters are normalized for repo URL comparison.
+    """
+    pkg_path = _create_test_package(
+        script.scratch_path, name="django_wikiapp", vcs="git"
+    )
+    url = f"git+{pkg_path.as_uri().replace('django_', 'django%5F')}/#egg=django_wikiapp"
+    script.pip("install", "--no-build-isolation", "-e", url)
 
 
 def test_install_quiet(script: PipTestEnvironment, data: TestData) -> None:
@@ -839,36 +1442,6 @@ def assert_re_match(pattern: str, text: str) -> None:
     assert re.search(pattern, text), f"Could not find {pattern!r} in {text!r}"
 
 
-@pytest.mark.network
-@pytest.mark.skip("Fails on new resolver")
-def test_hashed_install_failure_later_flag(
-    script: PipTestEnvironment, tmpdir: Path
-) -> None:
-    with requirements_file(
-        "blessings==1.0\n"
-        "tracefront==0.1 --hash=sha256:somehash\n"
-        "https://files.pythonhosted.org/packages/source/m/more-itertools/"
-        "more-itertools-1.0.tar.gz#md5=b21850c3cfa7efbb70fd662ab5413bdd\n"
-        "https://files.pythonhosted.org/"
-        "packages/source/p/peep/peep-3.1.1.tar.gz\n",
-        tmpdir,
-    ) as reqs_file:
-        result = script.pip("install", "-r", reqs_file.resolve(), expect_error=True)
-
-    assert_re_match(
-        r"Hashes are required in --require-hashes mode, but they are "
-        r"missing .*\n"
-        r"    https://files\.pythonhosted\.org/packages/source/p/peep/peep"
-        r"-3\.1\.1\.tar\.gz --hash=sha256:[0-9a-f]+\n"
-        r"    blessings==1.0 --hash=sha256:[0-9a-f]+\n"
-        r"THESE PACKAGES DO NOT MATCH THE HASHES.*\n"
-        r"    tracefront==0.1 .*:\n"
-        r"        Expected sha256 somehash\n"
-        r"             Got        [0-9a-f]+",
-        result.stderr,
-    )
-
-
 def test_install_from_local_directory_with_in_tree_build(
     script: PipTestEnvironment, data: TestData
 ) -> None:
@@ -978,15 +1551,6 @@ def test_install_pre__setup_requires_with_pyproject(
         depends_path.parent,
         local_dir,
     )
-
-
-@pytest.mark.network
-def test_upgrade_argparse_shadowed(script: PipTestEnvironment) -> None:
-    # If argparse is installed - even if shadowed for imported - we support
-    # upgrading it and properly remove the older versions files.
-    script.pip("install", "argparse==1.3")
-    result = script.pip("install", "argparse>=1.4")
-    assert "Not uninstalling argparse" not in result.stdout
 
 
 def test_install_curdir(script: PipTestEnvironment, data: TestData) -> None:
@@ -1134,21 +1698,6 @@ def test_install_package_with_target(script: PipTestEnvironment) -> None:
     result.did_update(singlemodule_py)
 
 
-@pytest.mark.parametrize("target_option", ["--target", "-t"])
-def test_install_package_to_usersite_with_target_must_fail(
-    script: PipTestEnvironment, target_option: str
-) -> None:
-    """
-    Test that installing package to usersite with target
-    must raise error
-    """
-    target_dir = script.scratch_path / "target"
-    result = script.pip_install_local(
-        "--user", target_option, target_dir, "simple==1.0", expect_error=True
-    )
-    assert "Can not combine '--user' and '--target'" in result.stderr, str(result)
-
-
 def test_install_nonlocal_compatible_wheel(
     script: PipTestEnvironment, data: TestData
 ) -> None:
@@ -1229,45 +1778,6 @@ def test_install_nonlocal_compatible_wheel_path(
         expect_error=True,
     )
     assert result.returncode == ERROR
-
-
-@pytest.mark.parametrize("opt", ["--target", "--prefix"])
-def test_install_with_target_or_prefix_and_scripts_no_warning(
-    opt: str, script: PipTestEnvironment
-) -> None:
-    """
-    Test that installing with --target does not trigger the "script not
-    in PATH" warning (issue #5201)
-    """
-    target_dir = script.scratch_path / "target"
-    pkga_path = script.scratch_path / "pkga"
-    pkga_path.mkdir()
-    pkga_path.joinpath("setup.py").write_text(
-        textwrap.dedent(
-            """
-        from setuptools import setup
-        setup(name='pkga',
-              version='0.1',
-              py_modules=["pkga"],
-              entry_points={
-                  'console_scripts': ['pkga=pkga:main']
-              }
-        )
-    """
-        )
-    )
-    pkga_path.joinpath("pkga.py").write_text(
-        textwrap.dedent(
-            """
-        def main(): pass
-    """
-        )
-    )
-    result = script.pip("install", "--no-build-isolation", opt, target_dir, pkga_path)
-    # This assertion isn't actually needed, if we get the script warning
-    # the script.pip() call will fail with "stderr not expected". But we
-    # leave the assertion to make the intention of the code clearer.
-    assert "--no-warn-script-location" not in result.stderr, str(result)
 
 
 def test_install_package_with_root(script: PipTestEnvironment, data: TestData) -> None:
@@ -1794,59 +2304,6 @@ def test_install_no_binary_builds_wheels(
     assert "Failed to build wheelbroken" in str(res), str(res)
 
 
-@pytest.mark.parametrize("flag", ["", "--use-feature=inprocess-build-deps"])
-def test_install_no_binary_builds_pep_517_wheel(
-    script: PipTestEnvironment, data: TestData, flag: str
-) -> None:
-    res = script.pip_install_local(
-        "--no-binary=:all:", data.packages / "pep517_setup_and_pyproject", flag
-    )
-    expected = "Successfully installed pep517-setup-and-pyproject"
-    # Must have installed the package
-    assert expected in str(res), str(res)
-
-    assert "Building wheel for pep517-setup" in str(res), str(res)
-
-
-@pytest.mark.parametrize("flag", ["", "--use-feature=inprocess-build-deps"])
-def test_install_no_binary_uses_local_backend(
-    script: PipTestEnvironment, data: TestData, tmpdir: Path, flag: str
-) -> None:
-    to_install = data.packages.joinpath("pep517_wrapper_buildsys")
-    script.environ["PIP_TEST_MARKER_FILE"] = marker = str(tmpdir / "marker")
-    res = script.pip_install_local("--no-binary=:all:", to_install, flag)
-    expected = "Successfully installed pep517-wrapper-buildsys"
-    # Must have installed the package
-    assert expected in str(res), str(res)
-
-    assert os.path.isfile(marker), "Local PEP 517 backend not used"
-
-
-@pytest.mark.parametrize("flag", ["", "--use-feature=inprocess-build-deps"])
-def test_install_no_binary_uses_cached_wheels(
-    script: PipTestEnvironment, data: TestData, flag: str
-) -> None:
-    # Seed the cache
-    script.pip(
-        "install", "--no-build-isolation", "--no-index", "-f", data.find_links, "upper"
-    )
-    script.pip("uninstall", "upper", "-y")
-    res = script.pip(
-        "install",
-        "--no-build-isolation",
-        "--no-index",
-        "--no-binary=:all:",
-        "-f",
-        data.find_links,
-        "upper",
-        flag,
-        expect_stderr=True,
-    )
-    assert "Successfully installed upper-2.0" in str(res), str(res)
-    # upper is built and not obtained from cache
-    assert "Building wheel for upper" not in str(res), str(res)
-
-
 def test_install_editable_with_wrong_egg_name(
     script: PipTestEnvironment, resolver_variant: ResolverVariant
 ) -> None:
@@ -2016,75 +2473,6 @@ def test_install_compatible_python_requires(script: PipTestEnvironment) -> None:
     assert "Successfully installed pkga-0.1" in res.stdout, res
 
 
-@pytest.mark.network
-def test_install_pep508_with_url(script: PipTestEnvironment) -> None:
-    res = script.pip(
-        "install",
-        "--no-index",
-        "packaging@https://files.pythonhosted.org/packages/2f/2b/"
-        "c681de3e1dbcd469537aefb15186b800209aa1f299d933d23b48d85c9d56/"
-        "packaging-15.3-py2.py3-none-any.whl#sha256="
-        "ce1a869fe039fbf7e217df36c4653d1dbe657778b2d41709593a0003584405f4",
-    )
-    assert "Successfully installed packaging-15.3" in str(res), str(res)
-
-
-@pytest.mark.network
-def test_install_pep508_with_url_in_install_requires(
-    script: PipTestEnvironment,
-) -> None:
-    pkga_path = create_test_package_with_setup(
-        script,
-        name="pkga",
-        version="1.0",
-        install_requires=[
-            "packaging@https://files.pythonhosted.org/packages/2f/2b/"
-            "c681de3e1dbcd469537aefb15186b800209aa1f299d933d23b48d85c9d56/"
-            "packaging-15.3-py2.py3-none-any.whl#sha256="
-            "ce1a869fe039fbf7e217df36c4653d1dbe657778b2d41709593a0003584405f4"
-        ],
-    )
-    res = script.pip("install", pkga_path)
-    assert "Successfully installed packaging-15.3" in str(res), str(res)
-
-
-@pytest.mark.network
-@pytest.mark.parametrize("index", [PyPI.simple_url, TestPyPI.simple_url])
-def test_install_from_test_pypi_with_ext_url_dep_is_blocked(
-    script: PipTestEnvironment, index: str
-) -> None:
-    res = script.pip(
-        "install",
-        "--no-build-isolation",
-        "--index-url",
-        index,
-        "pep-508-url-deps",
-        expect_error=True,
-    )
-    error_message = (
-        "Packages installed from PyPI cannot depend on packages "
-        "which are not also hosted on PyPI."
-    )
-    error_cause = (
-        "pep-508-url-deps depends on sampleproject @ "
-        "https://github.com/pypa/sampleproject/archive/master.zip"
-    )
-    assert res.returncode == 1
-    assert error_message in res.stderr, str(res)
-    assert error_cause in res.stderr, str(res)
-
-
-@pytest.mark.xfail(
-    reason="No longer possible to trigger the warning with either --prefix or --target"
-)
-def test_installing_scripts_outside_path_prints_warning(
-    script: PipTestEnvironment,
-) -> None:
-    result = script.pip_install_local("--prefix", script.scratch_path, "script_wheel1")
-    assert "Successfully installed script_wheel1" in result.stdout, str(result)
-    assert "--no-warn-script-location" in result.stderr
-
-
 def test_installing_scripts_outside_path_can_suppress_warning(
     script: PipTestEnvironment,
 ) -> None:
@@ -2192,45 +2580,6 @@ def test_target_install_ignores_distutils_config_install_prefix(
     relative_script_base = os.path.relpath(prefix, script.base_path)
     result.did_create(relative_target)
     result.did_not_create(relative_script_base)
-
-
-@pytest.mark.usefixtures("enable_user_site")
-def test_user_config_accepted(script: PipTestEnvironment) -> None:
-    # user set in the config file is parsed as 0/1 instead of True/False.
-    # Check that this doesn't cause a problem.
-    config_file = script.scratch_path / "pip.conf"
-    script.environ["PIP_CONFIG_FILE"] = str(config_file)
-    config_file.write_text("[install]\nuser = true")
-    result = script.pip_install_local("simplewheel")
-
-    assert "Successfully installed simplewheel" in result.stdout
-
-    relative_user = os.path.relpath(script.user_site_path, script.base_path)
-    result.did_create(join(relative_user, "simplewheel"))
-
-
-@pytest.mark.parametrize(
-    "install_args, expected_message",
-    [
-        ([], "Requirement already satisfied: pip"),
-        (["--upgrade"], "Requirement already {}: pip in"),
-    ],
-)
-@pytest.mark.parametrize("use_module", [True, False])
-def test_install_pip_does_not_modify_pip_when_satisfied(
-    script: PipTestEnvironment,
-    install_args: list[str],
-    expected_message: str,
-    use_module: bool,
-    resolver_variant: ResolverVariant,
-) -> None:
-    """
-    Test it doesn't upgrade the pip if it already satisfies the requirement.
-    """
-    variation = "satisfied" if resolver_variant else "up-to-date"
-    expected_message = expected_message.format(variation)
-    result = script.pip_install_local("pip", *install_args, use_module=use_module)
-    assert expected_message in result.stdout, str(result)
 
 
 def test_ignore_yanked_file(script: PipTestEnvironment, data: TestData) -> None:
@@ -2357,94 +2706,6 @@ def test_error_all_yanked_files_and_no_pin(
     )
 
 
-@pytest.mark.parametrize(
-    "install_args",
-    [
-        (),
-        ("--trusted-host", "localhost"),
-    ],
-)
-def test_install_sends_client_cert(
-    install_args: tuple[str, ...],
-    script: PipTestEnvironment,
-    cert_factory: CertFactory,
-    data: TestData,
-) -> None:
-    cert_path = cert_factory()
-    ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH, cafile=cert_path)
-    ctx.load_cert_chain(cert_path, cert_path)
-    ctx.verify_mode = ssl.CERT_REQUIRED
-
-    server = make_mock_server(ssl_context=ctx)
-    server.mock.side_effect = [
-        package_page(
-            {
-                "simple-3.0.tar.gz": "/files/simple-3.0.tar.gz",
-            }
-        ),
-        file_response(data.packages / "simple-3.0.tar.gz"),
-    ]
-
-    url = f"https://{server.host}:{server.port}/simple"
-
-    args = [
-        "install",
-        "--no-build-isolation",
-        "-vvv",
-        "--cert",
-        cert_path,
-        "--client-cert",
-        cert_path,
-    ]
-    args.extend(["--index-url", url])
-    args.extend(install_args)
-    args.append("simple")
-
-    with server_running(server):
-        script.pip(*args)
-
-    assert server.mock.call_count == 2
-    for call_args in server.mock.call_args_list:
-        # Legacy: replace call_args[0] with call_args.args
-        # when pip drops support for python3.7
-        environ, _ = call_args[0]
-        assert "SSL_CLIENT_CERT" in environ
-        assert environ["SSL_CLIENT_CERT"]
-
-
-@pytest.mark.parametrize("flag", ["", "--use-feature=inprocess-build-deps"])
-def test_install_sends_certs_for_pep518_deps(
-    script: PipTestEnvironment,
-    cert_factory: CertFactory,
-    data: TestData,
-    common_wheels: Path,
-    flag: str,
-) -> None:
-    cert_path = cert_factory()
-    ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH, cafile=cert_path)
-    ctx.load_cert_chain(cert_path, cert_path)
-    ctx.verify_mode = ssl.CERT_REQUIRED
-
-    setuptools_pkg = next(common_wheels.glob("setuptools*")).name
-    server = make_mock_server(ssl_context=ctx)
-    server.mock.side_effect = [
-        package_page({setuptools_pkg: f"/files/{setuptools_pkg}"}),
-        file_response(common_wheels / setuptools_pkg),
-    ]
-    url = f"https://{server.host}:{server.port}/simple"
-
-    args = ["install", str(data.packages / "pep517_setup_and_pyproject"), flag]
-    args.extend(["--index-url", url])
-    args.extend(["--cert", cert_path, "--client-cert", cert_path])
-
-    with server_running(server):
-        script.pip(*args)
-
-    for call_args in server.mock.call_args_list:
-        environ, _ = call_args.args
-        assert environ.get("SSL_CLIENT_CERT", "")
-
-
 def test_install_skip_work_dir_pkg(script: PipTestEnvironment, data: TestData) -> None:
     """
     Test that install of a package in working directory
@@ -2468,29 +2729,6 @@ def test_install_skip_work_dir_pkg(script: PipTestEnvironment, data: TestData) -
 
     assert "Requirement already satisfied: simple" not in result.stdout
     assert "Successfully installed simple" in result.stdout
-
-
-@pytest.mark.parametrize(
-    "package_name", ["simple-package", "simple_package", "simple.package"]
-)
-def test_install_verify_package_name_normalization(
-    script: PipTestEnvironment, package_name: str
-) -> None:
-    """
-    Test that install of a package again using a name which
-    normalizes to the original package name, is a no-op
-    since the package is already installed
-    """
-    pkg_path = create_test_package_with_setup(
-        script, name="simple-package", version="1.0"
-    )
-    result = script.pip(
-        "install", "--no-build-isolation", "-e", ".", expect_stderr=True, cwd=pkg_path
-    )
-    assert "Successfully installed simple-package" in result.stdout
-
-    result = script.pip("install", package_name)
-    assert f"Requirement already satisfied: {package_name}" in result.stdout
 
 
 def test_install_logs_pip_version_in_debug(
@@ -2527,85 +2765,6 @@ def install_find_links(
         data.find_links,
         *args,
     )
-
-
-@pytest.mark.parametrize(
-    "with_target_dir",
-    [True, False],
-)
-def test_install_dry_run_nothing_installed(
-    script: PipTestEnvironment,
-    data: TestData,
-    tmpdir: Path,
-    with_target_dir: bool,
-) -> None:
-    """Test that pip install --dry-run logs what it would install, but doesn't actually
-    install anything."""
-    if with_target_dir:
-        install_dir = tmpdir / "fake-install"
-        install_dir.mkdir()
-    else:
-        install_dir = None
-
-    result = install_find_links(
-        script, data, ["simple"], dry_run=True, target_dir=install_dir
-    )
-    assert "Would install simple-3.0" in result.stdout
-    assert "Successfully installed" not in result.stdout
-
-    script.assert_not_installed("simple")
-    if with_target_dir:
-        assert not os.listdir(install_dir)
-
-    # Ensure that the same install command would normally have worked if not for
-    # --dry-run.
-    install_find_links(script, data, ["simple"], dry_run=False, target_dir=install_dir)
-    if with_target_dir:
-        assert os.listdir(install_dir)
-    else:
-        script.assert_installed(simple="3.0")
-
-
-@pytest.mark.skipif(
-    sys.version_info < (3, 11),
-    reason="3.11 required to find distributions via importlib metadata",
-)
-def test_install_existing_memory_distribution(script: PipTestEnvironment) -> None:
-    sitecustomize_text = textwrap.dedent(
-        """
-        import sys
-        from importlib.metadata import Distribution, DistributionFinder
-
-
-        EXAMPLE_METADATA = '''Metadata-Version: 2.1
-        Name: example
-        Version: 1.0.0
-
-        '''
-
-        class ExampleDistribution(Distribution):
-            def locate_file(self, path):
-                return path
-
-            def read_text(self, filename):
-                if filename == 'METADATA':
-                    return EXAMPLE_METADATA
-
-
-        class CustomFinder(DistributionFinder):
-            def find_distributions(self, context=None):
-                return [ExampleDistribution()]
-
-
-        sys.meta_path.append(CustomFinder())
-        """
-    )
-    with open(script.site_packages_path / "sitecustomize.py", "w") as sitecustomize:
-        sitecustomize.write(sitecustomize_text)
-
-    result = script.pip("install", "example")
-
-    assert "Requirement already satisfied: example in <memory>" in result.stdout
 
 
 def test_install_pip_prints_req_chain_local(script: PipTestEnvironment) -> None:
@@ -2677,153 +2836,3 @@ def test_install_dist_restriction_dry_run_doesnt_require_target(
     )
 
     assert not result.stderr, str(result)
-
-
-@pytest.mark.network
-def test_install_pip_prints_req_chain_pypi(script: PipTestEnvironment) -> None:
-    """
-    Test installing a package with a dependency from PyPI and check that the
-    dependency chain is reported.
-    """
-    req_path = script.scratch_path.joinpath("requirements.txt")
-    req_path.write_text("Paste[openid]==1.7.5.1")
-
-    result = script.pip(
-        "install",
-        "-r",
-        req_path,
-    )
-
-    assert (
-        f"Collecting python-openid "
-        f"(from Paste[openid]==1.7.5.1->-r {req_path} (line 1))" in result.stdout
-    )
-
-
-@pytest.mark.parametrize("common_prefix", ["", "linktest-1.0/"])
-def test_install_sdist_links(
-    script: PipTestEnvironment, data: TestData, common_prefix: str
-) -> None:
-    """
-    Test installing an sdist with hard and symbolic links.
-    """
-
-    # Build an unpack an sdist that contains data files:
-    # - root.dat
-    # - sub/inner.dat
-    # and links (symbolic and hard) to both of those, both in the top-level
-    # and 'sub/' directories. That's 8 links total.
-
-    # We build the sdist from in-memory data, since the filesystem
-    # might not support both kinds of links.
-
-    sdist_path = script.scratch_path.joinpath("linktest-1.0.tar.gz")
-
-    def add_file(tar: tarfile.TarFile, name: str, content: str) -> None:
-        info = tarfile.TarInfo(common_prefix + name)
-        content_bytes = content.encode("utf-8")
-        info.size = len(content_bytes)
-        tar.addfile(info, io.BytesIO(content_bytes))
-
-    def add_link(tar: tarfile.TarFile, name: str, linktype: str, target: str) -> None:
-        info = tarfile.TarInfo(common_prefix + name)
-        info.type = {"sym": tarfile.SYMTYPE, "hard": tarfile.LNKTYPE}[linktype]
-        info.linkname = target
-        tar.addfile(info)
-
-    with tarfile.open(sdist_path, "w:gz") as sdist_tar:
-        add_file(
-            sdist_tar,
-            "PKG-INFO",
-            textwrap.dedent(
-                """
-                    Metadata-Version: 2.1
-                    Name: linktest
-                    Version: 1.0
-                """
-            ),
-        )
-
-        add_file(sdist_tar, "src/linktest/__init__.py", "")
-        add_file(sdist_tar, "src/linktest/root.dat", "Data")
-        add_file(sdist_tar, "src/linktest/sub/__init__.py", "")
-        add_file(sdist_tar, "src/linktest/sub/inner.dat", "Data")
-        linknames = []
-
-        # Windows requires native path separators in symlink targets.
-        # (see https://github.com/python/cpython/issues/57911)
-        # (This is not needed for hardlinks, nor for the workaround tarfile
-        # uses if symlinking is disabled.)
-        SEP = os.path.sep
-
-        pkg_root = f"{common_prefix}src/linktest"
-        for prefix, target_tag, linktype, target in [
-            ("", "root", "sym", "root.dat"),
-            ("", "root", "hard", f"{pkg_root}/root.dat"),
-            ("", "inner", "sym", f"sub{SEP}inner.dat"),
-            ("", "inner", "hard", f"{pkg_root}/sub/inner.dat"),
-            ("sub/", "root", "sym", f"..{SEP}root.dat"),
-            ("sub/", "root", "hard", f"{pkg_root}/root.dat"),
-            ("sub/", "inner", "sym", "inner.dat"),
-            ("sub/", "inner", "hard", f"{pkg_root}/sub/inner.dat"),
-        ]:
-            name = f"{prefix}link.{target_tag}.{linktype}.dat"
-            add_link(sdist_tar, "src/linktest/" + name, linktype, target)
-            linknames.append(name)
-
-        add_file(
-            sdist_tar,
-            "pyproject.toml",
-            textwrap.dedent(
-                """
-                    [build-system]
-                    requires = ["setuptools"]
-                    build-backend = "setuptools.build_meta"
-                    [project]
-                    name = "linktest"
-                    version = "1.0"
-                    [tool.setuptools]
-                    include-package-data = true
-                    [tool.setuptools.packages.find]
-                    where = ["src"]
-                    [tool.setuptools.package-data]
-                    "*" = ["*.dat"]
-                """
-            ),
-        )
-
-        add_file(
-            sdist_tar,
-            "src/linktest/__main__.py",
-            textwrap.dedent(
-                f"""
-                    from pathlib import Path
-                    linknames = {linknames!r}
-
-                    # we could use importlib.resources here once
-                    # it has stable convenient API across supported versions
-                    res_path = Path(__file__).parent
-
-                    for name in linknames:
-                        data_text = res_path.joinpath(name).read_text()
-                        assert data_text == "Data"
-                    print(str(len(linknames)) + ' files checked')
-                """
-            ),
-        )
-
-    # Show sdist content, for debugging the test
-    result = script.run("python", "-m", "tarfile", "-vl", str(sdist_path))
-    print(result)
-
-    # Install the package
-    result = script.pip_install_local(sdist_path)
-    print(result)
-
-    # Show installed content, for debugging the test
-    result = script.pip("show", "-f", "linktest")
-    print(result)
-
-    # Run the internal test
-    result = script.run("python", "-m", "linktest")
-    assert result.stdout.strip() == "8 files checked"
