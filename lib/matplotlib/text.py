@@ -901,6 +901,18 @@ class Text(Artist):
         renderer.close_group('text')
         self.stale = False
 
+    @_docstring.kwarg_doc("bool, default: :rc:`text.usetex`")
+    def set_usetex(self, usetex):
+        """
+        Parameters
+        ----------
+        usetex : bool or None
+            Whether to render using TeX, ``None`` means to use
+            :rc:`text.usetex`.
+        """
+        self._usetex = bool(mpl._val_or_rc(usetex, 'text.usetex'))
+        self.stale = True
+
     def get_color(self):
         """Return the color of the text."""
         return self._color
@@ -1425,18 +1437,6 @@ class Text(Artist):
             absolute path to a font file.
         """
         self._fontproperties = FontProperties._from_any(fp).copy()
-        self.stale = True
-
-    @_docstring.kwarg_doc("bool, default: :rc:`text.usetex`")
-    def set_usetex(self, usetex):
-        """
-        Parameters
-        ----------
-        usetex : bool or None
-            Whether to render using TeX, ``None`` means to use
-            :rc:`text.usetex`.
-        """
-        self._usetex = bool(mpl._val_or_rc(usetex, 'text.usetex'))
         self.stale = True
 
     def get_usetex(self):
