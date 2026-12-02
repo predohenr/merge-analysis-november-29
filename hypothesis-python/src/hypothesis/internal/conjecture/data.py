@@ -637,6 +637,92 @@ class ConjectureData:
             provider=provider,
         )
 
+    @property
+    def choices(self) -> tuple[ChoiceT, ...]:
+        return tuple(node.value for node in self.nodes)
+
+    @overload
+    def _draw(
+        self,
+        choice_type: Literal["integer"],
+        constraints: IntegerConstraints,
+        *,
+        observe: bool,
+        forced: Optional[int],
+    ) -> int: ...
+
+    @overload
+    def _draw(
+        self,
+        choice_type: Literal["float"],
+        constraints: FloatConstraints,
+        *,
+        observe: bool,
+        forced: Optional[float],
+    ) -> float: ...
+
+    @overload
+    def _draw(
+        self,
+        choice_type: Literal["string"],
+        constraints: StringConstraints,
+        *,
+        observe: bool,
+        forced: Optional[str],
+    ) -> str: ...
+
+    @overload
+    def _draw(
+        self,
+        choice_type: Literal["bytes"],
+        constraints: BytesConstraints,
+        *,
+        observe: bool,
+        forced: Optional[bytes],
+    ) -> bytes: ...
+
+    @overload
+    def _draw(
+        self,
+        choice_type: Literal["boolean"],
+        constraints: BooleanConstraints,
+        *,
+        observe: bool,
+        forced: Optional[bool],
+    ) -> bool: ...
+
+    @overload
+    def _pooled_constraints(
+        self, choice_type: Literal["integer"], constraints: IntegerConstraints
+    ) -> IntegerConstraints: ...
+
+    @overload
+    def _pooled_constraints(
+        self, choice_type: Literal["float"], constraints: FloatConstraints
+    ) -> FloatConstraints: ...
+
+    @overload
+    def _pooled_constraints(
+        self, choice_type: Literal["string"], constraints: StringConstraints
+    ) -> StringConstraints: ...
+
+    @overload
+    def _pooled_constraints(
+        self, choice_type: Literal["bytes"], constraints: BytesConstraints
+    ) -> BytesConstraints: ...
+
+    @overload
+    def _pooled_constraints(
+        self, choice_type: Literal["boolean"], constraints: BooleanConstraints
+    ) -> BooleanConstraints: ...
+
+    @property
+    def spans(self) -> Spans:
+        assert self.frozen
+        if self.__spans is None:
+            self.__spans = Spans(record=self.__span_record)
+        return self.__spans
+
     def __init__(
         self,
         *,
@@ -745,10 +831,6 @@ class ConjectureData:
             ", frozen" if self.frozen else "",
         )
 
-    @property
-    def choices(self) -> tuple[ChoiceT, ...]:
-        return tuple(node.value for node in self.nodes)
-
     # draw_* functions might be called in one of two contexts: either "above" or
     # "below" the choice sequence. For instance, draw_string calls draw_boolean
     # from ``many`` when calculating the number of characters to return. We do
@@ -757,56 +839,6 @@ class ConjectureData:
     #
     # `observe` formalizes this. The choice will only be written to the choice
     # sequence if observe is True.
-
-    @overload
-    def _draw(
-        self,
-        choice_type: Literal["integer"],
-        constraints: IntegerConstraints,
-        *,
-        observe: bool,
-        forced: Optional[int],
-    ) -> int: ...
-
-    @overload
-    def _draw(
-        self,
-        choice_type: Literal["float"],
-        constraints: FloatConstraints,
-        *,
-        observe: bool,
-        forced: Optional[float],
-    ) -> float: ...
-
-    @overload
-    def _draw(
-        self,
-        choice_type: Literal["string"],
-        constraints: StringConstraints,
-        *,
-        observe: bool,
-        forced: Optional[str],
-    ) -> str: ...
-
-    @overload
-    def _draw(
-        self,
-        choice_type: Literal["bytes"],
-        constraints: BytesConstraints,
-        *,
-        observe: bool,
-        forced: Optional[bytes],
-    ) -> bytes: ...
-
-    @overload
-    def _draw(
-        self,
-        choice_type: Literal["boolean"],
-        constraints: BooleanConstraints,
-        *,
-        observe: bool,
-        forced: Optional[bool],
-    ) -> bool: ...
 
     def _draw(
         self,
@@ -1019,31 +1051,6 @@ class ConjectureData:
 
         constraints: BooleanConstraints = self._pooled_constraints("boolean", {"p": p})
         return self._draw("boolean", constraints, observe=observe, forced=forced)
-
-    @overload
-    def _pooled_constraints(
-        self, choice_type: Literal["integer"], constraints: IntegerConstraints
-    ) -> IntegerConstraints: ...
-
-    @overload
-    def _pooled_constraints(
-        self, choice_type: Literal["float"], constraints: FloatConstraints
-    ) -> FloatConstraints: ...
-
-    @overload
-    def _pooled_constraints(
-        self, choice_type: Literal["string"], constraints: StringConstraints
-    ) -> StringConstraints: ...
-
-    @overload
-    def _pooled_constraints(
-        self, choice_type: Literal["bytes"], constraints: BytesConstraints
-    ) -> BytesConstraints: ...
-
-    @overload
-    def _pooled_constraints(
-        self, choice_type: Literal["boolean"], constraints: BooleanConstraints
-    ) -> BooleanConstraints: ...
 
     def _pooled_constraints(
         self, choice_type: ChoiceTypeT, constraints: ChoiceConstraintsT
@@ -1319,13 +1326,6 @@ class ConjectureData:
             # have explored the entire tree (up to redundancy).
 
             self.observer.kill_branch()
-
-    @property
-    def spans(self) -> Spans:
-        assert self.frozen
-        if self.__spans is None:
-            self.__spans = Spans(record=self.__span_record)
-        return self.__spans
 
     def freeze(self) -> None:
         if self.frozen:
