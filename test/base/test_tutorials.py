@@ -169,6 +169,18 @@ class DocTest(fixtures.TestBase):
             "tutorial/orm_related_objects.rst",
         )
 
+    @requires.update_from
+    def test_orm_queryguide_dml(self):
+        self._run_doctest("orm/queryguide/dml.rst")
+    @requires.gil_enabled
+    @requires.greenlet
+    def test_asyncio(self):
+        try:
+            make_url("sqlite+aiosqlite://").get_dialect().import_dbapi()
+        except ImportError:
+            skip_test("missing aiosqile")
+        self._run_doctest("orm/extensions/asyncio.rst")
+
     def test_core_operators(self):
         self._run_doctest("core/operators.rst")
 
@@ -183,10 +195,6 @@ class DocTest(fixtures.TestBase):
     def test_orm_queryguide_inheritance(self):
         self._run_doctest("orm/queryguide/inheritance.rst")
 
-    @requires.update_from
-    def test_orm_queryguide_dml(self):
-        self._run_doctest("orm/queryguide/dml.rst")
-
     def test_orm_large_collections(self):
         self._run_doctest("orm/large_collections.rst")
 
@@ -198,14 +206,6 @@ class DocTest(fixtures.TestBase):
 
     # this crashes on 3.13t but passes on 3.14t.
     # just requiring non-freethreaded for now
-    @requires.gil_enabled
-    @requires.greenlet
-    def test_asyncio(self):
-        try:
-            make_url("sqlite+aiosqlite://").get_dialect().import_dbapi()
-        except ImportError:
-            skip_test("missing aiosqile")
-        self._run_doctest("orm/extensions/asyncio.rst")
 
 
 # increase number to force pipeline run. 1
