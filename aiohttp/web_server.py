@@ -58,6 +58,10 @@ class Server(Generic[_Request]):
         handler_cancellation: bool = False,
         **kwargs: Any,
     ) -> None: ...
+
+    @property
+    def connections(self) -> List[RequestHandler[_Request]]:
+        return list(self._connections.keys())
     def __init__(
         self,
         handler: Callable[[_Request], Awaitable[StreamResponse]],
@@ -82,10 +86,6 @@ class Server(Generic[_Request]):
         self.request_handler = handler
         self.request_factory = request_factory or self._make_request  # type: ignore[assignment]
         self.handler_cancellation = handler_cancellation
-
-    @property
-    def connections(self) -> List[RequestHandler[_Request]]:
-        return list(self._connections.keys())
 
     def connection_made(
         self, handler: RequestHandler[_Request], transport: asyncio.Transport
