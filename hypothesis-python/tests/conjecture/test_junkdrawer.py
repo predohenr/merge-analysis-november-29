@@ -80,12 +80,6 @@ def test_clamp(lower, value, upper):
         assert clamped == lower
     if value > upper:
         assert clamped == upper
-
-
-# this would be more robust as a stateful test, where each rule is a list operation
-# on (1) the canonical python list and (2) its LazySequenceCopy. We would assert
-# that the return values and lists match after each rule, and the original list
-# is unmodified.
 @pytest.mark.parametrize("should_mask", [True, False])
 @given(lst=st.lists(st.integers(), min_size=1), data=st.data())
 def test_pop_sequence_copy(lst, data, should_mask):
@@ -107,6 +101,28 @@ def test_pop_sequence_copy(lst, data, should_mask):
     assert list(l) == expected
     # modifications to the LazySequenceCopy should not modify the original list
     assert original == lst
+
+
+@pytest.mark.parametrize("n", [0, 1, 30, 70])
+def test_binary_search(n):
+    i = binary_search(0, 100, lambda i: i <= n)
+    assert i == n
+
+
+@given(st.binary(), st.binary())
+def test_startswith(b1, b2):
+    assert b1.startswith(b2) == startswith(b1, b2)
+
+
+@given(st.binary(), st.binary())
+def test_endswith(b1, b2):
+    assert b1.endswith(b2) == endswith(b1, b2)
+
+
+# this would be more robust as a stateful test, where each rule is a list operation
+# on (1) the canonical python list and (2) its LazySequenceCopy. We would assert
+# that the return values and lists match after each rule, and the original list
+# is unmodified.
 
 
 def test_assignment():
@@ -169,12 +185,6 @@ def test_int_list_del():
     assert x == IntList([2])
 
 
-@pytest.mark.parametrize("n", [0, 1, 30, 70])
-def test_binary_search(n):
-    i = binary_search(0, 100, lambda i: i <= n)
-    assert i == n
-
-
 def recur(i):
     assert len(inspect.stack(0)) == stack_depth_of_caller()
     if i >= 1:
@@ -205,13 +215,3 @@ def test_self_organising_list_moves_to_front():
 
     assert x.find(zero) == 0
     assert count == 21
-
-
-@given(st.binary(), st.binary())
-def test_startswith(b1, b2):
-    assert b1.startswith(b2) == startswith(b1, b2)
-
-
-@given(st.binary(), st.binary())
-def test_endswith(b1, b2):
-    assert b1.endswith(b2) == endswith(b1, b2)
