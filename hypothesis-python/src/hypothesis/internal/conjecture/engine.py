@@ -291,12 +291,6 @@ class ConjectureRunner:
             self.settings.backend == "hypothesis" or self._switch_to_hypothesis_provider
         )
 
-    def explain_next_call_as(self, explanation: str) -> None:
-        self.__pending_call_explanation = explanation
-
-    def clear_call_explanation(self) -> None:
-        self.__pending_call_explanation = None
-
     @contextmanager
     def _log_phase_statistics(
         self, phase: Literal["reuse", "generate", "shrink"]
@@ -319,6 +313,30 @@ class ConjectureRunner:
     @property
     def should_optimise(self) -> bool:
         return Phase.target in self.settings.phases
+
+    @property
+    def secondary_key(self) -> Optional[bytes]:
+        return self.sub_key(b"secondary")
+
+    @property
+    def pareto_key(self) -> Optional[bytes]:
+        return self.sub_key(b"pareto")
+
+    @property
+    def report_debug_info(self) -> bool:
+        return self.settings.verbosity >= Verbosity.debug
+
+    @property
+    def database(self) -> Optional[ExampleDatabase]:
+        if self.database_key is None:
+            return None
+        return self.settings.database
+
+    def explain_next_call_as(self, explanation: str) -> None:
+        self.__pending_call_explanation = explanation
+
+    def clear_call_explanation(self) -> None:
+        self.__pending_call_explanation = None
 
     def __tree_is_exhausted(self) -> bool:
         return self.tree.is_exhausted and self.using_hypothesis_backend
@@ -775,21 +793,9 @@ class ConjectureRunner:
             return self.database_key
         return b".".join((self.database_key, sub_key))
 
-    @property
-    def secondary_key(self) -> Optional[bytes]:
-        return self.sub_key(b"secondary")
-
-    @property
-    def pareto_key(self) -> Optional[bytes]:
-        return self.sub_key(b"pareto")
-
     def debug(self, message: str) -> None:
         if self.settings.verbosity >= Verbosity.debug:
             base_report(message)
-
-    @property
-    def report_debug_info(self) -> bool:
-        return self.settings.verbosity >= Verbosity.debug
 
     def debug_data(self, data: Union[ConjectureData, ConjectureResult]) -> None:
         if not self.report_debug_info:
@@ -816,12 +822,6 @@ class ConjectureRunner:
                 "Run complete after %d examples (%d valid) and %d shrinks"
                 % (self.call_count, self.valid_examples, self.shrinks)
             )
-
-    @property
-    def database(self) -> Optional[ExampleDatabase]:
-        if self.database_key is None:
-            return None
-        return self.settings.database
 
     def has_existing_examples(self) -> bool:
         return self.database is not None and Phase.reuse in self.settings.phases
