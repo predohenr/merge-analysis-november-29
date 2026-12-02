@@ -309,6 +309,7 @@ def test_manualintegrate_special():
     assert_is_integral_of(f, F)
 
 
+
 @slow
 def test_manualintegrate_special_slow():
     f, F = exp(-x**2)*exp(x), Rational(1,2)*exp(Rational(1,4))*sqrt(pi)*erf(x - Rational(1,2))
