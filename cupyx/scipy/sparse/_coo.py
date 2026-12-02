@@ -235,17 +235,6 @@ class _coo_base(sparse_data._data_matrix):
         A.has_canonical_format = has_canonical_format
         return A
 
-    def _with_data(self, data, copy=True):
-        """Return a matrix with the same sparsity structure but
-        different data.  Preserves has_canonical_format.
-        """
-        return type(self)._from_parts(
-            data,
-            self.row.copy() if copy else self.row,
-            self.col.copy() if copy else self.col,
-            self.shape,
-            has_canonical_format=self.has_canonical_format)
-
     @property
     def coords(self):
         """Tuple of coordinate arrays ``(row, col)``.
@@ -260,6 +249,17 @@ class _coo_base(sparse_data._data_matrix):
             raise ValueError(
                 'coords must be a 2-tuple of arrays for 2-D sparse')
         self.row, self.col = value
+
+    def _with_data(self, data, copy=True):
+        """Return a matrix with the same sparsity structure but
+        different data.  Preserves has_canonical_format.
+        """
+        return type(self)._from_parts(
+            data,
+            self.row.copy() if copy else self.row,
+            self.col.copy() if copy else self.col,
+            self.shape,
+            has_canonical_format=self.has_canonical_format)
 
     def diagonal(self, k=0):
         """Returns the k-th diagonal of the matrix.
