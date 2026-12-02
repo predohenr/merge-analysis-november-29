@@ -797,6 +797,52 @@ def unwrap_markers_from_group() -> Generator[None, None, None]:
         raise min(_flatten_group(stoptests), key=lambda s_e: s_e.testcounter)
 
 
+@contextlib.contextmanager
+def fake_subTest(self, msg=None, **__):
+    """Monkeypatch for `unittest.TestCase.subTest` during `@given`.
+
+    If we don't patch this out, each failing example is reported as a
+    separate failing test by the unittest test runner, which is
+    obviously incorrect. We therefore replace it for the duration with
+    this version.
+    """
+    warnings.warn(
+        "subTest per-example reporting interacts badly with Hypothesis "
+        "trying hundreds of examples, so we disable it for the duration of "
+        "any test that uses `@given`.",
+        HypothesisWarning,
+        stacklevel=2,
+    )
+    yield
+
+
+@overload
+def given(
+    _: EllipsisType, /
+) -> Callable[
+    [Callable[..., Optional[Coroutine[Any, Any, None]]]], Callable[[], None]
+]:  # pragma: no cover
+    ...
+
+
+@overload
+def given(
+    *_given_arguments: SearchStrategy[Any],
+) -> Callable[
+    [Callable[..., Optional[Coroutine[Any, Any, None]]]], Callable[..., None]
+]:  # pragma: no cover
+    ...
+
+
+@overload
+def given(
+    **_given_kwargs: Union[SearchStrategy[Any], EllipsisType],
+) -> Callable[
+    [Callable[..., Optional[Coroutine[Any, Any, None]]]], Callable[..., None]
+]:  # pragma: no cover
+    ...
+
+
 class StateForActualGivenExecution:
     def __init__(self, stuff, test, settings, random, wrapped_test):
         self.test_runner = get_executor(stuff.selfy)
@@ -926,6 +972,15 @@ class StateForActualGivenExecution:
             if expected_failure is not None:
                 nonlocal text_repr
                 text_repr = repr_call(test, args, kwargs)
+                if text_repr in self.xfail_example_reprs:
+                    warnings.warn(
+                        f"We generated {text_repr}, which seems identical "
+                        "to one of your `@example(...).xfail()` cases.  "
+                        "Revise the strategy to avoid this overlap?",
+                        HypothesisWarning,
+                        # Checked in test_generating_xfailed_examples_warns!
+                        stacklevel=6,
+                    )
 
             if print_example or current_verbosity() >= Verbosity.verbose:
                 printer = RepresentationPrinter(context=context)
@@ -1055,17 +1110,18 @@ class StateForActualGivenExecution:
         """
         trace: Trace = set()
         try:
-            with Tracer(should_trace=self._should_trace()) as tracer:
-                try:
-                    result = self.execute_once(data)
-                    if (
-                        data.status == Status.VALID and tracer.branches
-                    ):  # pragma: no cover
-                        # This is in fact covered by our *non-coverage* tests, but due
-                        # to the settrace() contention *not* by our coverage tests.
-                        self.explain_traces[None].add(frozenset(tracer.branches))
-                finally:
-                    trace = tracer.branches
+            if self._should_trace() and Tracer.can_trace():  # pragma: no cover
+                # This is in fact covered by our *non-coverage* tests, but due to the
+                # settrace() contention *not* by our coverage tests.  Ah well.
+                with Tracer() as tracer:
+                    try:
+                        result = self.execute_once(data)
+                        if data.status == Status.VALID:
+                            self.explain_traces[None].add(frozenset(tracer.branches))
+                    finally:
+                        trace = tracer.branches
+            else:
+                result = self.execute_once(data)
             if result is not None:
                 fail_health_check(
                     self.settings,
@@ -1402,25 +1458,6 @@ def _raise_to_user(
     raise the_error_hypothesis_found
 
 
-@contextlib.contextmanager
-def fake_subTest(self, msg=None, **__):
-    """Monkeypatch for `unittest.TestCase.subTest` during `@given`.
-
-    If we don't patch this out, each failing example is reported as a
-    separate failing test by the unittest test runner, which is
-    obviously incorrect. We therefore replace it for the duration with
-    this version.
-    """
-    warnings.warn(
-        "subTest per-example reporting interacts badly with Hypothesis "
-        "trying hundreds of examples, so we disable it for the duration of "
-        "any test that uses `@given`.",
-        HypothesisWarning,
-        stacklevel=2,
-    )
-    yield
-
-
 @attr.s()
 class HypothesisHandle:
     """This object is provided as the .hypothesis attribute on @given tests.
@@ -1459,33 +1496,6 @@ class HypothesisHandle:
         except AttributeError:
             self.__cached_target = self._get_fuzz_target()
             return self.__cached_target
-
-
-@overload
-def given(
-    _: EllipsisType, /
-) -> Callable[
-    [Callable[..., Optional[Coroutine[Any, Any, None]]]], Callable[[], None]
-]:  # pragma: no cover
-    ...
-
-
-@overload
-def given(
-    *_given_arguments: SearchStrategy[Any],
-) -> Callable[
-    [Callable[..., Optional[Coroutine[Any, Any, None]]]], Callable[..., None]
-]:  # pragma: no cover
-    ...
-
-
-@overload
-def given(
-    **_given_kwargs: Union[SearchStrategy[Any], EllipsisType],
-) -> Callable[
-    [Callable[..., Optional[Coroutine[Any, Any, None]]]], Callable[..., None]
-]:  # pragma: no cover
-    ...
 
 
 def given(
