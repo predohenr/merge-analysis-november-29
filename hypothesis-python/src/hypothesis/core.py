@@ -811,6 +811,52 @@ def unwrap_markers_from_group() -> Generator[None, None, None]:
         raise min(_flatten_group(stoptests), key=lambda s_e: s_e.testcounter)
 
 
+@contextlib.contextmanager
+def fake_subTest(self, msg=None, **__):
+    """Monkeypatch for `unittest.TestCase.subTest` during `@given`.
+
+    If we don't patch this out, each failing example is reported as a
+    separate failing test by the unittest test runner, which is
+    obviously incorrect. We therefore replace it for the duration with
+    this version.
+    """
+    warnings.warn(
+        "subTest per-example reporting interacts badly with Hypothesis "
+        "trying hundreds of examples, so we disable it for the duration of "
+        "any test that uses `@given`.",
+        HypothesisWarning,
+        stacklevel=2,
+    )
+    yield
+
+
+@overload
+def given(
+    _: EllipsisType, /
+) -> Callable[
+    [Callable[..., Optional[Coroutine[Any, Any, None]]]], Callable[[], None]
+]:  # pragma: no cover
+    ...
+
+
+@overload
+def given(
+    *_given_arguments: SearchStrategy[Any],
+) -> Callable[
+    [Callable[..., Optional[Coroutine[Any, Any, None]]]], Callable[..., None]
+]:  # pragma: no cover
+    ...
+
+
+@overload
+def given(
+    **_given_kwargs: Union[SearchStrategy[Any], EllipsisType],
+) -> Callable[
+    [Callable[..., Optional[Coroutine[Any, Any, None]]]], Callable[..., None]
+]:  # pragma: no cover
+    ...
+
+
 class StateForActualGivenExecution:
     def __init__(self, stuff, test, settings, random, wrapped_test):
         self.test_runner = get_executor(stuff.selfy)
@@ -1441,25 +1487,6 @@ def _raise_to_user(
     raise the_error_hypothesis_found
 
 
-@contextlib.contextmanager
-def fake_subTest(self, msg=None, **__):
-    """Monkeypatch for `unittest.TestCase.subTest` during `@given`.
-
-    If we don't patch this out, each failing example is reported as a
-    separate failing test by the unittest test runner, which is
-    obviously incorrect. We therefore replace it for the duration with
-    this version.
-    """
-    warnings.warn(
-        "subTest per-example reporting interacts badly with Hypothesis "
-        "trying hundreds of examples, so we disable it for the duration of "
-        "any test that uses `@given`.",
-        HypothesisWarning,
-        stacklevel=2,
-    )
-    yield
-
-
 @attr.s()
 class HypothesisHandle:
     """This object is provided as the .hypothesis attribute on @given tests.
@@ -1498,33 +1525,6 @@ class HypothesisHandle:
         except AttributeError:
             self.__cached_target = self._get_fuzz_target()
             return self.__cached_target
-
-
-@overload
-def given(
-    _: EllipsisType, /
-) -> Callable[
-    [Callable[..., Optional[Coroutine[Any, Any, None]]]], Callable[[], None]
-]:  # pragma: no cover
-    ...
-
-
-@overload
-def given(
-    *_given_arguments: SearchStrategy[Any],
-) -> Callable[
-    [Callable[..., Optional[Coroutine[Any, Any, None]]]], Callable[..., None]
-]:  # pragma: no cover
-    ...
-
-
-@overload
-def given(
-    **_given_kwargs: Union[SearchStrategy[Any], EllipsisType],
-) -> Callable[
-    [Callable[..., Optional[Coroutine[Any, Any, None]]]], Callable[..., None]
-]:  # pragma: no cover
-    ...
 
 
 def given(
