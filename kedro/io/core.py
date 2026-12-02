@@ -204,6 +204,98 @@ class AbstractDataset(abc.ABC, Generic[_DI, _DO]):
             ) from err
         return dataset
 
+    @property
+    def _logger(self) -> logging.Logger:
+        return logging.getLogger(__name__)
+
+    @classmethod
+    def _load_wrapper(cls, load_func: Callable[[Self], _DO]) -> Callable[[Self], _DO]:
+        """Decorate `load_func` with logging and error handling code."""
+
+        @wraps(load_func)
+        def load(self: Self) -> _DO:
+            self._logger.debug("Loading %s", str(self))
+
+            try:
+                return load_func(self)
+            except DatasetError:
+                raise
+            except Exception as exc:
+                # This exception handling is by design as the composed datasets
+                # can throw any type of exception.
+                message = f"Failed while loading data from dataset {self!s}.\n{exc!s}"
+                raise DatasetError(message) from exc
+
+        load.__annotations__["return"] = load_func.__annotations__.get("return")
+        load.__loadwrapped__ = True  # type: ignore[attr-defined]
+        return load
+
+    @classmethod
+    def _save_wrapper(
+        cls, save_func: Callable[[Self, _DI], None]
+    ) -> Callable[[Self, _DI], None]:
+        """Decorate `save_func` with logging and error handling code."""
+
+        @wraps(save_func)
+        def save(self: Self, data: _DI) -> None:
+            if data is None:
+                raise DatasetError("Saving 'None' to a 'Dataset' is not allowed")
+
+            try:
+                self._logger.debug("Saving %s", str(self))
+                save_func(self, data)
+            except (DatasetError, FileNotFoundError, NotADirectoryError):
+                raise
+            except Exception as exc:
+                message = f"Failed while saving data to dataset {self!s}.\n{exc!s}"
+                raise DatasetError(message) from exc
+
+        save.__annotations__["data"] = save_func.__annotations__.get("data", Any)
+        save.__annotations__["return"] = save_func.__annotations__.get("return")
+        save.__savewrapped__ = True  # type: ignore[attr-defined]
+        return save
+
+    @abc.abstractmethod
+    def load(self) -> _DO:
+        """Loads data by delegation to the provided load method.
+
+        Returns:
+            Data returned by the provided load method.
+
+        Raises:
+            DatasetError: When underlying load method raises error.
+
+        """
+        raise NotImplementedError(
+            f"'{self.__class__.__name__}' is a subclass of AbstractDataset and "
+            f"it must implement the 'load' method"
+        )
+
+    @abc.abstractmethod
+    def save(self, data: _DI) -> None:
+        """Saves data by delegation to the provided save method.
+
+        Args:
+            data: the value to be saved by provided save method.
+
+        Raises:
+            DatasetError: when underlying save method raises error.
+            FileNotFoundError: when save method got file instead of dir, on Windows.
+            NotADirectoryError: when save method got file instead of dir, on Unix.
+
+        """
+        raise NotImplementedError(
+            f"'{self.__class__.__name__}' is a subclass of AbstractDataset and "
+            f"it must implement the 'save' method"
+        )
+
+    @abc.abstractmethod
+    def _describe(self) -> dict[str, Any]:
+        raise NotImplementedError(
+            f"'{self.__class__.__name__}' is a subclass of AbstractDataset and "
+            f"it must implement the '_describe' method"
+        )
+
     def _init_config(self) -> dict[str, Any]:
         """Internal method to capture the dataset's initial configuration
         as provided during instantiation.
@@ -257,57 +349,6 @@ class AbstractDataset(abc.ABC, Generic[_DI, _DO]):
         return_config.pop("metadata", None)
 
         return return_config
-
-    @property
-    def _logger(self) -> logging.Logger:
-        return logging.getLogger(__name__)
-
-    @classmethod
-    def _load_wrapper(cls, load_func: Callable[[Self], _DO]) -> Callable[[Self], _DO]:
-        """Decorate `load_func` with logging and error handling code."""
-
-        @wraps(load_func)
-        def load(self: Self) -> _DO:
-            self._logger.debug("Loading %s", str(self))
-
-            try:
-                return load_func(self)
-            except DatasetError:
-                raise
-            except Exception as exc:
-                # This exception handling is by design as the composed datasets
-                # can throw any type of exception.
-                message = f"Failed while loading data from dataset {self!s}.\n{exc!s}"
-                raise DatasetError(message) from exc
-
-        load.__annotations__["return"] = load_func.__annotations__.get("return")
-        load.__loadwrapped__ = True  # type: ignore[attr-defined]
-        return load
-
-    @classmethod
-    def _save_wrapper(
-        cls, save_func: Callable[[Self, _DI], None]
-    ) -> Callable[[Self, _DI], None]:
-        """Decorate `save_func` with logging and error handling code."""
-
-        @wraps(save_func)
-        def save(self: Self, data: _DI) -> None:
-            if data is None:
-                raise DatasetError("Saving 'None' to a 'Dataset' is not allowed")
-
-            try:
-                self._logger.debug("Saving %s", str(self))
-                save_func(self, data)
-            except (DatasetError, FileNotFoundError, NotADirectoryError):
-                raise
-            except Exception as exc:
-                message = f"Failed while saving data to dataset {self!s}.\n{exc!s}"
-                raise DatasetError(message) from exc
-
-        save.__annotations__["data"] = save_func.__annotations__.get("data", Any)
-        save.__annotations__["return"] = save_func.__annotations__.get("return")
-        save.__savewrapped__ = True  # type: ignore[attr-defined]
-        return save
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """Customizes the behavior of subclasses of AbstractDataset during
@@ -386,47 +427,6 @@ class AbstractDataset(abc.ABC, Generic[_DI, _DO]):
             f"implement the '_describe' method following the signature of AbstractDataset's '_describe'."
         )
         return f"{type(self).__module__}.{type(self).__name__}()"
-
-    @abc.abstractmethod
-    def load(self) -> _DO:
-        """Loads data by delegation to the provided load method.
-
-        Returns:
-            Data returned by the provided load method.
-
-        Raises:
-            DatasetError: When underlying load method raises error.
-
-        """
-        raise NotImplementedError(
-            f"'{self.__class__.__name__}' is a subclass of AbstractDataset and "
-            f"it must implement the 'load' method"
-        )
-
-    @abc.abstractmethod
-    def save(self, data: _DI) -> None:
-        """Saves data by delegation to the provided save method.
-
-        Args:
-            data: the value to be saved by provided save method.
-
-        Raises:
-            DatasetError: when underlying save method raises error.
-            FileNotFoundError: when save method got file instead of dir, on Windows.
-            NotADirectoryError: when save method got file instead of dir, on Unix.
-
-        """
-        raise NotImplementedError(
-            f"'{self.__class__.__name__}' is a subclass of AbstractDataset and "
-            f"it must implement the 'save' method"
-        )
-
-    @abc.abstractmethod
-    def _describe(self) -> dict[str, Any]:
-        raise NotImplementedError(
-            f"'{self.__class__.__name__}' is a subclass of AbstractDataset and "
-            f"it must implement the '_describe' method"
-        )
 
     def exists(self) -> bool:
         """Checks whether a dataset's output already exists by calling
