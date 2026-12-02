@@ -70,25 +70,6 @@ def arg_recording_sdist_maker(
     return _arg_recording_sdist_maker
 
 
-def test_requirements_file(script: PipTestEnvironment, data: TestData) -> None:
-    """
-    Test installing from a requirements file.
-
-    """
-    file = script.temporary_multiline_file(
-        "initools-req.txt",
-        """\
-        INITools==0.2
-        # and something else to test out:
-        six>=1.0.0
-        """,
-    )
-    script.pip_install_local(
-        "-r", file, find_links=[data.pypi_packages, data.common_wheels]
-    )
-    script.assert_installed(initools="0.2", six="1.17.0")
-
-
 @pytest.mark.parametrize(
     "path, groupname",
     [
@@ -124,53 +105,6 @@ def test_dependency_group(
         arg = f"{path}:{groupname}"
     script.pip_install_local("--group", arg)
     script.assert_installed(**{"simple.dist": "0.1", "simplewheel": "1.0"})
-
-
-def test_multiple_dependency_groups(script: PipTestEnvironment) -> None:
-    """
-    Test installing from two dependency groups simultaneously.
-    """
-    script.temporary_multiline_file(
-        "pyproject.toml",
-        """\
-            [dependency-groups]
-            simple = ["simple.dist==0.1"]
-            othersimple = ["simplewheel<2"]
-            """,
-    )
-    script.pip_install_local("--group", "simple", "--group", "othersimple")
-    script.assert_installed(**{"simple.dist": "0.1", "simplewheel": "1.0"})
-
-
-def test_dependency_group_with_non_normalized_name(script: PipTestEnvironment) -> None:
-    """
-    Test installing from a dependency group with a non-normalized name, verifying that
-    the pyproject.toml content and CLI arg are normalized to match.
-    """
-    script.temporary_multiline_file(
-        "pyproject.toml",
-        """\
-            [dependency-groups]
-            INITOOLS = ["simplewheel==1.0"]
-            """,
-    )
-    script.pip_install_local("--group", "IniTools")
-    script.assert_installed(simplewheel="1.0")
-
-
-def test_schema_check_in_requirements_file(script: PipTestEnvironment) -> None:
-    """
-    Test installing from a requirements file with an invalid vcs schema..
-
-    """
-    script.scratch_path.joinpath("file-egg-req.txt").write_text(
-        "\n{}\n".format(
-            "git://github.com/alex/django-fixture-generator.git#egg=fixture_generator"
-        )
-    )
-
-    with pytest.raises(AssertionError):
-        script.pip("install", "-vvv", "-r", script.scratch_path / "file-egg-req.txt")
 
 
 @pytest.mark.parametrize(
@@ -267,6 +201,157 @@ def test_multiple_requirements_files(script: PipTestEnvironment, tmpdir: Path) -
     fn = f"{other_lib_name}-{other_lib_version}.dist-info"
     assert result.files_created[script.site_packages / fn].dir
     result.did_create(script.venv / "src" / "initools")
+
+
+@pytest.mark.network
+def test_install_local_editable_with_subdirectory(script: PipTestEnvironment) -> None:
+    version_pkg_path = _create_test_package_with_subdirectory(script, "version_subdir")
+    result = script.pip(
+        "install",
+        "-e",
+        "{uri}#egg=version_subpkg&subdirectory=version_subdir".format(
+            uri=f"git+{version_pkg_path.as_uri()}",
+        ),
+    )
+
+    result.assert_installed("version_subpkg", sub_dir="version_subdir")
+
+
+@pytest.mark.network
+def test_install_local_with_subdirectory(script: PipTestEnvironment) -> None:
+    version_pkg_path = _create_test_package_with_subdirectory(script, "version_subdir")
+    result = script.pip(
+        "install",
+        "{uri}#egg=version_subpkg&subdirectory=version_subdir".format(
+            uri=f"git+{version_pkg_path.as_uri()}",
+        ),
+    )
+
+    result.assert_installed("version_subpkg.py", editable=False)
+
+
+@pytest.mark.usefixtures("enable_user_site")
+def test_wheel_user_with_prefix_in_pydistutils_cfg(
+    script: PipTestEnvironment, data: TestData
+) -> None:
+    if os.name == "posix":
+        user_filename = ".pydistutils.cfg"
+    else:
+        user_filename = "pydistutils.cfg"
+    user_cfg = os.path.join(os.path.expanduser("~"), user_filename)
+    script.scratch_path.joinpath("bin").mkdir()
+    with open(user_cfg, "w") as cfg:
+        cfg.write(
+            textwrap.dedent(
+                f"""
+            [install]
+            prefix={script.scratch_path}"""
+            )
+        )
+
+    result = script.pip(
+        "install",
+        "--no-build-isolation",
+        "--user",
+        "--no-index",
+        "-f",
+        data.find_links,
+        "requiresupper",
+    )
+    # Check that we are really installing a wheel
+    assert "installed requiresupper" in result.stdout
+
+
+@pytest.mark.network
+def test_constraints_local_editable_install_pep518(
+    script: PipTestEnvironment, data: TestData
+) -> None:
+    to_install = data.src.joinpath("pep518-3.0")
+
+    script.pip("download", "setuptools", "-d", data.packages)
+    script.pip("install", "--no-index", "-f", data.find_links, "-e", to_install)
+
+
+@pytest.mark.xfail
+def test_install_distribution_union_conflicting_extras(
+    script: PipTestEnvironment, data: TestData
+) -> None:
+    # LocalExtras requires simple==1.0, LocalExtras[bar] requires simple==2.0;
+    # without a resolver, pip does not detect the conflict between simple==1.0
+    # and simple==2.0. Once a resolver is added, this conflict should be
+    # detected.
+    to_install = data.packages.joinpath("LocalExtras-0.0.2")
+    result = script.pip_install_local(
+        to_install, f"{to_install}[bar]", expect_error=True
+    )
+    assert "installed" not in result.stdout
+    assert "Conflict" in result.stderr
+
+
+def test_requirements_file(script: PipTestEnvironment, data: TestData) -> None:
+    """
+    Test installing from a requirements file.
+
+    """
+    file = script.temporary_multiline_file(
+        "initools-req.txt",
+        """\
+        INITools==0.2
+        # and something else to test out:
+        six>=1.0.0
+        """,
+    )
+    script.pip_install_local(
+        "-r", file, find_links=[data.pypi_packages, data.common_wheels]
+    )
+    script.assert_installed(initools="0.2", six="1.17.0")
+
+
+def test_multiple_dependency_groups(script: PipTestEnvironment) -> None:
+    """
+    Test installing from two dependency groups simultaneously.
+    """
+    script.temporary_multiline_file(
+        "pyproject.toml",
+        """\
+            [dependency-groups]
+            simple = ["simple.dist==0.1"]
+            othersimple = ["simplewheel<2"]
+            """,
+    )
+    script.pip_install_local("--group", "simple", "--group", "othersimple")
+    script.assert_installed(**{"simple.dist": "0.1", "simplewheel": "1.0"})
+
+
+def test_dependency_group_with_non_normalized_name(script: PipTestEnvironment) -> None:
+    """
+    Test installing from a dependency group with a non-normalized name, verifying that
+    the pyproject.toml content and CLI arg are normalized to match.
+    """
+    script.temporary_multiline_file(
+        "pyproject.toml",
+        """\
+            [dependency-groups]
+            INITOOLS = ["simplewheel==1.0"]
+            """,
+    )
+    script.pip_install_local("--group", "IniTools")
+    script.assert_installed(simplewheel="1.0")
+
+
+def test_schema_check_in_requirements_file(script: PipTestEnvironment) -> None:
+    """
+    Test installing from a requirements file with an invalid vcs schema..
+
+    """
+    script.scratch_path.joinpath("file-egg-req.txt").write_text(
+        "\n{}\n".format(
+            "git://github.com/alex/django-fixture-generator.git#egg=fixture_generator"
+        )
+    )
+
+    with pytest.raises(AssertionError):
+        script.pip("install", "-vvv", "-r", script.scratch_path / "file-egg-req.txt")
 
 
 def test_package_in_constraints_and_dependencies(
@@ -387,65 +472,6 @@ def test_install_collected_dependencies_first(script: PipTestEnvironment) -> Non
     assert text.endswith("toporequires2")
 
 
-@pytest.mark.network
-def test_install_local_editable_with_subdirectory(script: PipTestEnvironment) -> None:
-    version_pkg_path = _create_test_package_with_subdirectory(script, "version_subdir")
-    result = script.pip(
-        "install",
-        "-e",
-        "{uri}#egg=version_subpkg&subdirectory=version_subdir".format(
-            uri=f"git+{version_pkg_path.as_uri()}",
-        ),
-    )
-
-    result.assert_installed("version_subpkg", sub_dir="version_subdir")
-
-
-@pytest.mark.network
-def test_install_local_with_subdirectory(script: PipTestEnvironment) -> None:
-    version_pkg_path = _create_test_package_with_subdirectory(script, "version_subdir")
-    result = script.pip(
-        "install",
-        "{uri}#egg=version_subpkg&subdirectory=version_subdir".format(
-            uri=f"git+{version_pkg_path.as_uri()}",
-        ),
-    )
-
-    result.assert_installed("version_subpkg.py", editable=False)
-
-
-@pytest.mark.usefixtures("enable_user_site")
-def test_wheel_user_with_prefix_in_pydistutils_cfg(
-    script: PipTestEnvironment, data: TestData
-) -> None:
-    if os.name == "posix":
-        user_filename = ".pydistutils.cfg"
-    else:
-        user_filename = "pydistutils.cfg"
-    user_cfg = os.path.join(os.path.expanduser("~"), user_filename)
-    script.scratch_path.joinpath("bin").mkdir()
-    with open(user_cfg, "w") as cfg:
-        cfg.write(
-            textwrap.dedent(
-                f"""
-            [install]
-            prefix={script.scratch_path}"""
-            )
-        )
-
-    result = script.pip(
-        "install",
-        "--no-build-isolation",
-        "--user",
-        "--no-index",
-        "-f",
-        data.find_links,
-        "requiresupper",
-    )
-    # Check that we are really installing a wheel
-    assert "installed requiresupper" in result.stdout
-
-
 def test_constraints_not_installed_by_default(
     script: PipTestEnvironment, data: TestData
 ) -> None:
@@ -500,16 +526,6 @@ def test_constraints_local_editable_install_causes_error(
     )
     # Because singlemodule only has 0.0.1 available.
     assert "Cannot install singlemodule 0.0.1" in result.stderr, str(result)
-
-
-@pytest.mark.network
-def test_constraints_local_editable_install_pep518(
-    script: PipTestEnvironment, data: TestData
-) -> None:
-    to_install = data.src.joinpath("pep518-3.0")
-
-    script.pip("download", "setuptools", "-d", data.packages)
-    script.pip("install", "--no-index", "-f", data.find_links, "-e", to_install)
 
 
 def test_constraints_local_install_causes_error(
@@ -786,22 +802,6 @@ def test_install_distribution_union_with_versions(
         assert (
             "Successfully installed LocalExtras-0.0.1 simple-3.0 singlemodule-0.0.1"
         ) in result.stdout
-
-
-@pytest.mark.xfail
-def test_install_distribution_union_conflicting_extras(
-    script: PipTestEnvironment, data: TestData
-) -> None:
-    # LocalExtras requires simple==1.0, LocalExtras[bar] requires simple==2.0;
-    # without a resolver, pip does not detect the conflict between simple==1.0
-    # and simple==2.0. Once a resolver is added, this conflict should be
-    # detected.
-    to_install = data.packages.joinpath("LocalExtras-0.0.2")
-    result = script.pip_install_local(
-        to_install, f"{to_install}[bar]", expect_error=True
-    )
-    assert "installed" not in result.stdout
-    assert "Conflict" in result.stderr
 
 
 def test_install_unsupported_wheel_link_with_marker(script: PipTestEnvironment) -> None:
