@@ -83,22 +83,6 @@ class InterpretTest(jtu.JaxTestCase):
     np.testing.assert_equal(y, np.arange(num_threads, dtype=jnp.int32))
     self.assertFalse(mosaic_interpret.get_races().races_found)
 
-  def test_interpret_core_map_with_race(self):
-    @pl.run_state
-    def kernel(o_ref):
-      mesh = plgpu.Mesh(num_threads=2, thread_name='x')
-
-      @pl.core_map(
-          mesh,
-          interpret=mosaic_interpret.InterpretParams(detect_races=True),
-      )
-      def _():
-        thread_idx = jax.lax.axis_index('x')
-        o_ref[...] = thread_idx
-
-    kernel(jnp.zeros((), jnp.int32))
-    self.assertTrue(mosaic_interpret.get_races().races_found)
-
   @jtu.parameterized.parameters(range(1, 17))
   def test_interpret_kernel(self, num_threads):
     @functools.partial(
@@ -114,32 +98,6 @@ class InterpretTest(jtu.JaxTestCase):
 
     np.testing.assert_equal(jax.jit(_kernel)(), np.arange(num_threads))
     self.assertFalse(mosaic_interpret.get_races().races_found)
-
-  def test_skip_floating_point_ops(self):
-    def matmul_kernel(x_ref, y_ref, z_ref):
-      # TODO(nrink): Matrix multiplication with `@` is nor supported for real
-      # GPU kernels (but the GPU kernel interpreter allows this). Replace this
-      # with a `wgmma` or `tcgen05_mma` once these are supported by the GPU
-      # kernel interpreter.
-      z_ref[...] = x_ref[...] @ y_ref[...]
-
-    def matmul(x: jax.Array, y: jax.Array):
-      return pl.pallas_call(
-          matmul_kernel,
-          out_shape=jax.ShapeDtypeStruct((x.shape[0], y.shape[1]), x.dtype),
-          interpret=mosaic_interpret.InterpretParams(
-              skip_floating_point_ops=True
-          ),
-      )(x, y)
-
-    k1, k2 = jax.random.split(jax.random.key(0))
-    x = jax.random.normal(k1, (1024, 1024))
-    y = jax.random.normal(k2, (1024, 1024))
-    z = jax.jit(matmul)(x, y)
-    np.testing.assert_array_equal(z, jnp.full_like(z, jnp.inf))
-
-    lowered = jax.jit(matmul).lower(x, y).as_text(dialect='stablehlo')
-    self.assertNotIn('dot_general', lowered)
 
   @jtu.parameterized.parameters(
       (1, 1, 1),
@@ -254,39 +212,6 @@ class InterpretTest(jtu.JaxTestCase):
       )
       self.assertFalse(mosaic_interpret.get_races().races_found)
 
-  # Test adapted from
-  # https://docs.jax.dev/en/latest/pallas/gpu/reference.html#using-multiple-pallas-threads-per-cuda-block
-  def test_producer_consumer_threads_with_barrier(self):
-    x = jnp.arange(128, dtype=jnp.float32)
-
-    @functools.partial(
-        plgpu.kernel,
-        out_shape=x,
-        scratch_shapes=dict(
-            smem_ref=plgpu.SMEM(x.shape, x.dtype),
-            barrier_ref=plgpu.Barrier(),
-        ),
-        num_threads=2,
-        thread_name='t',
-        interpret=mosaic_interpret.InterpretParams(detect_races=True),
-    )
-    def _kernel(x_ref, out_ref, smem_ref, barrier_ref):
-      thread_id = jax.lax.axis_index('t')
-
-      @pl.when(thread_id == 0)
-      def producer_thread():
-        smem_ref[...] = x_ref[...] + 1
-        plgpu.barrier_arrive(barrier_ref)
-
-      @pl.when(thread_id == 1)
-      def consumer_thread():
-        plgpu.barrier_wait(barrier_ref)
-        out_ref[...] = smem_ref[...] + 1
-
-    y = _kernel(x)
-    np.testing.assert_array_equal(y, x + 2)
-    self.assertFalse(mosaic_interpret.get_races().races_found)
-
   @jtu.parameterized.parameters(range(2, 17))
   def test_single_barrier_with_multiple_arrival(self, num_threads):
 
@@ -352,13 +277,6 @@ class InterpretTest(jtu.JaxTestCase):
     y = _kernel()
     self.assertEqual(y, sum(range(num_threads)))
     self.assertFalse(mosaic_interpret.get_races().races_found)
-
-  # Test adapted from
-  # https://docs.jax.dev/en/latest/pallas/gpu/reference.html#explicit-arrival-cross-thread-synchronization
-  #
-  # `buffer_size` has to be at least 2 so that the sizes of the `produced` and
-  # `consumed` barriers are at least 2 (for each barrier). Otherwise the
-  # indexing `produced.at[_]`/`consumed.at[_]` will not work.
   @jtu.parameterized.product(
       skip_floating_point_ops=[False, True],
       input_size=[1, 2, 4, 16, 64, 128],
@@ -436,122 +354,6 @@ class InterpretTest(jtu.JaxTestCase):
     # the `consumed` barrier and therefore has a race. Test that the race is
     # detected.
 
-  def test_indexing_singleton_barrier_ok(self):
-    @functools.partial(
-        plgpu.kernel,
-        out_shape=jax.ShapeDtypeStruct((), jnp.int32),
-        scratch_shapes=(plgpu.Barrier(),),
-        num_threads=1,
-        thread_name='t',
-        interpret=mosaic_interpret.InterpretParams(),
-    )
-    def _kernel(out_ref, barrier_ref):
-      thread_id = jax.lax.axis_index('t')
-      plgpu.barrier_arrive(barrier_ref.at[thread_id])
-      out_ref[...] = 42
-
-    y = _kernel()
-    self.assertEqual(y, 42)
-
-  def test_not_indexing_multiple_barriers_raises(self):
-    @functools.partial(
-        plgpu.kernel,
-        out_shape=jax.ShapeDtypeStruct((), jnp.int32),
-        scratch_shapes=(plgpu.Barrier(num_barriers=2),),
-        num_threads=1,
-        thread_name='t',
-        interpret=mosaic_interpret.InterpretParams(),
-    )
-    def _kernel(out_ref, barrier_ref):
-      plgpu.barrier_arrive(barrier_ref)
-      out_ref[...] = 42
-
-    with self.assertRaisesRegex(
-        ValueError,
-        r'Attempting to operate on barrier without indexing, but `num_barriers'
-        r' = 2`',
-    ):
-      _kernel()
-    mosaic_interpret.reset_gpu_interpret_mode_state()
-
-  def test_wait_for_barrier_twice(self):
-    @functools.partial(
-        plgpu.kernel,
-        out_shape=jax.ShapeDtypeStruct((), jnp.int32),
-        scratch_shapes=dict(
-            barrier_ref=plgpu.Barrier(num_arrivals=1, num_barriers=2)
-        ),
-        num_threads=3,
-        thread_name='t',
-        interpret=mosaic_interpret.InterpretParams(detect_races=True),
-    )
-    def _kernel(out_ref, barrier_ref):
-      thread_id = jax.lax.axis_index('t')
-
-      @pl.when(thread_id == 0)
-      def _():
-        out_ref[...] = 1
-        plgpu.barrier_wait(barrier_ref.at[0])
-        out_ref[...] = 2
-        plgpu.barrier_arrive(barrier_ref.at[1])
-        plgpu.barrier_wait(barrier_ref.at[0])
-        out_ref[...] = 3
-
-      @pl.when(thread_id == 1)
-      def _():
-        plgpu.barrier_arrive(barrier_ref.at[0])
-
-      @pl.when(thread_id == 2)
-      def _():
-        plgpu.barrier_wait(barrier_ref.at[1])
-        plgpu.barrier_arrive(barrier_ref.at[0])
-
-    y = _kernel()
-    self.assertEqual(y, 3)
-    self.assertFalse(mosaic_interpret.get_races().races_found)
-
-  def test_completing_barrier_twice_in_same_thread_raises(self):
-    @functools.partial(
-        plgpu.kernel,
-        out_shape=jax.ShapeDtypeStruct((), jnp.int32),
-        scratch_shapes=dict(barrier_ref=plgpu.Barrier(num_arrivals=1)),
-        interpret=mosaic_interpret.InterpretParams(),
-    )
-    def _kernel(out_ref, barrier_ref):
-      plgpu.barrier_arrive(barrier_ref)
-      plgpu.barrier_arrive(barrier_ref)
-      out_ref[...] = 42
-
-    with self.assertRaisesRegex(
-        Exception,
-        r'Barrier arrival was completed again before previous completion was'
-        r' observed by a thread.',
-    ):
-      _kernel()
-    mosaic_interpret.reset_gpu_interpret_mode_state()
-
-  def test_completing_barrier_twice_in_different_threads_raises(self):
-    @functools.partial(
-        plgpu.kernel,
-        out_shape=jax.ShapeDtypeStruct((2,), jnp.int32),
-        scratch_shapes=dict(barrier_ref=plgpu.Barrier(num_arrivals=1)),
-        interpret=mosaic_interpret.InterpretParams(),
-        num_threads=2,
-        thread_name='t',
-    )
-    def _kernel(out_ref, barrier_ref):
-      thread_id = jax.lax.axis_index('t')
-      plgpu.barrier_arrive(barrier_ref)
-      out_ref[thread_id] = thread_id
-
-    with self.assertRaisesRegex(
-        Exception,
-        r'Barrier arrival was completed again before previous completion was'
-        r' observed by a thread.',
-    ):
-      _kernel()
-    mosaic_interpret.reset_gpu_interpret_mode_state()
-
   @jtu.parameterized.product(
       num_arriving_threads=list(range(1, 17)),
       num_observing_threads=list(range(1, 17)),
@@ -586,77 +388,6 @@ class InterpretTest(jtu.JaxTestCase):
         plgpu.barrier_wait(barrier_ref)
 
     _kernel()
-
-  def test_more_barrier_completions_than_waits_raises(self):
-    @functools.partial(
-        plgpu.kernel,
-        out_shape=jax.ShapeDtypeStruct((), jnp.int32),
-        scratch_shapes=dict(barrier_ref=plgpu.Barrier(num_arrivals=1)),
-        num_threads=2,
-        thread_name='t',
-        interpret=mosaic_interpret.InterpretParams(),
-    )
-    def _kernel(out_ref, barrier_ref):
-      thread_id = jax.lax.axis_index('t')
-
-      @pl.when(thread_id == 0)
-      def _():
-        plgpu.barrier_arrive(barrier_ref)
-
-      @pl.when(thread_id == 1)
-      def _():
-        plgpu.barrier_wait(barrier_ref)
-        plgpu.barrier_arrive(barrier_ref)
-        out_ref[...] = 42
-
-    with self.assertRaisesRegex(
-        Exception,
-        r'Thread 1 did not observe all phases \(2\) for barrier \(but observed 1'
-        r' phase\).',
-    ):
-      _kernel()
-    mosaic_interpret.reset_gpu_interpret_mode_state()
-
-  def test_not_waiting_for_all_barrier_completions_in_thread_raises(self):
-    @functools.partial(
-        plgpu.kernel,
-        out_shape=jax.ShapeDtypeStruct((), jnp.int32),
-        scratch_shapes=dict(
-            barrier_ref=plgpu.Barrier(num_arrivals=1, num_barriers=2)
-        ),
-        num_threads=3,
-        thread_name='t',
-        interpret=mosaic_interpret.InterpretParams(),
-    )
-    def _kernel(out_ref, barrier_ref):
-      thread_id = jax.lax.axis_index('t')
-
-      @pl.when(thread_id == 0)
-      def _():
-        plgpu.barrier_arrive(barrier_ref.at[0])
-
-      @pl.when(thread_id == 1)
-      def _():
-        # This thread observes only the first completed arrival at
-        # `barrier_ref.at[0]`
-        plgpu.barrier_wait(barrier_ref.at[0])
-        plgpu.barrier_arrive(barrier_ref.at[0])
-        plgpu.barrier_arrive(barrier_ref.at[1])
-
-      @pl.when(thread_id == 2)
-      def _():
-        plgpu.barrier_wait(barrier_ref.at[1])
-        # This thread observes only the second completed arrival at
-        # `barrier_ref.at[0]`
-        plgpu.barrier_wait(barrier_ref.at[0])
-        out_ref[...] = 42
-
-    with self.assertRaisesRegex(
-        Exception,
-        r'Thread 2 is awaiting phase 1, but barrier is already at phase 2.',
-    ):
-      _kernel()
-    mosaic_interpret.reset_gpu_interpret_mode_state()
 
   @jtu.parameterized.product(
       num_blocks_w=[1, 2, 3],
@@ -829,6 +560,275 @@ class InterpretTest(jtu.JaxTestCase):
     y = kernel(a, b)
     np.testing.assert_array_equal(y, expected)
     self.assertFalse(mosaic_interpret.get_races().races_found)
+
+  def test_interpret_core_map_with_race(self):
+    @pl.run_state
+    def kernel(o_ref):
+      mesh = plgpu.Mesh(num_threads=2, thread_name='x')
+
+      @pl.core_map(
+          mesh,
+          interpret=mosaic_interpret.InterpretParams(detect_races=True),
+      )
+      def _():
+        thread_idx = jax.lax.axis_index('x')
+        o_ref[...] = thread_idx
+
+    kernel(jnp.zeros((), jnp.int32))
+    self.assertTrue(mosaic_interpret.get_races().races_found)
+
+  def test_skip_floating_point_ops(self):
+    def matmul_kernel(x_ref, y_ref, z_ref):
+      # TODO(nrink): Matrix multiplication with `@` is nor supported for real
+      # GPU kernels (but the GPU kernel interpreter allows this). Replace this
+      # with a `wgmma` or `tcgen05_mma` once these are supported by the GPU
+      # kernel interpreter.
+      z_ref[...] = x_ref[...] @ y_ref[...]
+
+    def matmul(x: jax.Array, y: jax.Array):
+      return pl.pallas_call(
+          matmul_kernel,
+          out_shape=jax.ShapeDtypeStruct((x.shape[0], y.shape[1]), x.dtype),
+          interpret=mosaic_interpret.InterpretParams(
+              skip_floating_point_ops=True
+          ),
+      )(x, y)
+
+    k1, k2 = jax.random.split(jax.random.key(0))
+    x = jax.random.normal(k1, (1024, 1024))
+    y = jax.random.normal(k2, (1024, 1024))
+    z = jax.jit(matmul)(x, y)
+    np.testing.assert_array_equal(z, jnp.full_like(z, jnp.inf))
+
+    lowered = jax.jit(matmul).lower(x, y).as_text(dialect='stablehlo')
+    self.assertNotIn('dot_general', lowered)
+
+  # Test adapted from
+  # https://docs.jax.dev/en/latest/pallas/gpu/reference.html#using-multiple-pallas-threads-per-cuda-block
+  def test_producer_consumer_threads_with_barrier(self):
+    x = jnp.arange(128, dtype=jnp.float32)
+
+    @functools.partial(
+        plgpu.kernel,
+        out_shape=x,
+        scratch_shapes=dict(
+            smem_ref=plgpu.SMEM(x.shape, x.dtype),
+            barrier_ref=plgpu.Barrier(),
+        ),
+        num_threads=2,
+        thread_name='t',
+        interpret=mosaic_interpret.InterpretParams(detect_races=True),
+    )
+    def _kernel(x_ref, out_ref, smem_ref, barrier_ref):
+      thread_id = jax.lax.axis_index('t')
+
+      @pl.when(thread_id == 0)
+      def producer_thread():
+        smem_ref[...] = x_ref[...] + 1
+        plgpu.barrier_arrive(barrier_ref)
+
+      @pl.when(thread_id == 1)
+      def consumer_thread():
+        plgpu.barrier_wait(barrier_ref)
+        out_ref[...] = smem_ref[...] + 1
+
+    y = _kernel(x)
+    np.testing.assert_array_equal(y, x + 2)
+    self.assertFalse(mosaic_interpret.get_races().races_found)
+
+  # Test adapted from
+  # https://docs.jax.dev/en/latest/pallas/gpu/reference.html#explicit-arrival-cross-thread-synchronization
+  #
+  # `buffer_size` has to be at least 2 so that the sizes of the `produced` and
+  # `consumed` barriers are at least 2 (for each barrier). Otherwise the
+  # indexing `produced.at[_]`/`consumed.at[_]` will not work.
+
+  def test_indexing_singleton_barrier_ok(self):
+    @functools.partial(
+        plgpu.kernel,
+        out_shape=jax.ShapeDtypeStruct((), jnp.int32),
+        scratch_shapes=(plgpu.Barrier(),),
+        num_threads=1,
+        thread_name='t',
+        interpret=mosaic_interpret.InterpretParams(),
+    )
+    def _kernel(out_ref, barrier_ref):
+      thread_id = jax.lax.axis_index('t')
+      plgpu.barrier_arrive(barrier_ref.at[thread_id])
+      out_ref[...] = 42
+
+    y = _kernel()
+    self.assertEqual(y, 42)
+
+  def test_not_indexing_multiple_barriers_raises(self):
+    @functools.partial(
+        plgpu.kernel,
+        out_shape=jax.ShapeDtypeStruct((), jnp.int32),
+        scratch_shapes=(plgpu.Barrier(num_barriers=2),),
+        num_threads=1,
+        thread_name='t',
+        interpret=mosaic_interpret.InterpretParams(),
+    )
+    def _kernel(out_ref, barrier_ref):
+      plgpu.barrier_arrive(barrier_ref)
+      out_ref[...] = 42
+
+    with self.assertRaisesRegex(
+        ValueError,
+        r'Attempting to operate on barrier without indexing, but `num_barriers'
+        r' = 2`',
+    ):
+      _kernel()
+    mosaic_interpret.reset_gpu_interpret_mode_state()
+
+  def test_wait_for_barrier_twice(self):
+    @functools.partial(
+        plgpu.kernel,
+        out_shape=jax.ShapeDtypeStruct((), jnp.int32),
+        scratch_shapes=dict(
+            barrier_ref=plgpu.Barrier(num_arrivals=1, num_barriers=2)
+        ),
+        num_threads=3,
+        thread_name='t',
+        interpret=mosaic_interpret.InterpretParams(detect_races=True),
+    )
+    def _kernel(out_ref, barrier_ref):
+      thread_id = jax.lax.axis_index('t')
+
+      @pl.when(thread_id == 0)
+      def _():
+        out_ref[...] = 1
+        plgpu.barrier_wait(barrier_ref.at[0])
+        out_ref[...] = 2
+        plgpu.barrier_arrive(barrier_ref.at[1])
+        plgpu.barrier_wait(barrier_ref.at[0])
+        out_ref[...] = 3
+
+      @pl.when(thread_id == 1)
+      def _():
+        plgpu.barrier_arrive(barrier_ref.at[0])
+
+      @pl.when(thread_id == 2)
+      def _():
+        plgpu.barrier_wait(barrier_ref.at[1])
+        plgpu.barrier_arrive(barrier_ref.at[0])
+
+    y = _kernel()
+    self.assertEqual(y, 3)
+    self.assertFalse(mosaic_interpret.get_races().races_found)
+
+  def test_completing_barrier_twice_in_same_thread_raises(self):
+    @functools.partial(
+        plgpu.kernel,
+        out_shape=jax.ShapeDtypeStruct((), jnp.int32),
+        scratch_shapes=dict(barrier_ref=plgpu.Barrier(num_arrivals=1)),
+        interpret=mosaic_interpret.InterpretParams(),
+    )
+    def _kernel(out_ref, barrier_ref):
+      plgpu.barrier_arrive(barrier_ref)
+      plgpu.barrier_arrive(barrier_ref)
+      out_ref[...] = 42
+
+    with self.assertRaisesRegex(
+        Exception,
+        r'Barrier arrival was completed again before previous completion was'
+        r' observed by a thread.',
+    ):
+      _kernel()
+    mosaic_interpret.reset_gpu_interpret_mode_state()
+
+  def test_completing_barrier_twice_in_different_threads_raises(self):
+    @functools.partial(
+        plgpu.kernel,
+        out_shape=jax.ShapeDtypeStruct((2,), jnp.int32),
+        scratch_shapes=dict(barrier_ref=plgpu.Barrier(num_arrivals=1)),
+        interpret=mosaic_interpret.InterpretParams(),
+        num_threads=2,
+        thread_name='t',
+    )
+    def _kernel(out_ref, barrier_ref):
+      thread_id = jax.lax.axis_index('t')
+      plgpu.barrier_arrive(barrier_ref)
+      out_ref[thread_id] = thread_id
+
+    with self.assertRaisesRegex(
+        Exception,
+        r'Barrier arrival was completed again before previous completion was'
+        r' observed by a thread.',
+    ):
+      _kernel()
+    mosaic_interpret.reset_gpu_interpret_mode_state()
+
+  def test_more_barrier_completions_than_waits_raises(self):
+    @functools.partial(
+        plgpu.kernel,
+        out_shape=jax.ShapeDtypeStruct((), jnp.int32),
+        scratch_shapes=dict(barrier_ref=plgpu.Barrier(num_arrivals=1)),
+        num_threads=2,
+        thread_name='t',
+        interpret=mosaic_interpret.InterpretParams(),
+    )
+    def _kernel(out_ref, barrier_ref):
+      thread_id = jax.lax.axis_index('t')
+
+      @pl.when(thread_id == 0)
+      def _():
+        plgpu.barrier_arrive(barrier_ref)
+
+      @pl.when(thread_id == 1)
+      def _():
+        plgpu.barrier_wait(barrier_ref)
+        plgpu.barrier_arrive(barrier_ref)
+        out_ref[...] = 42
+
+    with self.assertRaisesRegex(
+        Exception,
+        r'Thread 1 did not observe all phases \(2\) for barrier \(but observed 1'
+        r' phase\).',
+    ):
+      _kernel()
+    mosaic_interpret.reset_gpu_interpret_mode_state()
+
+  def test_not_waiting_for_all_barrier_completions_in_thread_raises(self):
+    @functools.partial(
+        plgpu.kernel,
+        out_shape=jax.ShapeDtypeStruct((), jnp.int32),
+        scratch_shapes=dict(
+            barrier_ref=plgpu.Barrier(num_arrivals=1, num_barriers=2)
+        ),
+        num_threads=3,
+        thread_name='t',
+        interpret=mosaic_interpret.InterpretParams(),
+    )
+    def _kernel(out_ref, barrier_ref):
+      thread_id = jax.lax.axis_index('t')
+
+      @pl.when(thread_id == 0)
+      def _():
+        plgpu.barrier_arrive(barrier_ref.at[0])
+
+      @pl.when(thread_id == 1)
+      def _():
+        # This thread observes only the first completed arrival at
+        # `barrier_ref.at[0]`
+        plgpu.barrier_wait(barrier_ref.at[0])
+        plgpu.barrier_arrive(barrier_ref.at[0])
+        plgpu.barrier_arrive(barrier_ref.at[1])
+
+      @pl.when(thread_id == 2)
+      def _():
+        plgpu.barrier_wait(barrier_ref.at[1])
+        # This thread observes only the second completed arrival at
+        # `barrier_ref.at[0]`
+        plgpu.barrier_wait(barrier_ref.at[0])
+        out_ref[...] = 42
+
+    with self.assertRaisesRegex(
+        Exception,
+        r'Thread 2 is awaiting phase 1, but barrier is already at phase 2.',
+    ):
+      _kernel()
+    mosaic_interpret.reset_gpu_interpret_mode_state()
 
   def test_matmul_over_grid_with_race(self, tile_m=4, tile_k=2, tile_n=4):
     dtype = jnp.int32
