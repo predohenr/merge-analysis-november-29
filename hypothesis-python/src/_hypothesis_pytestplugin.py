@@ -323,16 +323,6 @@ else:
         if store.results:
             item.hypothesis_report_information = "\n".join(store.results)
 
-    def _stash_get(config, key, default):
-        if hasattr(config, "stash"):
-            # pytest 7
-            return config.stash.get(key, default)
-        elif hasattr(config, "_store"):
-            # pytest 5.4
-            return config._store.get(key, default)
-        else:
-            return getattr(config, key, default)
-
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_makereport(item, call):
         report = (yield).get_result()
@@ -383,6 +373,16 @@ else:
             triple = get_patch_for(item.obj, [(x, FAIL_MSG) for x in failing_examples])
             if triple is not None:
                 report.__dict__[FAILING_EXAMPLES_KEY] = json.dumps(triple)
+
+    def _stash_get(config, key, default):
+        if hasattr(config, "stash"):
+            # pytest 7
+            return config.stash.get(key, default)
+        elif hasattr(config, "_store"):
+            # pytest 5.4
+            return config._store.get(key, default)
+        else:
+            return getattr(config, key, default)
 
     def pytest_terminal_summary(terminalreporter):
         failing_examples = []
