@@ -136,6 +136,89 @@ class Cluster(FileList):
     def album(self, value: 'Album | None'):
         self._album = weakref.ref(value) if value is not None else None
 
+    @property
+    def can_save(self):
+        """Return if this object can be saved."""
+        return bool(self.files)
+
+    @property
+    def can_remove(self):
+        """Return if this object can be removed."""
+        return not self.special
+
+    @property
+    def can_edit_tags(self) -> bool:
+        """Return if this object supports tag editing."""
+        return True
+
+    @property
+    def can_analyze(self) -> bool:
+        """Return if this object can be fingerprinted."""
+        return any(_file.can_analyze for _file in self.files)
+
+    @property
+    def can_autotag(self) -> bool:
+        return True
+
+    @property
+    def can_refresh(self) -> bool:
+        return False
+
+    @property
+    def can_browser_lookup(self) -> bool:
+        return not self.special
+
+    @property
+    def can_view_info(self) -> bool:
+        return bool(self.files)
+
+    @property
+    def can_submit(self) -> bool:
+        return not self.special and bool(self.files)
+
+    @property
+    def is_album_like(self) -> bool:
+        return True
+
+    @property
+    def is_permanently_hidden(self) -> bool:
+        return self.hide_if_empty and not self.files
+
+    @staticmethod
+    def cluster(files: Iterable[File]):
+        """Group the provided files into clusters, based on album tag in metadata.
+
+        Args:
+            files: List of File objects.
+
+        Yields:
+            FileCluster objects
+        """
+        config = get_config()
+        various_artists = config.setting['va_name']
+
+        cluster_list: dict[str, FileCluster] = defaultdict(FileCluster)
+        for file in files:
+            # If the file is attached to a track we should use the original
+            # metadata for clustering. This is often used by users when moving
+            # mismatched files back from the right pane to the left.
+            if isinstance(file.parent_item, Track):
+                metadata = file.orig_metadata
+            else:
+                metadata = file.metadata
+            artist = metadata['albumartist'] or metadata['artist']
+            album = metadata['album']
+
+            # Improve clustering from directory structure if no existing tags
+            # Only used for grouping and to provide cluster title / artist - not added to file tags.
+            album, artist = album_artist_from_path(file.filename, album, artist)
+
+            token = tokenize(album)
+            if token:
+                cluster_list[token].add(album, artist or various_artists, file)
+
+        yield from cluster_list.values()
+
     def __repr__(self):
         if self.album:
             return '<Cluster %s %r>' % (
@@ -301,54 +384,6 @@ class Cluster(FileList):
     def get_num_files(self):
         return len(self.files)
 
-    @property
-    def can_save(self):
-        """Return if this object can be saved."""
-        return bool(self.files)
-
-    @property
-    def can_remove(self):
-        """Return if this object can be removed."""
-        return not self.special
-
-    @property
-    def can_edit_tags(self) -> bool:
-        """Return if this object supports tag editing."""
-        return True
-
-    @property
-    def can_analyze(self) -> bool:
-        """Return if this object can be fingerprinted."""
-        return any(_file.can_analyze for _file in self.files)
-
-    @property
-    def can_autotag(self) -> bool:
-        return True
-
-    @property
-    def can_refresh(self) -> bool:
-        return False
-
-    @property
-    def can_browser_lookup(self) -> bool:
-        return not self.special
-
-    @property
-    def can_view_info(self) -> bool:
-        return bool(self.files)
-
-    @property
-    def can_submit(self) -> bool:
-        return not self.special and bool(self.files)
-
-    @property
-    def is_album_like(self) -> bool:
-        return True
-
-    @property
-    def is_permanently_hidden(self) -> bool:
-        return self.hide_if_empty and not self.files
-
     def column(self, column: str) -> str:
         if column == 'title':
             return '%s (%d)' % (self.metadata['album'], len(self.files))
@@ -474,41 +509,6 @@ class Cluster(FileList):
         if self._lookup_task:
             self.tagger.webservice.abort_task(self._lookup_task)
             self._lookup_task = None
-
-    @staticmethod
-    def cluster(files: Iterable[File]):
-        """Group the provided files into clusters, based on album tag in metadata.
-
-        Args:
-            files: List of File objects.
-
-        Yields:
-            FileCluster objects
-        """
-        config = get_config()
-        various_artists = config.setting['va_name']
-
-        cluster_list: dict[str, FileCluster] = defaultdict(FileCluster)
-        for file in files:
-            # If the file is attached to a track we should use the original
-            # metadata for clustering. This is often used by users when moving
-            # mismatched files back from the right pane to the left.
-            if isinstance(file.parent_item, Track):
-                metadata = file.orig_metadata
-            else:
-                metadata = file.metadata
-            artist = metadata['albumartist'] or metadata['artist']
-            album = metadata['album']
-
-            # Improve clustering from directory structure if no existing tags
-            # Only used for grouping and to provide cluster title / artist - not added to file tags.
-            album, artist = album_artist_from_path(file.filename, album, artist)
-
-            token = tokenize(album)
-            if token:
-                cluster_list[token].add(album, artist or various_artists, file)
-
-        yield from cluster_list.values()
 
 
 class UnclusteredFiles(Cluster):
