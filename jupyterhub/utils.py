@@ -378,6 +378,44 @@ def authenticated_403(self):
         raise web.HTTPError(403)
 
 
+@auth_decorator
+def metrics_authentication(self):
+    """Decorator for restricting access to metrics"""
+    if not self.authenticate_prometheus:
+        return
+    scope = 'read:metrics'
+    if scope not in self.parsed_scopes:
+        raise web.HTTPError(403, f"Access to metrics requires scope '{scope}'")
+
+
+@lru_cache
+def _dns_quote(name):
+    """Escape a name for use in a dns label
+
+    this is _NOT_ fully domain-safe, but works often enough for realistic usernames.
+    Fully safe would be full IDNA encoding,
+    PLUS escaping non-IDNA-legal ascii,
+    PLUS some encoding of boundary conditions
+    """
+    # escape name for subdomain label
+    label = quote(name, safe="").lower()
+    # some characters are not handled by quote,
+    # because they are legal in URLs but not domains,
+    # specifically _ and ~ (starting in 3.7).
+    # Escape these in the same way (%{hex_codepoint}).
+    unique_chars = set(label)
+    for c in unique_chars:
+        if c not in _dns_needs_replace:
+            label = label.replace(c, f"%{ord(c):x}")
+
+    # underscore is our escape char -
+    # it's not officially legal in hostnames,
+    # but is valid in _domain_ names (?),
+    # and seems to always work in practice.
+    label = label.replace("%", "_")
+    return label
+
+
 def admin_only(f):
     """Deprecated!"""
     # write it this way to trigger deprecation warning at decoration time,
@@ -401,16 +439,6 @@ def admin_only(f):
             raise web.HTTPError(403)
 
     return admin_only(f)
-
-
-@auth_decorator
-def metrics_authentication(self):
-    """Decorator for restricting access to metrics"""
-    if not self.authenticate_prometheus:
-        return
-    scope = 'read:metrics'
-    if scope not in self.parsed_scopes:
-        raise web.HTTPError(403, f"Access to metrics requires scope '{scope}'")
 
 
 # Token utilities
@@ -810,34 +838,6 @@ def get_browser_protocol(request):
 _dns_safe = set(string.ascii_letters + string.digits + '-.')
 # don't escape % because it's the escape char and we handle it separately
 _dns_needs_replace = _dns_safe | {"%"}
-
-
-@lru_cache
-def _dns_quote(name):
-    """Escape a name for use in a dns label
-
-    this is _NOT_ fully domain-safe, but works often enough for realistic usernames.
-    Fully safe would be full IDNA encoding,
-    PLUS escaping non-IDNA-legal ascii,
-    PLUS some encoding of boundary conditions
-    """
-    # escape name for subdomain label
-    label = quote(name, safe="").lower()
-    # some characters are not handled by quote,
-    # because they are legal in URLs but not domains,
-    # specifically _ and ~ (starting in 3.7).
-    # Escape these in the same way (%{hex_codepoint}).
-    unique_chars = set(label)
-    for c in unique_chars:
-        if c not in _dns_needs_replace:
-            label = label.replace(c, f"%{ord(c):x}")
-
-    # underscore is our escape char -
-    # it's not officially legal in hostnames,
-    # but is valid in _domain_ names (?),
-    # and seems to always work in practice.
-    label = label.replace("%", "_")
-    return label
 
 
 def subdomain_hook_legacy(name, domain, kind):
