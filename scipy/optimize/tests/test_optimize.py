@@ -885,6 +885,207 @@ def test_bounded_powell_vs_powell():
     assert_allclose(res_bounded_powell.fun, 0, atol=1e-6)
 
 
+@pytest.mark.parametrize(
+    'method',
+    ['l-bfgs-b', 'tnc', 'Powell', 'Nelder-Mead', 'cobyqa']
+)
+def test_minimize_with_scalar(method):
+    # checks that minimize works with a scalar being provided to it.
+    def f(x):
+        return np.sum(x ** 2)
+
+    res = optimize.minimize(f, 17, bounds=[(-100, 100)], method=method)
+    assert res.success
+    assert_allclose(res.x, [0.0], atol=1e-5)
+
+
+@pytest.mark.thread_unsafe
+@pytest.mark.fail_slow(20)
+def test_cobyla_threadsafe():
+
+    # Verify that cobyla is threadsafe. Will segfault if it is not.
+
+    import concurrent.futures
+    import time
+
+    def objective1(x):
+        time.sleep(0.1)
+        return x[0]**2
+
+    def objective2(x):
+        time.sleep(0.1)
+        return (x[0]-1)**2
+
+    min_method = "COBYLA"
+
+    def minimizer1():
+        return optimize.minimize(objective1,
+                                      [0.0],
+                                      method=min_method)
+
+    def minimizer2():
+        return optimize.minimize(objective2,
+                                      [0.0],
+                                      method=min_method)
+
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        tasks = []
+        tasks.append(pool.submit(minimizer1))
+        tasks.append(pool.submit(minimizer2))
+        for t in tasks:
+            t.result()
+
+
+@pytest.fixture
+def function_with_gradient():
+    return FunctionWithGradient()
+@pytest.mark.xfail_on_32bit("Failures due to floating point issues, not logic")
+@pytest.mark.xfail(scipy.show_config(mode='dicts')['Compilers']['fortran']['name'] ==
+                   "intel-llvm",
+                   reason="Failures due to floating point issues, not logic")
+@pytest.mark.parametrize('method', eb_data["methods"])
+@pytest.mark.parametrize('kwds', eb_data["kwds"])
+@pytest.mark.parametrize('bound_type', eb_data["bound_types"])
+@pytest.mark.parametrize('constraints', eb_data["constraints"])
+@pytest.mark.parametrize('callback', eb_data["callbacks"])
+def test_equal_bounds(method, kwds, bound_type, constraints, callback):
+    """
+    Tests that minimizers still work if (bounds.lb == bounds.ub).any()
+    gh12502 - Divide by zero in Jacobian numerical differentiation when
+    equality bounds constraints are used
+    """
+    # GH-15051; slightly more skips than necessary; hopefully fixed by GH-14882
+    if (platform.machine() == 'aarch64' and method == "TNC"
+            and kwds["jac"] is False and callback is not None):
+        pytest.skip('Tolerance violation on aarch')
+
+    lb, ub = eb_data["lb"], eb_data["ub"]
+    x0, i_eb = eb_data["x0"], eb_data["i_eb"]
+
+    test_constraints, reference_constraints = constraints
+    if test_constraints and not method == 'SLSQP':
+        pytest.skip('Only SLSQP supports nonlinear constraints')
+
+    if method in ['SLSQP', 'TNC'] and callable(callback):
+        sig = inspect.signature(callback)
+        if 'intermediate_result' in set(sig.parameters):
+            pytest.skip("SLSQP, TNC don't support intermediate_result")
+
+    # reference constraints always have analytical jacobian
+    # if test constraints are not the same, we'll need finite differences
+    fd_needed = (test_constraints != reference_constraints)
+
+    bounds = bound_type(lb, ub)  # old- or new-style
+
+    kwds.update({"x0": x0, "method": method, "bounds": bounds,
+                 "constraints": test_constraints, "callback": callback})
+    res = optimize.minimize(**kwds)
+
+    expected = optimize.minimize(optimize.rosen, x0, method=method,
+                                 jac=optimize.rosen_der, bounds=bounds,
+                                 constraints=reference_constraints)
+
+    # compare the output of a solution with FD vs that of an analytic grad
+    assert res.success
+    assert_allclose(res.fun, expected.fun, rtol=1.5e-6)
+    assert_allclose(res.x, expected.x, rtol=5e-4)
+
+    if fd_needed or kwds['jac'] is False:
+        expected.jac[i_eb] = np.nan
+    assert res.jac.shape[0] == 4
+    assert_allclose(res.jac[i_eb], expected.jac[i_eb], rtol=1e-6)
+
+    if not (kwds['jac'] or test_constraints or isinstance(bounds, Bounds)):
+        # compare the output to an equivalent FD minimization that doesn't
+        # need factorization
+        def fun(x):
+            new_x = np.array([np.nan, 2, np.nan, -1])
+            new_x[[0, 2]] = x
+            return optimize.rosen(new_x)
+
+        fd_res = optimize.minimize(fun,
+                                   x0[[0, 2]],
+                                   method=method,
+                                   bounds=bounds[::2])
+        assert_allclose(res.fun, fd_res.fun)
+        # TODO this test should really be equivalent to factorized version
+        # above, down to res.nfev. However, testing found that when TNC is
+        # called with or without a callback the output is different. The two
+        # should be the same! This indicates that the TNC callback may be
+        # mutating something when it shouldn't.
+        assert_allclose(res.x[[0, 2]], fd_res.x, rtol=2e-6)
+
+
+@pytest.mark.parametrize('method', eb_data["methods"])
+def test_all_bounds_equal(method):
+    # this only tests methods that have parameters factored out when lb==ub
+    # it does not test other methods that work with bounds
+    def f(x, p1=1):
+        return np.linalg.norm(x) + p1
+
+    bounds = [(1, 1), (2, 2)]
+    x0 = (1.0, 3.0)
+    res = optimize.minimize(f, x0, bounds=bounds, method=method)
+    assert res.success
+    assert_allclose(res.fun, f([1.0, 2.0]))
+    assert res.nfev == 1
+    assert res.message == 'All independent variables were fixed by bounds.'
+
+    args = (2,)
+    res = optimize.minimize(f, x0, bounds=bounds, method=method, args=args)
+    assert res.success
+    assert_allclose(res.fun, f([1.0, 2.0], 2))
+
+    if method.upper() == 'SLSQP':
+        def con(x):
+            return np.sum(x)
+        nlc = NonlinearConstraint(con, -np.inf, 0.0)
+        res = optimize.minimize(
+            f, x0, bounds=bounds, method=method, constraints=[nlc]
+        )
+        assert res.success is False
+        assert_allclose(res.fun, f([1.0, 2.0]))
+        assert res.nfev == 1
+        message = "All independent variables were fixed by bounds, but"
+        assert res.message.startswith(message)
+
+        nlc = NonlinearConstraint(con, -np.inf, 4)
+        res = optimize.minimize(
+            f, x0, bounds=bounds, method=method, constraints=[nlc]
+        )
+        assert res.success is True
+        assert_allclose(res.fun, f([1.0, 2.0]))
+        assert res.nfev == 1
+        message = "All independent variables were fixed by bounds at values"
+        assert res.message.startswith(message)
+
+
+@pytest.mark.parametrize('method', ['Newton-CG', 'trust-constr'])
+@pytest.mark.parametrize('sparse_type', [coo_matrix, csc_matrix, csr_matrix,
+                                         coo_array, csr_array, csc_array])
+def test_sparse_hessian(method, sparse_type):
+    # gh-8792 reported an error for minimization with `newton_cg` when `hess`
+    # returns a sparse array. Check that results are the same whether `hess`
+    # returns a dense or sparse array for optimization methods that accept
+    # sparse Hessian matrices.
+
+    def sparse_rosen_hess(x):
+        return sparse_type(rosen_hess(x))
+
+    x0 = [2., 2.]
+
+    res_sparse = optimize.minimize(rosen, x0, method=method,
+                                   jac=rosen_der, hess=sparse_rosen_hess)
+    res_dense = optimize.minimize(rosen, x0, method=method,
+                                  jac=rosen_der, hess=rosen_hess)
+
+    assert_allclose(res_dense.fun, res_sparse.fun)
+    assert_allclose(res_dense.x, res_sparse.x)
+    assert res_dense.nfev == res_sparse.nfev
+    assert res_dense.njev == res_sparse.njev
+    assert res_dense.nhev == res_sparse.nhev
+
+
 def test_onesided_bounded_powell_stability():
     # When the Powell method is bounded on only one side, a
     # np.tan transform is done in order to convert it into a
@@ -1733,20 +1934,6 @@ class TestOptimizeSimple(CheckOptimize):
         options['disp'] = False
         optimize.minimize(lambda x: optimize.rosen(x), [0, 0],
                           method=method, options=options, **kwargs)
-
-
-@pytest.mark.parametrize(
-    'method',
-    ['l-bfgs-b', 'tnc', 'Powell', 'Nelder-Mead', 'cobyqa']
-)
-def test_minimize_with_scalar(method):
-    # checks that minimize works with a scalar being provided to it.
-    def f(x):
-        return np.sum(x ** 2)
-
-    res = optimize.minimize(f, 17, bounds=[(-100, 100)], method=method)
-    assert res.success
-    assert_allclose(res.x, [0.0], atol=1e-5)
 
 
 class TestLBFGSBBounds:
@@ -2665,43 +2852,6 @@ class TestBrute:
         assert_allclose(resbrute, 0)
 
 
-@pytest.mark.thread_unsafe
-@pytest.mark.fail_slow(20)
-def test_cobyla_threadsafe():
-
-    # Verify that cobyla is threadsafe. Will segfault if it is not.
-
-    import concurrent.futures
-    import time
-
-    def objective1(x):
-        time.sleep(0.1)
-        return x[0]**2
-
-    def objective2(x):
-        time.sleep(0.1)
-        return (x[0]-1)**2
-
-    min_method = "COBYLA"
-
-    def minimizer1():
-        return optimize.minimize(objective1,
-                                      [0.0],
-                                      method=min_method)
-
-    def minimizer2():
-        return optimize.minimize(objective2,
-                                      [0.0],
-                                      method=min_method)
-
-    with concurrent.futures.ThreadPoolExecutor() as pool:
-        tasks = []
-        tasks.append(pool.submit(minimizer1))
-        tasks.append(pool.submit(minimizer2))
-        for t in tasks:
-            t.result()
-
-
 class TestIterationLimits:
     # Tests that optimisation does not give up before trying requested
     # number of iterations or evaluations. And that it does not succeed
@@ -2805,11 +2955,6 @@ class FunctionWithGradient:
             self.number_of_calls.c = 0
         self.number_of_calls.c += 1
         return np.sum(x**2), 2 * x
-
-
-@pytest.fixture
-def function_with_gradient():
-    return FunctionWithGradient()
 
 
 def test_memoize_jac_function_before_gradient(function_with_gradient):
@@ -2972,125 +3117,6 @@ eb_data = setup_test_equal_bounds()
 
 
 # This test is about handling fixed variables, not the accuracy of the solvers
-@pytest.mark.xfail_on_32bit("Failures due to floating point issues, not logic")
-@pytest.mark.xfail(scipy.show_config(mode='dicts')['Compilers']['fortran']['name'] ==
-                   "intel-llvm",
-                   reason="Failures due to floating point issues, not logic")
-@pytest.mark.parametrize('method', eb_data["methods"])
-@pytest.mark.parametrize('kwds', eb_data["kwds"])
-@pytest.mark.parametrize('bound_type', eb_data["bound_types"])
-@pytest.mark.parametrize('constraints', eb_data["constraints"])
-@pytest.mark.parametrize('callback', eb_data["callbacks"])
-def test_equal_bounds(method, kwds, bound_type, constraints, callback):
-    """
-    Tests that minimizers still work if (bounds.lb == bounds.ub).any()
-    gh12502 - Divide by zero in Jacobian numerical differentiation when
-    equality bounds constraints are used
-    """
-    # GH-15051; slightly more skips than necessary; hopefully fixed by GH-14882
-    if (platform.machine() == 'aarch64' and method == "TNC"
-            and kwds["jac"] is False and callback is not None):
-        pytest.skip('Tolerance violation on aarch')
-
-    lb, ub = eb_data["lb"], eb_data["ub"]
-    x0, i_eb = eb_data["x0"], eb_data["i_eb"]
-
-    test_constraints, reference_constraints = constraints
-    if test_constraints and not method == 'SLSQP':
-        pytest.skip('Only SLSQP supports nonlinear constraints')
-
-    if method in ['SLSQP', 'TNC'] and callable(callback):
-        sig = inspect.signature(callback)
-        if 'intermediate_result' in set(sig.parameters):
-            pytest.skip("SLSQP, TNC don't support intermediate_result")
-
-    # reference constraints always have analytical jacobian
-    # if test constraints are not the same, we'll need finite differences
-    fd_needed = (test_constraints != reference_constraints)
-
-    bounds = bound_type(lb, ub)  # old- or new-style
-
-    kwds.update({"x0": x0, "method": method, "bounds": bounds,
-                 "constraints": test_constraints, "callback": callback})
-    res = optimize.minimize(**kwds)
-
-    expected = optimize.minimize(optimize.rosen, x0, method=method,
-                                 jac=optimize.rosen_der, bounds=bounds,
-                                 constraints=reference_constraints)
-
-    # compare the output of a solution with FD vs that of an analytic grad
-    assert res.success
-    assert_allclose(res.fun, expected.fun, rtol=1.5e-6)
-    assert_allclose(res.x, expected.x, rtol=5e-4)
-
-    if fd_needed or kwds['jac'] is False:
-        expected.jac[i_eb] = np.nan
-    assert res.jac.shape[0] == 4
-    assert_allclose(res.jac[i_eb], expected.jac[i_eb], rtol=1e-6)
-
-    if not (kwds['jac'] or test_constraints or isinstance(bounds, Bounds)):
-        # compare the output to an equivalent FD minimization that doesn't
-        # need factorization
-        def fun(x):
-            new_x = np.array([np.nan, 2, np.nan, -1])
-            new_x[[0, 2]] = x
-            return optimize.rosen(new_x)
-
-        fd_res = optimize.minimize(fun,
-                                   x0[[0, 2]],
-                                   method=method,
-                                   bounds=bounds[::2])
-        assert_allclose(res.fun, fd_res.fun)
-        # TODO this test should really be equivalent to factorized version
-        # above, down to res.nfev. However, testing found that when TNC is
-        # called with or without a callback the output is different. The two
-        # should be the same! This indicates that the TNC callback may be
-        # mutating something when it shouldn't.
-        assert_allclose(res.x[[0, 2]], fd_res.x, rtol=2e-6)
-
-
-@pytest.mark.parametrize('method', eb_data["methods"])
-def test_all_bounds_equal(method):
-    # this only tests methods that have parameters factored out when lb==ub
-    # it does not test other methods that work with bounds
-    def f(x, p1=1):
-        return np.linalg.norm(x) + p1
-
-    bounds = [(1, 1), (2, 2)]
-    x0 = (1.0, 3.0)
-    res = optimize.minimize(f, x0, bounds=bounds, method=method)
-    assert res.success
-    assert_allclose(res.fun, f([1.0, 2.0]))
-    assert res.nfev == 1
-    assert res.message == 'All independent variables were fixed by bounds.'
-
-    args = (2,)
-    res = optimize.minimize(f, x0, bounds=bounds, method=method, args=args)
-    assert res.success
-    assert_allclose(res.fun, f([1.0, 2.0], 2))
-
-    if method.upper() == 'SLSQP':
-        def con(x):
-            return np.sum(x)
-        nlc = NonlinearConstraint(con, -np.inf, 0.0)
-        res = optimize.minimize(
-            f, x0, bounds=bounds, method=method, constraints=[nlc]
-        )
-        assert res.success is False
-        assert_allclose(res.fun, f([1.0, 2.0]))
-        assert res.nfev == 1
-        message = "All independent variables were fixed by bounds, but"
-        assert res.message.startswith(message)
-
-        nlc = NonlinearConstraint(con, -np.inf, 4)
-        res = optimize.minimize(
-            f, x0, bounds=bounds, method=method, constraints=[nlc]
-        )
-        assert res.success is True
-        assert_allclose(res.fun, f([1.0, 2.0]))
-        assert res.nfev == 1
-        message = "All independent variables were fixed by bounds at values"
-        assert res.message.startswith(message)
 
 
 def test_eb_constraints():
@@ -3237,32 +3263,6 @@ def test_gh12594():
 
     assert_allclose(res.fun, ref.fun)
     assert_allclose(res.x, ref.x)
-
-
-@pytest.mark.parametrize('method', ['Newton-CG', 'trust-constr'])
-@pytest.mark.parametrize('sparse_type', [coo_matrix, csc_matrix, csr_matrix,
-                                         coo_array, csr_array, csc_array])
-def test_sparse_hessian(method, sparse_type):
-    # gh-8792 reported an error for minimization with `newton_cg` when `hess`
-    # returns a sparse array. Check that results are the same whether `hess`
-    # returns a dense or sparse array for optimization methods that accept
-    # sparse Hessian matrices.
-
-    def sparse_rosen_hess(x):
-        return sparse_type(rosen_hess(x))
-
-    x0 = [2., 2.]
-
-    res_sparse = optimize.minimize(rosen, x0, method=method,
-                                   jac=rosen_der, hess=sparse_rosen_hess)
-    res_dense = optimize.minimize(rosen, x0, method=method,
-                                  jac=rosen_der, hess=rosen_hess)
-
-    assert_allclose(res_dense.fun, res_sparse.fun)
-    assert_allclose(res_dense.x, res_sparse.x)
-    assert res_dense.nfev == res_sparse.nfev
-    assert res_dense.njev == res_sparse.njev
-    assert res_dense.nhev == res_sparse.nhev
 
 
 @pytest.mark.parametrize('workers', [None, 2])
