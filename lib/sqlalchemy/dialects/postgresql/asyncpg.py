@@ -836,6 +836,10 @@ class AsyncAdapt_asyncpg_connection(AsyncAdapt_dbapi_connection):
         else:
             self.isolation_level = self._isolation_setting
 
+    @staticmethod
+    def _default_name_func():
+        return None
+
     def ping(self):
         try:
             _ = await_(self._async_ping())
@@ -947,10 +951,6 @@ class AsyncAdapt_asyncpg_connection(AsyncAdapt_dbapi_connection):
             # not in a greenlet; this is the gc cleanup case
             self._connection.terminate()
         self._started = False
-
-    @staticmethod
-    def _default_name_func():
-        return None
 
 
 class AsyncAdapt_asyncpg_dbapi:
