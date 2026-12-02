@@ -1,3 +1,4 @@
+
 """Tests suite for MaskedArray & subclassing.
 
 :author: Pierre Gerard-Marchant
@@ -5777,28 +5778,6 @@ def test_astype_basic(dt1, dt2):
 
     assert_equal(src, dst)
 
-
-def test_fieldless_void():
-    dt = np.dtype([])  # a void dtype with no fields
-    x = np.empty(4, dt)
-
-    # these arrays contain no values, so there's little to test - but this
-    # shouldn't crash
-    mx = np.ma.array(x)
-    assert_equal(mx.dtype, x.dtype)
-    assert_equal(mx.shape, x.shape)
-
-    mx = np.ma.array(x, mask=x)
-    assert_equal(mx.dtype, x.dtype)
-    assert_equal(mx.shape, x.shape)
-
-
-def test_mask_shape_assignment_does_not_break_masked():
-    a = np.ma.masked
-    b = np.ma.array(1, mask=a.mask)
-    b.shape = (1,)
-    assert_equal(a.mask.shape, ())
-
 @pytest.mark.skipif(sys.flags.optimize > 1,
                     reason="no docstrings present to inspect when PYTHONOPTIMIZE/Py_OptimizeFlag > 1")  # noqa: E501
 def test_doc_note():
@@ -5828,6 +5807,28 @@ note
 original note"""
 
     assert_equal(np.ma.core.doc_note(method.__doc__, "note"), expected_doc)
+
+
+def test_fieldless_void():
+    dt = np.dtype([])  # a void dtype with no fields
+    x = np.empty(4, dt)
+
+    # these arrays contain no values, so there's little to test - but this
+    # shouldn't crash
+    mx = np.ma.array(x)
+    assert_equal(mx.dtype, x.dtype)
+    assert_equal(mx.shape, x.shape)
+
+    mx = np.ma.array(x, mask=x)
+    assert_equal(mx.dtype, x.dtype)
+    assert_equal(mx.shape, x.shape)
+
+
+def test_mask_shape_assignment_does_not_break_masked():
+    a = np.ma.masked
+    b = np.ma.array(1, mask=a.mask)
+    b.shape = (1,)
+    assert_equal(a.mask.shape, ())
 
 
 def test_gh_22556():
