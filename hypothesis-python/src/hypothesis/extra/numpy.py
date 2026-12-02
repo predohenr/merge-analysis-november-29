@@ -233,220 +233,6 @@ def from_dtype(
     return result.map(dtype.type)
 
 
-class ArrayStrategy(st.SearchStrategy):
-    def __init__(self, element_strategy, shape, dtype, fill, unique):
-        super().__init__()
-        self.shape = tuple(shape)
-        self.fill = fill
-        self.array_size = int(np.prod(shape))
-        self.dtype = dtype
-        if dtype == np.dtype("O"):
-            self.element_strategy = element_strategy.filter(_is_comparable)
-            self.fill = fill.filter(_is_comparable)
-        else:
-            self.element_strategy = element_strategy
-            self.fill = fill
-        self.unique = unique
-        self._check_elements = dtype.kind not in ("V",)
-        self._elements_equal = (
-            _array_or_scalar_equal if dtype.kind in ("O",) else operator.eq
-        )
-
-    def __repr__(self):
-        return (
-            f"ArrayStrategy({self.element_strategy!r}, shape={self.shape}, "
-            f"dtype={self.dtype!r}, fill={self.fill!r}, unique={self.unique!r})"
-        )
-
-    def set_element(self, val, result, idx, *, fill=False):
-        try:
-            result[idx] = val
-        except TypeError as err:
-            element_type = getattr(val, "dtype", type(val))
-            element_type_repr = get_pretty_function_description(element_type)
-            result_type_repr = get_pretty_function_description(result.dtype)
-            raise InvalidArgument(
-                f"Could not add element={val!r} of {element_type_repr} to array of "
-                f"{result_type_repr} - possible mismatch of time units in dtypes?"
-            ) from err
-        try:
-            elem_changed = self._check_elements and (
-                not self._elements_equal(val, result[idx])
-                and self._elements_equal(val, val)
-            )
-        except Exception as err:  # pragma: no cover
-            # This branch only exists to help debug weird behaviour in Numpy,
-            # such as the string problems we had a while back.
-            raise HypothesisException(
-                f"Internal error when checking element={val!r} of {getattr(val, 'dtype', type(val))!r} "
-                f"to array of {result.dtype!r}"
-            ) from err
-        if elem_changed:
-            strategy = self.fill if fill else self.element_strategy
-            if self.dtype.kind == "f":  # pragma: no cover
-                # This logic doesn't trigger in our coverage tests under Numpy 1.24+,
-                # with built-in checks for overflow, but we keep it for good error
-                # messages and compatibility with older versions of Numpy.
-                try:
-                    is_subnormal = 0 < abs(val) < np.finfo(self.dtype).tiny
-                except Exception:
-                    # val may be a non-float that does not support the
-                    # operations __lt__ and __abs__
-                    is_subnormal = False
-                if is_subnormal:
-                    raise InvalidArgument(
-                        f"Generated subnormal float {val} from strategy "
-                        f"{strategy} resulted in {result[idx]!r}, probably "
-                        "as a result of NumPy being built with flush-to-zero "
-                        "compiler options. Consider passing "
-                        "allow_subnormal=False."
-                    )
-            raise InvalidArgument(
-                f"Generated array element {val!r} from {strategy!r} cannot be "
-                f"represented as dtype {self.dtype!r} - instead it becomes "
-                f"{result[idx]!r} (type {type(result[idx])!r}).  Consider using "
-                "a more precise strategy, for example passing the `width` argument "
-                "to `floats()`."
-            )
-
-    def do_draw(self, data):
-        if 0 in self.shape:
-            return np.zeros(dtype=self.dtype, shape=self.shape)
-
-        # Because Numpy allocates memory for strings at array creation, if we have
-        # an unsized string dtype we'll fill an object array and then cast it back.
-        unsized_string_dtype = (
-            self.dtype.kind in ("S", "a", "U") and self.dtype.itemsize == 0
-        )
-
-        # This could legitimately be a np.empty, but the performance gains for
-        # that would be so marginal that there's really not much point risking
-        # undefined behaviour shenanigans.
-        result = np.zeros(
-            shape=self.array_size, dtype=object if unsized_string_dtype else self.dtype
-        )
-
-        if self.fill.is_empty:
-            # We have no fill value (either because the user explicitly
-            # disabled it or because the default behaviour was used and our
-            # elements strategy does not produce reusable values), so we must
-            # generate a fully dense array with a freshly drawn value for each
-            # entry.
-            if self.unique:
-                elems = st.lists(
-                    self.element_strategy,
-                    min_size=self.array_size,
-                    max_size=self.array_size,
-                    unique=True,
-                )
-                for i, v in enumerate(data.draw(elems)):
-                    self.set_element(v, result, i)
-            else:
-                for i in range(len(result)):
-                    self.set_element(data.draw(self.element_strategy), result, i)
-        else:
-            # We draw numpy arrays as "sparse with an offset". We draw a
-            # collection of index assignments within the array and assign
-            # fresh values from our elements strategy to those indices. If at
-            # the end we have not assigned every element then we draw a single
-            # value from our fill strategy and use that to populate the
-            # remaining positions with that strategy.
-
-            elements = cu.many(
-                data,
-                min_size=0,
-                max_size=self.array_size,
-                # sqrt isn't chosen for any particularly principled reason. It
-                # just grows reasonably quickly but sublinearly, and for small
-                # arrays it represents a decent fraction of the array size.
-                average_size=min(
-                    0.9 * self.array_size,  # ensure small arrays sometimes use fill
-                    max(10, math.sqrt(self.array_size)),  # ...but *only* sometimes
-                ),
-            )
-
-            needs_fill = np.full(self.array_size, True)
-            seen = set()
-
-            while elements.more():
-                i = data.draw_integer(0, self.array_size - 1)
-                if not needs_fill[i]:
-                    elements.reject()
-                    continue
-                self.set_element(data.draw(self.element_strategy), result, i)
-                if self.unique:
-                    if result[i] in seen:
-                        elements.reject()
-                        continue
-                    seen.add(result[i])
-
-                needs_fill[i] = False
-            if needs_fill.any():
-                # We didn't fill all of the indices in the early loop, so we
-                # put a fill value into the rest.
-
-                # We have to do this hilarious little song and dance to work
-                # around numpy's special handling of iterable values. If the
-                # value here were e.g. a tuple then neither array creation
-                # nor putmask would do the right thing. But by creating an
-                # array of size one and then assigning the fill value as a
-                # single element, we both get an array with the right value in
-                # it and putmask will do the right thing by repeating the
-                # values of the array across the mask.
-                one_element = np.zeros(
-                    shape=1, dtype=object if unsized_string_dtype else self.dtype
-                )
-                self.set_element(data.draw(self.fill), one_element, 0, fill=True)
-                if unsized_string_dtype:
-                    one_element = one_element.astype(self.dtype)
-                fill_value = one_element[0]
-                if self.unique:
-                    try:
-                        is_nan = np.isnan(fill_value)
-                    except TypeError:
-                        is_nan = False
-
-                    if not is_nan:
-                        raise InvalidArgument(
-                            f"Cannot fill unique array with non-NaN value {fill_value!r}"
-                        )
-
-                np.putmask(result, needs_fill, one_element)
-
-        if unsized_string_dtype:
-            out = result.astype(self.dtype)
-            mismatch = out != result
-            if mismatch.any():
-                raise InvalidArgument(
-                    f"Array elements {result[mismatch]!r} cannot be represented "
-                    f"as dtype {self.dtype!r} - instead they become "
-                    f"{out[mismatch]!r}.  Use a more precise strategy, e.g. without "
-                    "trailing null bytes, as this will be an error future versions."
-                )
-            result = out
-
-        result = result.reshape(self.shape).copy()
-
-        assert result.base is None
-
-        return result
-
-
-def fill_for(elements, unique, fill, name=""):
-    if fill is None:
-        if unique or not elements.has_reusable_values:
-            fill = st.nothing()
-        else:
-            fill = elements
-    else:
-        check_strategy(fill, f"{name}.fill" if name else "fill")
-    return fill
-
-
-D = TypeVar("D", bound="DTypeLike")
-G = TypeVar("G", bound="np.generic")
-
-
 @overload
 @defines_strategy(force_reusable_values=True)
 def arrays(
@@ -609,48 +395,10 @@ def scalar_dtypes() -> st.SearchStrategy[np.dtype]:
     )
 
 
-def defines_dtype_strategy(strat: T) -> T:
-    @defines_strategy()
-    @proxies(strat)
-    def inner(*args, **kwargs):
-        return strat(*args, **kwargs).map(np.dtype)
-
-    return inner
-
-
 @defines_dtype_strategy
 def boolean_dtypes() -> st.SearchStrategy["np.dtype[np.bool_]"]:
     """Return a strategy for boolean dtypes."""
     return st.just("?")  # type: ignore[arg-type]
-
-
-def dtype_factory(kind, sizes, valid_sizes, endianness):
-    # Utility function, shared logic for most integer and string types
-    valid_endian = ("?", "<", "=", ">")
-    check_argument(
-        endianness in valid_endian,
-        "Unknown endianness: was {}, must be in {}",
-        endianness,
-        valid_endian,
-    )
-    if valid_sizes is not None:
-        if isinstance(sizes, int):
-            sizes = (sizes,)
-        check_argument(sizes, "Dtype must have at least one possible size.")
-        check_argument(
-            all(s in valid_sizes for s in sizes),
-            "Invalid sizes: was {} must be an item or sequence in {}",
-            sizes,
-            valid_sizes,
-        )
-        if all(isinstance(s, int) for s in sizes):
-            sizes = sorted({s // 8 for s in sizes})
-    strat = st.sampled_from(sizes)
-    if "{}" not in kind:
-        kind += "{}"
-    if endianness == "?":
-        return strat.map(("<" + kind).format) | strat.map((">" + kind).format)
-    return strat.map((endianness + kind).format)
 
 
 @overload
@@ -988,18 +736,6 @@ def unicode_string_dtypes(
     return dtype_factory("U", list(range(min_len, max_len + 1)), None, endianness)
 
 
-def _no_title_is_name_of_a_titled_field(ls):
-    seen = set()
-    for title_and_name, *_ in ls:
-        if isinstance(title_and_name, tuple):
-            if seen.intersection(title_and_name):  # pragma: no cover
-                # Our per-element filters below make this as rare as possible,
-                # so it's not always covered.
-                return False
-            seen.update(title_and_name)
-    return True
-
-
 @defines_dtype_strategy
 def array_dtypes(
     subtype_strategy: st.SearchStrategy[np.dtype] = scalar_dtypes(),
@@ -1063,60 +799,9 @@ def valid_tuple_axes(*args, **kwargs):
     return _valid_tuple_axes(*args, **kwargs)
 
 
-valid_tuple_axes.__doc__ = f"""
-    Return a strategy for generating permissible tuple-values for the
-    ``axis`` argument for a numpy sequential function (e.g.
-    :func:`numpy:numpy.sum`), given an array of the specified
-    dimensionality.
-
-    {_valid_tuple_axes.__doc__}
-    """
-
-
 @proxies(_mutually_broadcastable_shapes)
 def mutually_broadcastable_shapes(*args, **kwargs):
     return _mutually_broadcastable_shapes(*args, **kwargs)
-
-
-mutually_broadcastable_shapes.__doc__ = f"""
-    {_mutually_broadcastable_shapes.__doc__}
-
-    **Use with Generalised Universal Function signatures**
-
-    A :doc:`universal function <numpy:reference/ufuncs>` (or ufunc for short) is a function
-    that operates on ndarrays in an element-by-element fashion, supporting array
-    broadcasting, type casting, and several other standard features.
-    A :doc:`generalised ufunc <numpy:reference/c-api/generalized-ufuncs>` operates on
-    sub-arrays rather than elements, based on the "signature" of the function.
-    Compare e.g. :obj:`numpy.add() <numpy:numpy.add>` (ufunc) to
-    :obj:`numpy.matmul() <numpy:numpy.matmul>` (gufunc).
-
-    To generate shapes for a gufunc, you can pass the ``signature`` argument instead of
-    ``num_shapes``.  This must be a gufunc signature string; which you can write by
-    hand or access as e.g. ``np.matmul.signature`` on generalised ufuncs.
-
-    In this case, the ``side`` arguments are applied to the 'core dimensions' as well,
-    ignoring any frozen dimensions.  ``base_shape``  and the ``dims`` arguments are
-    applied to the 'loop dimensions', and if necessary, the dimensionality of each
-    shape is silently capped to respect the 32-dimension limit.
-
-    The generated ``result_shape`` is the real result shape of applying the gufunc
-    to arrays of the generated ``input_shapes``, even where this is different to
-    broadcasting the loop dimensions.
-
-    gufunc-compatible shapes shrink their loop dimensions as above, towards omitting
-    optional core dimensions, and smaller-size core dimensions.
-
-    .. code-block:: pycon
-
-        >>> # np.matmul.signature == "(m?,n),(n,p?)->(m?,p?)"
-        >>> for _ in range(3):
-        ...     mutually_broadcastable_shapes(signature=np.matmul.signature).example()
-        BroadcastableShapes(input_shapes=((2,), (2,)), result_shape=())
-        BroadcastableShapes(input_shapes=((3, 4, 2), (1, 2)), result_shape=(3, 4))
-        BroadcastableShapes(input_shapes=((4, 2), (1, 2, 3)), result_shape=(4, 3))
-
-    """
 
 
 @defines_strategy()
@@ -1198,9 +883,6 @@ def basic_indices(
         allow_newaxis=allow_newaxis,
         allow_fewer_indices_than_dims=True,
     )
-
-
-I = TypeVar("I", bound=np.integer)
 
 
 @overload
@@ -1291,6 +973,324 @@ def integer_array_indices(
     return result_shape.flatmap(
         lambda index_shape: st.tuples(*(array_for(index_shape, size) for size in shape))
     )
+
+
+class ArrayStrategy(st.SearchStrategy):
+    def __init__(self, element_strategy, shape, dtype, fill, unique):
+        super().__init__()
+        self.shape = tuple(shape)
+        self.fill = fill
+        self.array_size = int(np.prod(shape))
+        self.dtype = dtype
+        if dtype == np.dtype("O"):
+            self.element_strategy = element_strategy.filter(_is_comparable)
+            self.fill = fill.filter(_is_comparable)
+        else:
+            self.element_strategy = element_strategy
+            self.fill = fill
+        self.unique = unique
+        self._check_elements = dtype.kind not in ("V",)
+        self._elements_equal = (
+            _array_or_scalar_equal if dtype.kind in ("O",) else operator.eq
+        )
+
+    def __repr__(self):
+        return (
+            f"ArrayStrategy({self.element_strategy!r}, shape={self.shape}, "
+            f"dtype={self.dtype!r}, fill={self.fill!r}, unique={self.unique!r})"
+        )
+
+    def set_element(self, val, result, idx, *, fill=False):
+        try:
+            result[idx] = val
+        except TypeError as err:
+            element_type = getattr(val, "dtype", type(val))
+            element_type_repr = get_pretty_function_description(element_type)
+            result_type_repr = get_pretty_function_description(result.dtype)
+            raise InvalidArgument(
+                f"Could not add element={val!r} of {element_type_repr} to array of "
+                f"{result_type_repr} - possible mismatch of time units in dtypes?"
+            ) from err
+        try:
+            elem_changed = self._check_elements and (
+                not self._elements_equal(val, result[idx])
+                and self._elements_equal(val, val)
+            )
+        except Exception as err:  # pragma: no cover
+            # This branch only exists to help debug weird behaviour in Numpy,
+            # such as the string problems we had a while back.
+            raise HypothesisException(
+                f"Internal error when checking element={val!r} of {getattr(val, 'dtype', type(val))!r} "
+                f"to array of {result.dtype!r}"
+            ) from err
+        if elem_changed:
+            strategy = self.fill if fill else self.element_strategy
+            if self.dtype.kind == "f":  # pragma: no cover
+                # This logic doesn't trigger in our coverage tests under Numpy 1.24+,
+                # with built-in checks for overflow, but we keep it for good error
+                # messages and compatibility with older versions of Numpy.
+                try:
+                    is_subnormal = 0 < abs(val) < np.finfo(self.dtype).tiny
+                except Exception:
+                    # val may be a non-float that does not support the
+                    # operations __lt__ and __abs__
+                    is_subnormal = False
+                if is_subnormal:
+                    raise InvalidArgument(
+                        f"Generated subnormal float {val} from strategy "
+                        f"{strategy} resulted in {result[idx]!r}, probably "
+                        "as a result of NumPy being built with flush-to-zero "
+                        "compiler options. Consider passing "
+                        "allow_subnormal=False."
+                    )
+            raise InvalidArgument(
+                f"Generated array element {val!r} from {strategy!r} cannot be "
+                f"represented as dtype {self.dtype!r} - instead it becomes "
+                f"{result[idx]!r} (type {type(result[idx])!r}).  Consider using "
+                "a more precise strategy, for example passing the `width` argument "
+                "to `floats()`."
+            )
+
+    def do_draw(self, data):
+        if 0 in self.shape:
+            return np.zeros(dtype=self.dtype, shape=self.shape)
+
+        # Because Numpy allocates memory for strings at array creation, if we have
+        # an unsized string dtype we'll fill an object array and then cast it back.
+        unsized_string_dtype = (
+            self.dtype.kind in ("S", "a", "U") and self.dtype.itemsize == 0
+        )
+
+        # This could legitimately be a np.empty, but the performance gains for
+        # that would be so marginal that there's really not much point risking
+        # undefined behaviour shenanigans.
+        result = np.zeros(
+            shape=self.array_size, dtype=object if unsized_string_dtype else self.dtype
+        )
+
+        if self.fill.is_empty:
+            # We have no fill value (either because the user explicitly
+            # disabled it or because the default behaviour was used and our
+            # elements strategy does not produce reusable values), so we must
+            # generate a fully dense array with a freshly drawn value for each
+            # entry.
+            if self.unique:
+                elems = st.lists(
+                    self.element_strategy,
+                    min_size=self.array_size,
+                    max_size=self.array_size,
+                    unique=True,
+                )
+                for i, v in enumerate(data.draw(elems)):
+                    self.set_element(v, result, i)
+            else:
+                for i in range(len(result)):
+                    self.set_element(data.draw(self.element_strategy), result, i)
+        else:
+            # We draw numpy arrays as "sparse with an offset". We draw a
+            # collection of index assignments within the array and assign
+            # fresh values from our elements strategy to those indices. If at
+            # the end we have not assigned every element then we draw a single
+            # value from our fill strategy and use that to populate the
+            # remaining positions with that strategy.
+
+            elements = cu.many(
+                data,
+                min_size=0,
+                max_size=self.array_size,
+                # sqrt isn't chosen for any particularly principled reason. It
+                # just grows reasonably quickly but sublinearly, and for small
+                # arrays it represents a decent fraction of the array size.
+                average_size=min(
+                    0.9 * self.array_size,  # ensure small arrays sometimes use fill
+                    max(10, math.sqrt(self.array_size)),  # ...but *only* sometimes
+                ),
+            )
+
+            needs_fill = np.full(self.array_size, True)
+            seen = set()
+
+            while elements.more():
+                i = data.draw_integer(0, self.array_size - 1)
+                if not needs_fill[i]:
+                    elements.reject()
+                    continue
+                self.set_element(data.draw(self.element_strategy), result, i)
+                if self.unique:
+                    if result[i] in seen:
+                        elements.reject()
+                        continue
+                    seen.add(result[i])
+
+                needs_fill[i] = False
+            if needs_fill.any():
+                # We didn't fill all of the indices in the early loop, so we
+                # put a fill value into the rest.
+
+                # We have to do this hilarious little song and dance to work
+                # around numpy's special handling of iterable values. If the
+                # value here were e.g. a tuple then neither array creation
+                # nor putmask would do the right thing. But by creating an
+                # array of size one and then assigning the fill value as a
+                # single element, we both get an array with the right value in
+                # it and putmask will do the right thing by repeating the
+                # values of the array across the mask.
+                one_element = np.zeros(
+                    shape=1, dtype=object if unsized_string_dtype else self.dtype
+                )
+                self.set_element(data.draw(self.fill), one_element, 0, fill=True)
+                if unsized_string_dtype:
+                    one_element = one_element.astype(self.dtype)
+                fill_value = one_element[0]
+                if self.unique:
+                    try:
+                        is_nan = np.isnan(fill_value)
+                    except TypeError:
+                        is_nan = False
+
+                    if not is_nan:
+                        raise InvalidArgument(
+                            f"Cannot fill unique array with non-NaN value {fill_value!r}"
+                        )
+
+                np.putmask(result, needs_fill, one_element)
+
+        if unsized_string_dtype:
+            out = result.astype(self.dtype)
+            mismatch = out != result
+            if mismatch.any():
+                raise InvalidArgument(
+                    f"Array elements {result[mismatch]!r} cannot be represented "
+                    f"as dtype {self.dtype!r} - instead they become "
+                    f"{out[mismatch]!r}.  Use a more precise strategy, e.g. without "
+                    "trailing null bytes, as this will be an error future versions."
+                )
+            result = out
+
+        result = result.reshape(self.shape).copy()
+
+        assert result.base is None
+
+        return result
+
+
+def fill_for(elements, unique, fill, name=""):
+    if fill is None:
+        if unique or not elements.has_reusable_values:
+            fill = st.nothing()
+        else:
+            fill = elements
+    else:
+        check_strategy(fill, f"{name}.fill" if name else "fill")
+    return fill
+
+
+D = TypeVar("D", bound="DTypeLike")
+G = TypeVar("G", bound="np.generic")
+
+
+def defines_dtype_strategy(strat: T) -> T:
+    @defines_strategy()
+    @proxies(strat)
+    def inner(*args, **kwargs):
+        return strat(*args, **kwargs).map(np.dtype)
+
+    return inner
+
+
+def dtype_factory(kind, sizes, valid_sizes, endianness):
+    # Utility function, shared logic for most integer and string types
+    valid_endian = ("?", "<", "=", ">")
+    check_argument(
+        endianness in valid_endian,
+        "Unknown endianness: was {}, must be in {}",
+        endianness,
+        valid_endian,
+    )
+    if valid_sizes is not None:
+        if isinstance(sizes, int):
+            sizes = (sizes,)
+        check_argument(sizes, "Dtype must have at least one possible size.")
+        check_argument(
+            all(s in valid_sizes for s in sizes),
+            "Invalid sizes: was {} must be an item or sequence in {}",
+            sizes,
+            valid_sizes,
+        )
+        if all(isinstance(s, int) for s in sizes):
+            sizes = sorted({s // 8 for s in sizes})
+    strat = st.sampled_from(sizes)
+    if "{}" not in kind:
+        kind += "{}"
+    if endianness == "?":
+        return strat.map(("<" + kind).format) | strat.map((">" + kind).format)
+    return strat.map((endianness + kind).format)
+
+
+def _no_title_is_name_of_a_titled_field(ls):
+    seen = set()
+    for title_and_name, *_ in ls:
+        if isinstance(title_and_name, tuple):
+            if seen.intersection(title_and_name):  # pragma: no cover
+                # Our per-element filters below make this as rare as possible,
+                # so it's not always covered.
+                return False
+            seen.update(title_and_name)
+    return True
+
+
+valid_tuple_axes.__doc__ = f"""
+    Return a strategy for generating permissible tuple-values for the
+    ``axis`` argument for a numpy sequential function (e.g.
+    :func:`numpy:numpy.sum`), given an array of the specified
+    dimensionality.
+
+    {_valid_tuple_axes.__doc__}
+    """
+
+
+mutually_broadcastable_shapes.__doc__ = f"""
+    {_mutually_broadcastable_shapes.__doc__}
+
+    **Use with Generalised Universal Function signatures**
+
+    A :doc:`universal function <numpy:reference/ufuncs>` (or ufunc for short) is a function
+    that operates on ndarrays in an element-by-element fashion, supporting array
+    broadcasting, type casting, and several other standard features.
+    A :doc:`generalised ufunc <numpy:reference/c-api/generalized-ufuncs>` operates on
+    sub-arrays rather than elements, based on the "signature" of the function.
+    Compare e.g. :obj:`numpy.add() <numpy:numpy.add>` (ufunc) to
+    :obj:`numpy.matmul() <numpy:numpy.matmul>` (gufunc).
+
+    To generate shapes for a gufunc, you can pass the ``signature`` argument instead of
+    ``num_shapes``.  This must be a gufunc signature string; which you can write by
+    hand or access as e.g. ``np.matmul.signature`` on generalised ufuncs.
+
+    In this case, the ``side`` arguments are applied to the 'core dimensions' as well,
+    ignoring any frozen dimensions.  ``base_shape``  and the ``dims`` arguments are
+    applied to the 'loop dimensions', and if necessary, the dimensionality of each
+    shape is silently capped to respect the 32-dimension limit.
+
+    The generated ``result_shape`` is the real result shape of applying the gufunc
+    to arrays of the generated ``input_shapes``, even where this is different to
+    broadcasting the loop dimensions.
+
+    gufunc-compatible shapes shrink their loop dimensions as above, towards omitting
+    optional core dimensions, and smaller-size core dimensions.
+
+    .. code-block:: pycon
+
+        >>> # np.matmul.signature == "(m?,n),(n,p?)->(m?,p?)"
+        >>> for _ in range(3):
+        ...     mutually_broadcastable_shapes(signature=np.matmul.signature).example()
+        BroadcastableShapes(input_shapes=((2,), (2,)), result_shape=())
+        BroadcastableShapes(input_shapes=((3, 4, 2), (1, 2)), result_shape=(3, 4))
+        BroadcastableShapes(input_shapes=((4, 2), (1, 2, 3)), result_shape=(4, 3))
+
+    """
+
+
+I = TypeVar("I", bound=np.integer)
 
 
 def _unpack_generic(thing):
