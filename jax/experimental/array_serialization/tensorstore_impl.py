@@ -139,17 +139,6 @@ def _compute_chunk_shape(
     chunk_size //= chosen_divisor
   return chunk_shape
 
-def _get_tensorstore_metadata(arr, is_remote: bool = False,
-                              file_size_target: int = _FILE_SIZE_TARGET,
-                              driver: str = _TS_ARRAY_DRIVER) -> dict[str, Any]:
-  global_shape, dtype = arr.shape, arr.dtype
-  if isinstance(arr, jax.Array):
-    local_shape = arr.sharding.shard_shape(global_shape)
-  else:  # np.ndarray
-    local_shape = global_shape
-  return _get_tensorstore_metadata_cached(global_shape, dtype, local_shape,
-                                          is_remote, file_size_target, driver)
-
 @functools.lru_cache(maxsize=1024)
 def _get_tensorstore_metadata_cached(
   global_shape: Sequence[int], dtype: jnp.dtype, local_shape: Sequence[int],
@@ -172,6 +161,17 @@ def _get_tensorstore_metadata_cached(
             'chunks': np.array(np.maximum(1, local_shape)).tolist()}
   else:
     raise ValueError(f"Unsupported driver: {driver}")
+
+def _get_tensorstore_metadata(arr, is_remote: bool = False,
+                              file_size_target: int = _FILE_SIZE_TARGET,
+                              driver: str = _TS_ARRAY_DRIVER) -> dict[str, Any]:
+  global_shape, dtype = arr.shape, arr.dtype
+  if isinstance(arr, jax.Array):
+    local_shape = arr.sharding.shard_shape(global_shape)
+  else:  # np.ndarray
+    local_shape = global_shape
+  return _get_tensorstore_metadata_cached(global_shape, dtype, local_shape,
+                                          is_remote, file_size_target, driver)
 
 _divides = lambda x, y: np.all((np.array(x) % np.array(y)) == 0)
 
