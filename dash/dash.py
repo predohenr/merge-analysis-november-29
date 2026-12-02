@@ -882,18 +882,6 @@ class Dash(ObsoleteChecker):
             _validate.validate_layout(value, layout_value)
             self.validation_layout = layout_value
 
-    def _layout_value(self):
-        if self._layout_is_function:
-            layout = self._layout()  # type: ignore[reportOptionalCall]
-        else:
-            layout = self._layout
-
-        # Add any extra components
-        if self._extra_components:
-            layout = html.Div(children=[layout] + self._extra_components)  # type: ignore[reportArgumentType]
-
-        return layout
-
     @property
     def index_string(self) -> str:
         return self._index_string
@@ -916,6 +904,159 @@ class Dash(ObsoleteChecker):
             to_json(layout),
             mimetype="application/json",
         )
+
+    @with_app_context
+    def index(self, *args, **kwargs):  # pylint: disable=unused-argument
+        scripts = self._generate_scripts_html()
+        css = self._generate_css_dist_html()
+        config = self._generate_config_html()
+        metas = self._generate_meta()
+        renderer = self._generate_renderer()
+
+        # use self.title instead of app.config.title for backwards compatibility
+        title = self.title
+
+        if self.use_pages and self.config.include_pages_meta:
+            metas = _page_meta_tags(self) + metas
+
+        if self._favicon:
+            favicon_mod_time = os.path.getmtime(
+                os.path.join(self.config.assets_folder, self._favicon)
+            )
+            favicon_url = f"{self.get_asset_url(self._favicon)}?m={favicon_mod_time}"
+        else:
+            prefix = self.config.requests_pathname_prefix
+            favicon_url = f"{prefix}_favicon.ico?v={__version__}"
+
+        favicon = format_tag(
+            "link",
+            {"rel": "icon", "type": "image/x-icon", "href": favicon_url},
+            opened=True,
+        )
+
+        tags = "\n      ".join(
+            format_tag("meta", x, opened=True, sanitize=True) for x in metas
+        )
+
+        index = self.interpolate_index(
+            metas=tags,
+            title=title,
+            css=css,
+            config=config,
+            scripts=scripts,
+            app_entry=_app_entry,
+            favicon=favicon,
+            renderer=renderer,
+        )
+
+        for hook in self._hooks.get_hooks("index"):
+            index = hook(index)
+
+        checks = (
+            _re_index_entry_id,
+            _re_index_config_id,
+            _re_index_scripts_id,
+            _re_renderer_scripts_id,
+        )
+        _validate.validate_index("index", checks, index)
+        return index
+
+    @with_app_context
+    def dependencies(self):
+        return flask.Response(
+            to_json(self._callback_list),
+            content_type="application/json",
+        )
+
+    @with_app_context_async
+    async def async_dispatch(self):
+        body = flask.request.get_json()
+        g = self._initialize_context(body)
+        func = self._prepare_callback(g, body)
+        args = inputs_to_vals(g.inputs_list + g.states_list)
+
+        ctx = copy_context()
+        partial_func = self._execute_callback(func, args, g.outputs_list, g)
+        if asyncio.iscoroutine(func):
+            response_data = await ctx.run(partial_func)
+        else:
+            response_data = ctx.run(partial_func)
+
+        if asyncio.iscoroutine(response_data):
+            response_data = await response_data
+
+        g.dash_response.set_data(response_data)
+        return g.dash_response
+
+    @with_app_context
+    def dispatch(self):
+        body = flask.request.get_json()
+        g = self._initialize_context(body)
+        func = self._prepare_callback(g, body)
+        args = inputs_to_vals(g.inputs_list + g.states_list)
+
+        ctx = copy_context()
+        partial_func = self._execute_callback(func, args, g.outputs_list, g)
+        response_data = ctx.run(partial_func)
+
+        if asyncio.iscoroutine(response_data):
+            raise Exception(
+                "You are trying to use a coroutine without dash[async]. "
+                "Please install the dependencies via `pip install dash[async]` and ensure "
+                "that `use_async=False` is not being passed to the app."
+            )
+
+        g.dash_response.set_data(response_data)
+        return g.dash_response
+
+    @staticmethod
+    def _invalid_resources_handler(err):
+        return err.args[0], 404
+
+    @staticmethod
+    def _serve_default_favicon():
+        return flask.Response(
+            pkgutil.get_data("dash", "favicon.ico"), content_type="image/x-icon"
+        )
+
+    @staticmethod
+    def add_startup_route(
+        name: str, view_func: RouteCallable, methods: Sequence[Literal["POST", "GET"]]
+    ) -> None:
+        """
+        Add a route to the app to be initialized at the end of Dash initialization.
+        Use this if the package requires a route to be added to the app, and you will not need to worry about at what point to add it.
+
+        :param name: The name of the route. eg "my-new-url/path".
+        :param view_func: The function to call when the route is requested. The function should return a JSON serializable object.
+        :param methods: The HTTP methods that the route should respond to. eg ["GET", "POST"] or either one.
+        """
+        if not isinstance(name, str) or name.startswith("/"):
+            raise ValueError("name must be a string and should not start with '/'")
+
+        if not callable(view_func):
+            raise ValueError("view_func must be callable")
+
+        valid_methods = {"POST", "GET"}
+        if not set(methods).issubset(valid_methods):
+            raise ValueError(f"methods should only contain {valid_methods}")
+
+        if any(route[0] == name for route in Dash.STARTUP_ROUTES):
+            raise ValueError(f"Route name '{name}' is already in use.")
+
+        Dash.STARTUP_ROUTES.append((name, view_func, methods))
+
+    def _layout_value(self):
+        if self._layout_is_function:
+            layout = self._layout()  # type: ignore[reportOptionalCall]
+        else:
+            layout = self._layout
+
+        # Add any extra components
+        if self._extra_components:
+            layout = html.Div(children=[layout] + self._extra_components)  # type: ignore[reportArgumentType]
+
+        return layout
 
     def _config(self):
         # pieces of config needed by the front end
@@ -1242,62 +1383,6 @@ class Dash(ObsoleteChecker):
 
         return response
 
-    @with_app_context
-    def index(self, *args, **kwargs):  # pylint: disable=unused-argument
-        scripts = self._generate_scripts_html()
-        css = self._generate_css_dist_html()
-        config = self._generate_config_html()
-        metas = self._generate_meta()
-        renderer = self._generate_renderer()
-
-        # use self.title instead of app.config.title for backwards compatibility
-        title = self.title
-
-        if self.use_pages and self.config.include_pages_meta:
-            metas = _page_meta_tags(self) + metas
-
-        if self._favicon:
-            favicon_mod_time = os.path.getmtime(
-                os.path.join(self.config.assets_folder, self._favicon)
-            )
-            favicon_url = f"{self.get_asset_url(self._favicon)}?m={favicon_mod_time}"
-        else:
-            prefix = self.config.requests_pathname_prefix
-            favicon_url = f"{prefix}_favicon.ico?v={__version__}"
-
-        favicon = format_tag(
-            "link",
-            {"rel": "icon", "type": "image/x-icon", "href": favicon_url},
-            opened=True,
-        )
-
-        tags = "\n      ".join(
-            format_tag("meta", x, opened=True, sanitize=True) for x in metas
-        )
-
-        index = self.interpolate_index(
-            metas=tags,
-            title=title,
-            css=css,
-            config=config,
-            scripts=scripts,
-            app_entry=_app_entry,
-            favicon=favicon,
-            renderer=renderer,
-        )
-
-        for hook in self._hooks.get_hooks("index"):
-            index = hook(index)
-
-        checks = (
-            _re_index_entry_id,
-            _re_index_config_id,
-            _re_index_scripts_id,
-            _re_renderer_scripts_id,
-        )
-        _validate.validate_index("index", checks, index)
-        return index
-
     def interpolate_index(
         self,
         metas="",
@@ -1354,13 +1439,6 @@ class Dash(ObsoleteChecker):
             favicon=favicon,
             renderer=renderer,
             app_entry=app_entry,
-        )
-
-    @with_app_context
-    def dependencies(self):
-        return flask.Response(
-            to_json(self._callback_list),
-            content_type="application/json",
         )
 
     def clientside_callback(self, clientside_function, *args, **kwargs):
@@ -1566,47 +1644,6 @@ class Dash(ObsoleteChecker):
         )
         return partial_func
 
-    @with_app_context_async
-    async def async_dispatch(self):
-        body = flask.request.get_json()
-        g = self._initialize_context(body)
-        func = self._prepare_callback(g, body)
-        args = inputs_to_vals(g.inputs_list + g.states_list)
-
-        ctx = copy_context()
-        partial_func = self._execute_callback(func, args, g.outputs_list, g)
-        if asyncio.iscoroutine(func):
-            response_data = await ctx.run(partial_func)
-        else:
-            response_data = ctx.run(partial_func)
-
-        if asyncio.iscoroutine(response_data):
-            response_data = await response_data
-
-        g.dash_response.set_data(response_data)
-        return g.dash_response
-
-    @with_app_context
-    def dispatch(self):
-        body = flask.request.get_json()
-        g = self._initialize_context(body)
-        func = self._prepare_callback(g, body)
-        args = inputs_to_vals(g.inputs_list + g.states_list)
-
-        ctx = copy_context()
-        partial_func = self._execute_callback(func, args, g.outputs_list, g)
-        response_data = ctx.run(partial_func)
-
-        if asyncio.iscoroutine(response_data):
-            raise Exception(
-                "You are trying to use a coroutine without dash[async]. "
-                "Please install the dependencies via `pip install dash[async]` and ensure "
-                "that `use_async=False` is not being passed to the app."
-            )
-
-        g.dash_response.set_data(response_data)
-        return g.dash_response
-
     def _setup_server(self):
         if self._got_first_request["setup_server"]:
             return
@@ -1734,16 +1771,6 @@ class Dash(ObsoleteChecker):
                         self.css.append_css(self._add_assets_resource(path, full))  # type: ignore[reportArgumentType]
                     elif f == "favicon.ico":
                         self._favicon = path
-
-    @staticmethod
-    def _invalid_resources_handler(err):
-        return err.args[0], 404
-
-    @staticmethod
-    def _serve_default_favicon():
-        return flask.Response(
-            pkgutil.get_data("dash", "favicon.ico"), content_type="image/x-icon"
-        )
 
     def csp_hashes(self, hash_algorithm="sha256") -> Sequence[str]:
         """Calculates CSP hashes (sha + base64) of all inline scripts, such that
@@ -1905,33 +1932,6 @@ class Dash(ObsoleteChecker):
         return _get_paths.app_strip_relative_path(
             self.config.requests_pathname_prefix, path
         )
-
-    @staticmethod
-    def add_startup_route(
-        name: str, view_func: RouteCallable, methods: Sequence[Literal["POST", "GET"]]
-    ) -> None:
-        """
-        Add a route to the app to be initialized at the end of Dash initialization.
-        Use this if the package requires a route to be added to the app, and you will not need to worry about at what point to add it.
-
-        :param name: The name of the route. eg "my-new-url/path".
-        :param view_func: The function to call when the route is requested. The function should return a JSON serializable object.
-        :param methods: The HTTP methods that the route should respond to. eg ["GET", "POST"] or either one.
-        """
-        if not isinstance(name, str) or name.startswith("/"):
-            raise ValueError("name must be a string and should not start with '/'")
-
-        if not callable(view_func):
-            raise ValueError("view_func must be callable")
-
-        valid_methods = {"POST", "GET"}
-        if not set(methods).issubset(valid_methods):
-            raise ValueError(f"methods should only contain {valid_methods}")
-
-        if any(route[0] == name for route in Dash.STARTUP_ROUTES):
-            raise ValueError(f"Route name '{name}' is already in use.")
-
-        Dash.STARTUP_ROUTES.append((name, view_func, methods))
 
     def setup_startup_routes(self) -> None:
         """
