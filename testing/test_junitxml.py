@@ -33,6 +33,339 @@ def schema() -> xmlschema.XMLSchema:
         return xmlschema.XMLSchema(f)
 
 
+@pytest.fixture
+def run_and_parse(pytester: Pytester, schema: xmlschema.XMLSchema) -> RunAndParse:
+    """Fixture that returns a function that can be used to execute pytest and
+    return the parsed ``DomNode`` of the root xml node.
+
+    The ``family`` parameter is used to configure the ``junit_family`` of the written report.
+    "xunit2" is also automatically validated against the schema.
+    """
+    return RunAndParse(pytester, schema)
+
+
+@pytest.mark.parametrize("junit_logging", ["no", "system-out"])
+def test_nullbyte(pytester: Pytester, junit_logging: str) -> None:
+    # A null byte cannot occur in XML (see section 2.2 of the spec)
+    pytester.makepyfile(
+        """
+        import sys
+        def test_print_nullbyte():
+            sys.stdout.write('Here the null -->' + chr(0) + '<--')
+            sys.stdout.write('In repr form -->' + repr(chr(0)) + '<--')
+            assert False
+    """
+    )
+    xmlf = pytester.path.joinpath("junit.xml")
+    pytester.runpytest(f"--junitxml={xmlf}", "-o", f"junit_logging={junit_logging}")
+    text = xmlf.read_text(encoding="utf-8")
+    assert "\x00" not in text
+    if junit_logging == "system-out":
+        assert "#x00" in text
+    if junit_logging == "no":
+        assert "#x00" not in text
+
+
+@pytest.mark.parametrize("junit_logging", ["no", "system-out"])
+def test_nullbyte_replace(pytester: Pytester, junit_logging: str) -> None:
+    # Check if the null byte gets replaced
+    pytester.makepyfile(
+        """
+        import sys
+        def test_print_nullbyte():
+            sys.stdout.write('Here the null -->' + chr(0) + '<--')
+            sys.stdout.write('In repr form -->' + repr(chr(0)) + '<--')
+            assert False
+    """
+    )
+    xmlf = pytester.path.joinpath("junit.xml")
+    pytester.runpytest(f"--junitxml={xmlf}", "-o", f"junit_logging={junit_logging}")
+    text = xmlf.read_text(encoding="utf-8")
+    if junit_logging == "system-out":
+        assert "#x0" in text
+    if junit_logging == "no":
+        assert "#x0" not in text
+
+
+@pytest.mark.parametrize("fixture_name", ["record_property", "record_xml_attribute"])
+def test_record_fixtures_without_junitxml(
+    pytester: Pytester, fixture_name: str
+) -> None:
+    pytester.makepyfile(
+        f"""
+        def test_record({fixture_name}):
+            {fixture_name}("foo", "bar")
+    """
+    )
+    result = pytester.runpytest()
+    assert result.ret == 0
+
+
+@pytest.mark.filterwarnings("default")
+def test_record_attribute(pytester: Pytester, run_and_parse: RunAndParse) -> None:
+    pytester.makeini(
+        """
+        [pytest]
+        junit_family = xunit1
+    """
+    )
+    pytester.makepyfile(
+        """
+        import pytest
+
+        @pytest.fixture
+        def other(record_xml_attribute):
+            record_xml_attribute("bar", 1)
+        def test_record(record_xml_attribute, other):
+            record_xml_attribute("foo", "<1");
+    """
+    )
+    result, dom = run_and_parse()
+    node = dom.get_first_by_tag("testsuite")
+    tnode = node.get_first_by_tag("testcase")
+    tnode.assert_attr(bar="1")
+    tnode.assert_attr(foo="<1")
+    result.stdout.fnmatch_lines(
+        ["*test_record_attribute.py:6:*record_xml_attribute is an experimental feature"]
+    )
+
+
+@pytest.mark.filterwarnings("default")
+@pytest.mark.parametrize("fixture_name", ["record_xml_attribute", "record_property"])
+def test_record_fixtures_xunit2(
+    pytester: Pytester, fixture_name: str, run_and_parse: RunAndParse
+) -> None:
+    """Ensure record_xml_attribute and record_property drop values when outside of legacy family."""
+    pytester.makeini(
+        """
+        [pytest]
+        junit_family = xunit2
+    """
+    )
+    pytester.makepyfile(
+        f"""
+        import pytest
+
+        @pytest.fixture
+        def other({fixture_name}):
+            {fixture_name}("bar", 1)
+        def test_record({fixture_name}, other):
+            {fixture_name}("foo", "<1");
+    """
+    )
+
+    result, _dom = run_and_parse(family=None)
+    expected_lines = []
+    if fixture_name == "record_xml_attribute":
+        expected_lines.append(
+            "*test_record_fixtures_xunit2.py:6:*record_xml_attribute is an experimental feature"
+        )
+    expected_lines = [
+        f"*test_record_fixtures_xunit2.py:6:*{fixture_name} is incompatible "
+        "with junit_family 'xunit2' (use 'legacy' or 'xunit1')"
+    ]
+    result.stdout.fnmatch_lines(expected_lines)
+
+
+@parametrize_families
+def test_root_testsuites_tag(
+    pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
+) -> None:
+    pytester.makepyfile(
+        """
+        def test_x():
+            pass
+    """
+    )
+    _, dom = run_and_parse(family=xunit_family)
+    root = dom.get_unique_child
+    assert root.tag == "testsuites"
+    root.assert_attr(name="pytest tests")
+    suite_node = root.get_unique_child
+    assert suite_node.tag == "testsuite"
+
+
+@parametrize_families
+def test_global_properties(pytester: Pytester, xunit_family: str) -> None:
+    path = pytester.path.joinpath("test_global_properties.xml")
+    log = LogXML(str(path), None, family=xunit_family)
+
+    class Report(BaseReport):
+        sections: list[tuple[str, str]] = []
+        nodeid = "test_node_id"
+
+    log.pytest_sessionstart()
+    log.add_global_property("foo", "1")
+    log.add_global_property("bar", "2")
+    log.pytest_sessionfinish()
+
+    dom = minidom.parse(str(path))
+
+    properties = dom.getElementsByTagName("properties")
+
+    assert properties.length == 1, "There must be one <properties> node"
+
+    property_list = dom.getElementsByTagName("property")
+
+    assert property_list.length == 2, "There most be only 2 property nodes"
+
+    expected = {"foo": "1", "bar": "2"}
+    actual = {}
+
+    for p in property_list:
+        k = str(p.getAttribute("name"))
+        v = str(p.getAttribute("value"))
+        actual[k] = v
+
+    assert actual == expected
+
+
+@parametrize_families
+def test_record_testsuite_property(
+    pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
+) -> None:
+    pytester.makepyfile(
+        """
+        def test_func1(record_testsuite_property):
+            record_testsuite_property("stats", "all good")
+
+        def test_func2(record_testsuite_property):
+            record_testsuite_property("stats", 10)
+    """
+    )
+    result, dom = run_and_parse(family=xunit_family)
+    assert result.ret == 0
+    node = dom.get_first_by_tag("testsuite")
+    properties_node = node.get_first_by_tag("properties")
+    p1_node, p2_node = properties_node.find_by_tag(
+        "property",
+    )[:2]
+    p1_node.assert_attr(name="stats", value="all good")
+    p2_node.assert_attr(name="stats", value="10")
+
+
+@pytest.mark.parametrize("junit", [True, False])
+def test_record_testsuite_property_type_checking(
+    pytester: Pytester, junit: bool
+) -> None:
+    pytester.makepyfile(
+        """
+        def test_func1(record_testsuite_property):
+            record_testsuite_property(1, 2)
+    """
+    )
+    args = ("--junitxml=tests.xml",) if junit else ()
+    result = pytester.runpytest(*args)
+    assert result.ret == 1
+    result.stdout.fnmatch_lines(
+        ["*TypeError: name parameter needs to be a string, but int given"]
+    )
+
+
+@pytest.mark.parametrize("suite_name", ["my_suite", ""])
+@parametrize_families
+def test_set_suite_name(
+    pytester: Pytester, suite_name: str, run_and_parse: RunAndParse, xunit_family: str
+) -> None:
+    if suite_name:
+        pytester.makeini(
+            f"""
+            [pytest]
+            junit_suite_name={suite_name}
+            junit_family={xunit_family}
+        """
+        )
+        expected = suite_name
+    else:
+        expected = "pytest"
+    pytester.makepyfile(
+        """
+        import pytest
+
+        def test_func():
+            pass
+    """
+    )
+    result, dom = run_and_parse(family=xunit_family)
+    assert result.ret == 0
+    node = dom.get_first_by_tag("testsuite")
+    node.assert_attr(name=expected)
+
+
+@parametrize_families
+def test_logging_passing_tests_disabled_does_not_log_test_output(
+    pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
+) -> None:
+    pytester.makeini(
+        f"""
+        [pytest]
+        junit_log_passing_tests=False
+        junit_logging=system-out
+        junit_family={xunit_family}
+    """
+    )
+    pytester.makepyfile(
+        """
+        import pytest
+        import logging
+        import sys
+
+        def test_func():
+            sys.stdout.write('This is stdout')
+            sys.stderr.write('This is stderr')
+            logging.warning('hello')
+    """
+    )
+    result, dom = run_and_parse(family=xunit_family)
+    assert result.ret == 0
+    node = dom.get_first_by_tag("testcase")
+    assert len(node.find_by_tag("system-err")) == 0
+    assert len(node.find_by_tag("system-out")) == 0
+
+
+@parametrize_families
+@pytest.mark.parametrize("junit_logging", ["no", "system-out", "system-err"])
+def test_logging_passing_tests_disabled_logs_output_for_failing_test_issue5430(
+    pytester: Pytester,
+    junit_logging: str,
+    run_and_parse: RunAndParse,
+    xunit_family: str,
+) -> None:
+    pytester.makeini(
+        f"""
+        [pytest]
+        junit_log_passing_tests=False
+        junit_family={xunit_family}
+    """
+    )
+    pytester.makepyfile(
+        """
+        import pytest
+        import logging
+        import sys
+
+        def test_func():
+            logging.warning('hello')
+            assert 0
+    """
+    )
+    result, dom = run_and_parse(
+        "-o", f"junit_logging={junit_logging}", family=xunit_family
+    )
+    assert result.ret == 1
+    node = dom.get_first_by_tag("testcase")
+    if junit_logging == "system-out":
+        assert len(node.find_by_tag("system-err")) == 0
+        assert len(node.find_by_tag("system-out")) == 1
+    elif junit_logging == "system-err":
+        assert len(node.find_by_tag("system-err")) == 1
+        assert len(node.find_by_tag("system-out")) == 0
+    else:
+        assert junit_logging == "no"
+        assert len(node.find_by_tag("system-err")) == 0
+        assert len(node.find_by_tag("system-out")) == 0
+
+
 class RunAndParse:
     def __init__(self, pytester: Pytester, schema: xmlschema.XMLSchema) -> None:
         self.pytester = pytester
@@ -50,17 +383,6 @@ class RunAndParse:
                 self.schema.validate(f)
         xmldoc = minidom.parse(str(xml_path))
         return result, DomDocument(xmldoc)
-
-
-@pytest.fixture
-def run_and_parse(pytester: Pytester, schema: xmlschema.XMLSchema) -> RunAndParse:
-    """Fixture that returns a function that can be used to execute pytest and
-    return the parsed ``DomNode`` of the root xml node.
-
-    The ``family`` parameter is used to configure the ``junit_family`` of the written report.
-    "xunit2" is also automatically validated against the schema.
-    """
-    return RunAndParse(pytester, schema)
 
 
 def assert_attr(node: minidom.Element, **kwargs: object) -> None:
@@ -1057,49 +1379,6 @@ class TestNonPython:
         assert "custom item runtest failed" in fnode.toxml()
 
 
-@pytest.mark.parametrize("junit_logging", ["no", "system-out"])
-def test_nullbyte(pytester: Pytester, junit_logging: str) -> None:
-    # A null byte cannot occur in XML (see section 2.2 of the spec)
-    pytester.makepyfile(
-        """
-        import sys
-        def test_print_nullbyte():
-            sys.stdout.write('Here the null -->' + chr(0) + '<--')
-            sys.stdout.write('In repr form -->' + repr(chr(0)) + '<--')
-            assert False
-    """
-    )
-    xmlf = pytester.path.joinpath("junit.xml")
-    pytester.runpytest(f"--junitxml={xmlf}", "-o", f"junit_logging={junit_logging}")
-    text = xmlf.read_text(encoding="utf-8")
-    assert "\x00" not in text
-    if junit_logging == "system-out":
-        assert "#x00" in text
-    if junit_logging == "no":
-        assert "#x00" not in text
-
-
-@pytest.mark.parametrize("junit_logging", ["no", "system-out"])
-def test_nullbyte_replace(pytester: Pytester, junit_logging: str) -> None:
-    # Check if the null byte gets replaced
-    pytester.makepyfile(
-        """
-        import sys
-        def test_print_nullbyte():
-            sys.stdout.write('Here the null -->' + chr(0) + '<--')
-            sys.stdout.write('In repr form -->' + repr(chr(0)) + '<--')
-            assert False
-    """
-    )
-    xmlf = pytester.path.joinpath("junit.xml")
-    pytester.runpytest(f"--junitxml={xmlf}", "-o", f"junit_logging={junit_logging}")
-    text = xmlf.read_text(encoding="utf-8")
-    if junit_logging == "system-out":
-        assert "#x0" in text
-    if junit_logging == "no":
-        assert "#x0" not in text
-
-
 def test_invalid_xml_escape() -> None:
     # Test some more invalid xml chars, the full range should be
     # tested really but let's just test the edges of the ranges
@@ -1335,86 +1614,6 @@ def test_record_property_same_name(
     pnodes[1].assert_attr(name="foo", value="baz")
 
 
-@pytest.mark.parametrize("fixture_name", ["record_property", "record_xml_attribute"])
-def test_record_fixtures_without_junitxml(
-    pytester: Pytester, fixture_name: str
-) -> None:
-    pytester.makepyfile(
-        f"""
-        def test_record({fixture_name}):
-            {fixture_name}("foo", "bar")
-    """
-    )
-    result = pytester.runpytest()
-    assert result.ret == 0
-
-
-@pytest.mark.filterwarnings("default")
-def test_record_attribute(pytester: Pytester, run_and_parse: RunAndParse) -> None:
-    pytester.makeini(
-        """
-        [pytest]
-        junit_family = xunit1
-    """
-    )
-    pytester.makepyfile(
-        """
-        import pytest
-
-        @pytest.fixture
-        def other(record_xml_attribute):
-            record_xml_attribute("bar", 1)
-        def test_record(record_xml_attribute, other):
-            record_xml_attribute("foo", "<1");
-    """
-    )
-    result, dom = run_and_parse()
-    node = dom.get_first_by_tag("testsuite")
-    tnode = node.get_first_by_tag("testcase")
-    tnode.assert_attr(bar="1")
-    tnode.assert_attr(foo="<1")
-    result.stdout.fnmatch_lines(
-        ["*test_record_attribute.py:6:*record_xml_attribute is an experimental feature"]
-    )
-
-
-@pytest.mark.filterwarnings("default")
-@pytest.mark.parametrize("fixture_name", ["record_xml_attribute", "record_property"])
-def test_record_fixtures_xunit2(
-    pytester: Pytester, fixture_name: str, run_and_parse: RunAndParse
-) -> None:
-    """Ensure record_xml_attribute and record_property drop values when outside of legacy family."""
-    pytester.makeini(
-        """
-        [pytest]
-        junit_family = xunit2
-    """
-    )
-    pytester.makepyfile(
-        f"""
-        import pytest
-
-        @pytest.fixture
-        def other({fixture_name}):
-            {fixture_name}("bar", 1)
-        def test_record({fixture_name}, other):
-            {fixture_name}("foo", "<1");
-    """
-    )
-
-    result, _dom = run_and_parse(family=None)
-    expected_lines = []
-    if fixture_name == "record_xml_attribute":
-        expected_lines.append(
-            "*test_record_fixtures_xunit2.py:6:*record_xml_attribute is an experimental feature"
-        )
-    expected_lines = [
-        f"*test_record_fixtures_xunit2.py:6:*{fixture_name} is incompatible "
-        "with junit_family 'xunit2' (use 'legacy' or 'xunit1')"
-    ]
-    result.stdout.fnmatch_lines(expected_lines)
-
-
 def test_random_report_log_xdist(
     pytester: Pytester, monkeypatch: MonkeyPatch, run_and_parse: RunAndParse
 ) -> None:
@@ -1439,24 +1638,6 @@ def test_random_report_log_xdist(
             failed.append(case_node["name"])
 
     assert failed == ["test_x[22]"]
-
-
-@parametrize_families
-def test_root_testsuites_tag(
-    pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
-) -> None:
-    pytester.makepyfile(
-        """
-        def test_x():
-            pass
-    """
-    )
-    _, dom = run_and_parse(family=xunit_family)
-    root = dom.get_unique_child
-    assert root.tag == "testsuites"
-    root.assert_attr(name="pytest tests")
-    suite_node = root.get_unique_child
-    assert suite_node.tag == "testsuite"
 
 
 def test_runs_twice(pytester: Pytester, run_and_parse: RunAndParse) -> None:
@@ -1548,41 +1729,6 @@ def test_fancy_items_regression(pytester: Pytester, run_and_parse: RunAndParse) 
     ]
 
 
-@parametrize_families
-def test_global_properties(pytester: Pytester, xunit_family: str) -> None:
-    path = pytester.path.joinpath("test_global_properties.xml")
-    log = LogXML(str(path), None, family=xunit_family)
-
-    class Report(BaseReport):
-        sections: list[tuple[str, str]] = []
-        nodeid = "test_node_id"
-
-    log.pytest_sessionstart()
-    log.add_global_property("foo", "1")
-    log.add_global_property("bar", "2")
-    log.pytest_sessionfinish()
-
-    dom = minidom.parse(str(path))
-
-    properties = dom.getElementsByTagName("properties")
-
-    assert properties.length == 1, "There must be one <properties> node"
-
-    property_list = dom.getElementsByTagName("property")
-
-    assert property_list.length == 2, "There most be only 2 property nodes"
-
-    expected = {"foo": "1", "bar": "2"}
-    actual = {}
-
-    for p in property_list:
-        k = str(p.getAttribute("name"))
-        v = str(p.getAttribute("value"))
-        actual[k] = v
-
-    assert actual == expected
-
-
 def test_url_property(pytester: Pytester) -> None:
     test_url = "http://www.github.com/pytest-dev"
     path = pytester.path.joinpath("test_url_property.xml")
@@ -1609,30 +1755,6 @@ def test_url_property(pytester: Pytester) -> None:
     )
 
 
-@parametrize_families
-def test_record_testsuite_property(
-    pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
-) -> None:
-    pytester.makepyfile(
-        """
-        def test_func1(record_testsuite_property):
-            record_testsuite_property("stats", "all good")
-
-        def test_func2(record_testsuite_property):
-            record_testsuite_property("stats", 10)
-    """
-    )
-    result, dom = run_and_parse(family=xunit_family)
-    assert result.ret == 0
-    node = dom.get_first_by_tag("testsuite")
-    properties_node = node.get_first_by_tag("properties")
-    p1_node, p2_node = properties_node.find_by_tag(
-        "property",
-    )[:2]
-    p1_node.assert_attr(name="stats", value="all good")
-    p2_node.assert_attr(name="stats", value="10")
-
-
 def test_record_testsuite_property_junit_disabled(pytester: Pytester) -> None:
     pytester.makepyfile(
         """
@@ -1642,54 +1764,6 @@ def test_record_testsuite_property_junit_disabled(pytester: Pytester) -> None:
     )
     result = pytester.runpytest()
     assert result.ret == 0
-
-
-@pytest.mark.parametrize("junit", [True, False])
-def test_record_testsuite_property_type_checking(
-    pytester: Pytester, junit: bool
-) -> None:
-    pytester.makepyfile(
-        """
-        def test_func1(record_testsuite_property):
-            record_testsuite_property(1, 2)
-    """
-    )
-    args = ("--junitxml=tests.xml",) if junit else ()
-    result = pytester.runpytest(*args)
-    assert result.ret == 1
-    result.stdout.fnmatch_lines(
-        ["*TypeError: name parameter needs to be a string, but int given"]
-    )
-
-
-@pytest.mark.parametrize("suite_name", ["my_suite", ""])
-@parametrize_families
-def test_set_suite_name(
-    pytester: Pytester, suite_name: str, run_and_parse: RunAndParse, xunit_family: str
-) -> None:
-    if suite_name:
-        pytester.makeini(
-            f"""
-            [pytest]
-            junit_suite_name={suite_name}
-            junit_family={xunit_family}
-        """
-        )
-        expected = suite_name
-    else:
-        expected = "pytest"
-    pytester.makepyfile(
-        """
-        import pytest
-
-        def test_func():
-            pass
-    """
-    )
-    result, dom = run_and_parse(family=xunit_family)
-    assert result.ret == 0
-    node = dom.get_first_by_tag("testsuite")
-    node.assert_attr(name=expected)
 
 
 def test_escaped_skipreason_issue3533(
@@ -1747,80 +1821,6 @@ def test_escaped_setup_teardown_error(
     snode = node.get_first_by_tag("error")
     assert "#x1B[31mred#x1B[m" in snode["message"]
     assert "#x1B[31mred#x1B[m" in snode.text
-
-
-@parametrize_families
-def test_logging_passing_tests_disabled_does_not_log_test_output(
-    pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
-) -> None:
-    pytester.makeini(
-        f"""
-        [pytest]
-        junit_log_passing_tests=False
-        junit_logging=system-out
-        junit_family={xunit_family}
-    """
-    )
-    pytester.makepyfile(
-        """
-        import pytest
-        import logging
-        import sys
-
-        def test_func():
-            sys.stdout.write('This is stdout')
-            sys.stderr.write('This is stderr')
-            logging.warning('hello')
-    """
-    )
-    result, dom = run_and_parse(family=xunit_family)
-    assert result.ret == 0
-    node = dom.get_first_by_tag("testcase")
-    assert len(node.find_by_tag("system-err")) == 0
-    assert len(node.find_by_tag("system-out")) == 0
-
-
-@parametrize_families
-@pytest.mark.parametrize("junit_logging", ["no", "system-out", "system-err"])
-def test_logging_passing_tests_disabled_logs_output_for_failing_test_issue5430(
-    pytester: Pytester,
-    junit_logging: str,
-    run_and_parse: RunAndParse,
-    xunit_family: str,
-) -> None:
-    pytester.makeini(
-        f"""
-        [pytest]
-        junit_log_passing_tests=False
-        junit_family={xunit_family}
-    """
-    )
-    pytester.makepyfile(
-        """
-        import pytest
-        import logging
-        import sys
-
-        def test_func():
-            logging.warning('hello')
-            assert 0
-    """
-    )
-    result, dom = run_and_parse(
-        "-o", f"junit_logging={junit_logging}", family=xunit_family
-    )
-    assert result.ret == 1
-    node = dom.get_first_by_tag("testcase")
-    if junit_logging == "system-out":
-        assert len(node.find_by_tag("system-err")) == 0
-        assert len(node.find_by_tag("system-out")) == 1
-    elif junit_logging == "system-err":
-        assert len(node.find_by_tag("system-err")) == 1
-        assert len(node.find_by_tag("system-out")) == 0
-    else:
-        assert junit_logging == "no"
-        assert len(node.find_by_tag("system-err")) == 0
-        assert len(node.find_by_tag("system-out")) == 0
 
 
 def test_no_message_quiet(pytester: Pytester) -> None:
