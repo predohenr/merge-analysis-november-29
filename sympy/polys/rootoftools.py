@@ -149,6 +149,44 @@ def rootof(f, x, index=None, radicals=True, expand=True):
     return CRootOf(f, x, index=index, radicals=radicals, expand=expand)
 
 
+@dispatch(ComplexRootOf, ComplexRootOf)
+def _eval_is_eq(lhs, rhs): # noqa:F811
+    # if we use is_eq to check here, we get infinite recursion
+    return lhs == rhs
+
+
+@dispatch(ComplexRootOf, Basic)  # type:ignore
+def _eval_is_eq(lhs, rhs): # noqa:F811
+    # CRootOf represents a Root, so if rhs is that root, it should set
+    # the expression to zero *and* it should be in the interval of the
+    # CRootOf instance. It must also be a number that agrees with the
+    # is_real value of the CRootOf instance.
+    if not rhs.is_number:
+        return None
+    if not rhs.is_finite:
+        return False
+    z = lhs.expr.subs(lhs.expr.free_symbols.pop(), rhs).is_zero
+    if z is False:  # all roots will make z True but we don't know
+        # whether this is the right root if z is True
+        return False
+    o = rhs.is_real, rhs.is_imaginary
+    s = lhs.is_real, lhs.is_imaginary
+    assert None not in s  # this is part of initial refinement
+    if o != s and None not in o:
+        return False
+    re, im = rhs.as_real_imag()
+    if lhs.is_real:
+        if im:
+            return False
+        i = lhs._get_interval()
+        a, b = [Rational(str(_)) for _ in (i.a, i.b)]
+        return sympify(a <= rhs and rhs <= b)
+    i = lhs._get_interval()
+    r1, r2, i1, i2 = [Rational(str(j)) for j in (
+        i.ax, i.bx, i.ay, i.by)]
+    return is_le(r1, re) and is_le(re,r2) and is_le(i1,im) and is_le(im,i2)
+
+
 @public
 class RootOf(Expr):
     """Represents a root of a univariate polynomial.
@@ -378,9 +416,6 @@ class ComplexRootOf(RootOf):
 
         return obj
 
-    def _hashable_content(self):
-        return (self.poly, self.index)
-
     @property
     def expr(self):
         return self.poly.as_expr()
@@ -395,19 +430,6 @@ class ComplexRootOf(RootOf):
         # whose poly attribute should be a PurePoly with no free
         # symbols
         return set()
-
-    def _eval_is_real(self):
-        """Return ``True`` if the root is real. """
-        self._ensure_reals_init()
-        return self.index < len(_reals_cache[self.poly])
-
-    def _eval_is_imaginary(self):
-        """Return ``True`` if the root is imaginary. """
-        self._ensure_reals_init()
-        if self.index >= len(_reals_cache[self.poly]):
-            ivl = self._get_interval()
-            return ivl.ax*ivl.bx <= 0  # all others are on one side or the other
-        return False  # XXX is this necessary?
 
     @classmethod
     def real_roots(cls, poly, radicals=True):
@@ -663,16 +685,6 @@ class ComplexRootOf(RootOf):
             complexes = cls._get_complexes(factors)
             return cls._complexes_index(complexes, index - reals_count)
 
-    def _ensure_reals_init(self):
-        """Ensure that our poly has entries in the reals cache. """
-        if self.poly not in _reals_cache:
-            self._indexed_root(self.poly, self.index)
-
-    def _ensure_complexes_init(self):
-        """Ensure that our poly has entries in the complexes cache. """
-        if self.poly not in _complexes_cache:
-            self._indexed_root(self.poly, self.index)
-
     @classmethod
     def _real_roots(cls, poly):
         """Get real roots of a composite polynomial. """
@@ -687,14 +699,6 @@ class ComplexRootOf(RootOf):
             roots.append(cls._reals_index(reals, index))
 
         return roots
-
-    def _reset(self):
-        """
-        Reset all intervals
-        """
-        factors = _pure_factors(self.poly)
-        self._get_reals(factors, use_cache=False)
-        self._get_complexes(factors, use_cache=False)
 
     @classmethod
     def _all_roots(cls, poly, use_cache=True):
@@ -871,6 +875,40 @@ class ComplexRootOf(RootOf):
         global _reals_cache, _complexes_cache
         _reals_cache = _pure_key_dict()
         _complexes_cache = _pure_key_dict()
+
+    def _hashable_content(self):
+        return (self.poly, self.index)
+
+    def _eval_is_real(self):
+        """Return ``True`` if the root is real. """
+        self._ensure_reals_init()
+        return self.index < len(_reals_cache[self.poly])
+
+    def _eval_is_imaginary(self):
+        """Return ``True`` if the root is imaginary. """
+        self._ensure_reals_init()
+        if self.index >= len(_reals_cache[self.poly]):
+            ivl = self._get_interval()
+            return ivl.ax*ivl.bx <= 0  # all others are on one side or the other
+        return False  # XXX is this necessary?
+
+    def _ensure_reals_init(self):
+        """Ensure that our poly has entries in the reals cache. """
+        if self.poly not in _reals_cache:
+            self._indexed_root(self.poly, self.index)
+
+    def _ensure_complexes_init(self):
+        """Ensure that our poly has entries in the complexes cache. """
+        if self.poly not in _complexes_cache:
+            self._indexed_root(self.poly, self.index)
+
+    def _reset(self):
+        """
+        Reset all intervals
+        """
+        factors = _pure_factors(self.poly)
+        self._get_reals(factors, use_cache=False)
+        self._get_complexes(factors, use_cache=False)
 
     def _get_interval(self):
         """Internal function for retrieving isolation interval from cache. """
@@ -1079,44 +1117,6 @@ class ComplexRootOf(RootOf):
 
 
 CRootOf = ComplexRootOf
-
-
-@dispatch(ComplexRootOf, ComplexRootOf)
-def _eval_is_eq(lhs, rhs): # noqa:F811
-    # if we use is_eq to check here, we get infinite recursion
-    return lhs == rhs
-
-
-@dispatch(ComplexRootOf, Basic)  # type:ignore
-def _eval_is_eq(lhs, rhs): # noqa:F811
-    # CRootOf represents a Root, so if rhs is that root, it should set
-    # the expression to zero *and* it should be in the interval of the
-    # CRootOf instance. It must also be a number that agrees with the
-    # is_real value of the CRootOf instance.
-    if not rhs.is_number:
-        return None
-    if not rhs.is_finite:
-        return False
-    z = lhs.expr.subs(lhs.expr.free_symbols.pop(), rhs).is_zero
-    if z is False:  # all roots will make z True but we don't know
-        # whether this is the right root if z is True
-        return False
-    o = rhs.is_real, rhs.is_imaginary
-    s = lhs.is_real, lhs.is_imaginary
-    assert None not in s  # this is part of initial refinement
-    if o != s and None not in o:
-        return False
-    re, im = rhs.as_real_imag()
-    if lhs.is_real:
-        if im:
-            return False
-        i = lhs._get_interval()
-        a, b = [Rational(str(_)) for _ in (i.a, i.b)]
-        return sympify(a <= rhs and rhs <= b)
-    i = lhs._get_interval()
-    r1, r2, i1, i2 = [Rational(str(j)) for j in (
-        i.ax, i.bx, i.ay, i.by)]
-    return is_le(r1, re) and is_le(re,r2) and is_le(i1,im) and is_le(im,i2)
 
 
 @public
