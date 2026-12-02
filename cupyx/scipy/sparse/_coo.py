@@ -320,17 +320,6 @@ class _coo_base(sparse_data._data_matrix):
         A.has_canonical_format = has_canonical_format
         return A
 
-    def _with_data(self, data, copy=True):
-        """Return a matrix with the same sparsity structure but
-        different data.  Preserves has_canonical_format.
-        """
-        return type(self)._from_parts(
-            data,
-            self.row.copy() if copy else self.row,
-            self.col.copy() if copy else self.col,
-            self.shape,
-            has_canonical_format=self.has_canonical_format)
-
     @property
     def coords(self):
         """Tuple of coordinate arrays.
@@ -353,6 +342,17 @@ class _coo_base(sparse_data._data_matrix):
             self.row = cupy.zeros_like(self.col)
         else:
             self.row, self.col = value
+
+    def _with_data(self, data, copy=True):
+        """Return a matrix with the same sparsity structure but
+        different data.  Preserves has_canonical_format.
+        """
+        return type(self)._from_parts(
+            data,
+            self.row.copy() if copy else self.row,
+            self.col.copy() if copy else self.col,
+            self.shape,
+            has_canonical_format=self.has_canonical_format)
 
     def _as_2d(self):
         """Return the ``(1, N)`` 2-D backing of a 1-D array (else self).
