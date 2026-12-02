@@ -164,6 +164,324 @@ class TestGit(
         )
         return self.run_step()
 
+    @defer.inlineCallbacks
+    def test_mode_full_clean_ssh_key_1_7(self):
+        self.setup_step(
+            self.stepClass(
+                repourl='http://github.com/buildbot/buildbot.git',
+                mode='full',
+                method='clean',
+                sshPrivateKey='sshkey',
+            )
+        )
+
+        ssh_workdir = '/wrk/.bldr.wkdir.buildbot'
+        ssh_key_path = '/wrk/.bldr.wkdir.buildbot/ssh-key'
+        ssh_wrapper_path = '/wrk/.bldr.wkdir.buildbot/ssh-wrapper.sh'
+
+        # A place to store what gets read
+        read = []
+
+        self.expect_commands(
+            ExpectShell(workdir='wkdir', command=['git', '--version'])
+            .stdout('git version 1.7.0')
+            .exit(0),
+            ExpectStat(file='wkdir/.buildbot-patched', log_environ=True).exit(1),
+            ExpectMkdir(dir=ssh_workdir, log_environ=True).exit(0),
+            ExpectDownloadFile(
+                blocksize=32768,
+                maxsize=None,
+                reader=ExpectRemoteRef(remotetransfer.StringFileReader),
+                workerdest=ssh_key_path,
+                workdir=ssh_workdir,
+                mode=0o400,
+            ).exit(0),
+            ExpectDownloadFile(
+                blocksize=32768,
+                maxsize=None,
+                reader=ExpectRemoteRef(remotetransfer.StringFileReader),
+                workerdest=ssh_wrapper_path,
+                workdir=ssh_workdir,
+                mode=0o700,
+            )
+            .download_string(read.append)
+            .exit(0),
+            ExpectListdir(dir='wkdir').files(['.git']).exit(0),
+            ExpectShell(workdir='wkdir', command=['git', 'clean', '-f', '-f', '-d']).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                command=[
+                    'git',
+                    'fetch',
+                    '-f',
+                    'http://github.com/buildbot/buildbot.git',
+                    'HEAD',
+                ],
+                env={'GIT_SSH': ssh_wrapper_path},
+            ).exit(0),
+            ExpectShell(workdir='wkdir', command=['git', 'checkout', '-f', 'FETCH_HEAD']).exit(0),
+            ExpectShell(workdir='wkdir', command=['git', 'rev-parse', 'HEAD'])
+            .stdout('f6ad368298bd941e934a41f3babc827b2aa95a1d')
+            .exit(0),
+            ExpectRmdir(dir=ssh_workdir, log_environ=True).exit(0),
+        )
+        self.expect_outcome(result=SUCCESS)
+        self.expect_property(
+            'got_revision', 'f6ad368298bd941e934a41f3babc827b2aa95a1d', self.sourceName
+        )
+        yield self.run_step()
+
+        expected = f'#!/bin/sh\nssh -o "BatchMode=yes" -i "{ssh_key_path}" "$@"\n'
+        self.assertEqual(b''.join(read), unicode2bytes(expected))
+
+    @parameterized.expand([
+        ('host_key', {"sshHostKey": 'sshhostkey'}),
+        ('known_hosts', {"sshKnownHosts": 'known_hosts'}),
+    ])
+    def test_mode_full_clean_ssh_host_key_2_10(self, name, class_params):
+        self.setup_step(
+            self.stepClass(
+                repourl='http://github.com/buildbot/buildbot.git',
+                mode='full',
+                method='clean',
+                sshPrivateKey='sshkey',
+                **class_params,
+            )
+        )
+
+        ssh_workdir = '/wrk/.bldr.wkdir.buildbot'
+        ssh_key_path = '/wrk/.bldr.wkdir.buildbot/ssh-key'
+        ssh_known_hosts_path = '/wrk/.bldr.wkdir.buildbot/ssh-known-hosts'
+        ssh_command_config = (
+            f'core.sshCommand=ssh -o "BatchMode=yes" -i "{ssh_key_path}" '
+            f'-o "UserKnownHostsFile={ssh_known_hosts_path}"'
+        )
+
+        self.expect_commands(
+            ExpectShell(workdir='wkdir', command=['git', '--version'])
+            .stdout('git version 2.10.0')
+            .exit(0),
+            ExpectStat(file='wkdir/.buildbot-patched', log_environ=True).exit(1),
+            ExpectMkdir(dir=ssh_workdir, log_environ=True).exit(0),
+            ExpectDownloadFile(
+                blocksize=32768,
+                maxsize=None,
+                reader=ExpectRemoteRef(remotetransfer.StringFileReader),
+                workerdest=ssh_key_path,
+                workdir=ssh_workdir,
+                mode=0o400,
+            ).exit(0),
+            ExpectDownloadFile(
+                blocksize=32768,
+                maxsize=None,
+                reader=ExpectRemoteRef(remotetransfer.StringFileReader),
+                workerdest=ssh_known_hosts_path,
+                workdir=ssh_workdir,
+                mode=0o400,
+            ).exit(0),
+            ExpectListdir(dir='wkdir').files(['.git']).exit(0),
+            ExpectShell(workdir='wkdir', command=['git', 'clean', '-f', '-f', '-d']).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                command=[
+                    'git',
+                    '-c',
+                    ssh_command_config,
+                    'fetch',
+                    '-f',
+                    '--progress',
+                    'http://github.com/buildbot/buildbot.git',
+                    'HEAD',
+                ],
+            ).exit(0),
+            ExpectShell(workdir='wkdir', command=['git', 'checkout', '-f', 'FETCH_HEAD']).exit(0),
+            ExpectShell(workdir='wkdir', command=['git', 'rev-parse', 'HEAD'])
+            .stdout('f6ad368298bd941e934a41f3babc827b2aa95a1d')
+            .exit(0),
+            ExpectRmdir(dir=ssh_workdir, log_environ=True).exit(0),
+        )
+        self.expect_outcome(result=SUCCESS)
+        self.expect_property(
+            'got_revision', 'f6ad368298bd941e934a41f3babc827b2aa95a1d', self.sourceName
+        )
+        return self.run_step()
+
+    @defer.inlineCallbacks
+    def test_mode_full_clean_ssh_host_key_1_7(self):
+        self.setup_step(
+            self.stepClass(
+                repourl='http://github.com/buildbot/buildbot.git',
+                mode='full',
+                method='clean',
+                sshPrivateKey='sshkey',
+                sshHostKey='sshhostkey',
+                tags=True,
+            )
+        )
+
+        ssh_workdir = '/wrk/.bldr.wkdir.buildbot'
+        ssh_key_path = '/wrk/.bldr.wkdir.buildbot/ssh-key'
+        ssh_wrapper_path = '/wrk/.bldr.wkdir.buildbot/ssh-wrapper.sh'
+        ssh_known_hosts_path = '/wrk/.bldr.wkdir.buildbot/ssh-known-hosts'
+
+        # A place to store what gets read
+        read = []
+
+        self.expect_commands(
+            ExpectShell(workdir='wkdir', command=['git', '--version'])
+            .stdout('git version 1.7.0')
+            .exit(0),
+            ExpectStat(file='wkdir/.buildbot-patched', log_environ=True).exit(1),
+            ExpectMkdir(dir=ssh_workdir, log_environ=True).exit(0),
+            ExpectDownloadFile(
+                blocksize=32768,
+                maxsize=None,
+                reader=ExpectRemoteRef(remotetransfer.StringFileReader),
+                workerdest=ssh_key_path,
+                workdir=ssh_workdir,
+                mode=0o400,
+            ).exit(0),
+            ExpectDownloadFile(
+                blocksize=32768,
+                maxsize=None,
+                reader=ExpectRemoteRef(remotetransfer.StringFileReader),
+                workerdest=ssh_known_hosts_path,
+                workdir=ssh_workdir,
+                mode=0o400,
+            ).exit(0),
+            ExpectDownloadFile(
+                blocksize=32768,
+                maxsize=None,
+                reader=ExpectRemoteRef(remotetransfer.StringFileReader),
+                workerdest=ssh_wrapper_path,
+                workdir=ssh_workdir,
+                mode=0o700,
+            )
+            .download_string(read.append)
+            .exit(0),
+            ExpectListdir(dir='wkdir').files(['.git']).exit(0),
+            ExpectShell(workdir='wkdir', command=['git', 'clean', '-f', '-f', '-d']).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                command=[
+                    'git',
+                    'fetch',
+                    '-f',
+                    '--tags',
+                    'http://github.com/buildbot/buildbot.git',
+                    'HEAD',
+                ],
+                env={'GIT_SSH': ssh_wrapper_path},
+            ).exit(0),
+            ExpectShell(workdir='wkdir', command=['git', 'checkout', '-f', 'FETCH_HEAD']).exit(0),
+            ExpectShell(workdir='wkdir', command=['git', 'rev-parse', 'HEAD'])
+            .stdout('f6ad368298bd941e934a41f3babc827b2aa95a1d')
+            .exit(0),
+            ExpectRmdir(dir=ssh_workdir, log_environ=True).exit(0),
+        )
+        self.expect_outcome(result=SUCCESS)
+        self.expect_property(
+            'got_revision', 'f6ad368298bd941e934a41f3babc827b2aa95a1d', self.sourceName
+        )
+        yield self.run_step()
+
+        expected = (
+            '#!/bin/sh\n'
+            f'ssh -o "BatchMode=yes" -i "{ssh_key_path}" -o '
+            f'"UserKnownHostsFile={ssh_known_hosts_path}" "$@"\n'
+        )
+        self.assertEqual(b''.join(read), unicode2bytes(expected))
+
+    @defer.inlineCallbacks
+    def _test_WorkerSetupError(self, _dovccmd, step, msg):
+        self.patch(self.stepClass, "_dovccmd", _dovccmd)
+        gitStep = self.setup_step(step)
+
+        with self.assertRaisesRegex(WorkerSetupError, msg):
+            yield gitStep.run_vc("branch", "revision", "patch")
+
+    @parameterized.expand([
+        ('', None),
+        ('use_http_path', True),
+        ('dont_use_http_path', False),
+    ])
+    def test_mode_full_clean_auth_credential(self, name, use_http_path):
+        self.setup_step(
+            self.stepClass(
+                repourl='https://example.com/test/test.git',
+                mode='full',
+                method='clean',
+                auth_credentials=('username', 'token'),
+                git_credentials=GitCredentialOptions(
+                    credentials=[],
+                    use_http_path=use_http_path,
+                ),
+            )
+        )
+
+        ssh_workdir = '/wrk/.bldr.wkdir.buildbot'
+        git_credential_path = '/wrk/.bldr.wkdir.buildbot/.git-credentials'
+
+        use_http_path_arg = []
+        if use_http_path is not None:
+            use_http_path_arg.append('-c')
+            if use_http_path:
+                use_http_path_arg.append('credential.useHttpPath=true')
+            else:
+                use_http_path_arg.append('credential.useHttpPath=false')
+
+        self.expect_commands(
+            ExpectShell(workdir='wkdir', command=['git', '--version'])
+            .stdout('git version 2.10.0')
+            .exit(0),
+            ExpectStat(file='wkdir/.buildbot-patched', log_environ=True).exit(1),
+            ExpectMkdir(dir=ssh_workdir, log_environ=True).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                command=[
+                    'git',
+                    '-c',
+                    'credential.helper=',
+                    '-c',
+                    f'credential.helper=store "--file={git_credential_path}"',
+                    *use_http_path_arg,
+                    'credential',
+                    'approve',
+                ],
+                initial_stdin=(
+                    "url=https://example.com/test/test.git\nusername=username\npassword=token\n"
+                ),
+            ).exit(0),
+            ExpectListdir(dir='wkdir').files(['.git']).exit(0),
+            ExpectShell(workdir='wkdir', command=['git', 'clean', '-f', '-f', '-d']).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                command=[
+                    'git',
+                    '-c',
+                    'credential.helper=',
+                    '-c',
+                    f'credential.helper=store "--file={git_credential_path}"',
+                    *use_http_path_arg,
+                    'fetch',
+                    '-f',
+                    '--progress',
+                    'https://example.com/test/test.git',
+                    'HEAD',
+                ],
+            ).exit(0),
+            ExpectShell(workdir='wkdir', command=['git', 'checkout', '-f', 'FETCH_HEAD']).exit(0),
+            ExpectShell(workdir='wkdir', command=['git', 'rev-parse', 'HEAD'])
+            .stdout('f6ad368298bd941e934a41f3babc827b2aa95a1d')
+            .exit(0),
+            ExpectRmdir(dir=ssh_workdir, log_environ=True).exit(0),
+        )
+        self.expect_outcome(result=SUCCESS)
+        self.expect_property(
+            'got_revision', 'f6ad368298bd941e934a41f3babc827b2aa95a1d', self.sourceName
+        )
+        return self.run_step()
+
     def test_mode_full_clean_progress_False(self):
         self.setup_step(
             self.stepClass(
@@ -312,148 +630,6 @@ class TestGit(
         )
         return self.run_step()
 
-    @defer.inlineCallbacks
-    def test_mode_full_clean_ssh_key_1_7(self):
-        self.setup_step(
-            self.stepClass(
-                repourl='http://github.com/buildbot/buildbot.git',
-                mode='full',
-                method='clean',
-                sshPrivateKey='sshkey',
-            )
-        )
-
-        ssh_workdir = '/wrk/.bldr.wkdir.buildbot'
-        ssh_key_path = '/wrk/.bldr.wkdir.buildbot/ssh-key'
-        ssh_wrapper_path = '/wrk/.bldr.wkdir.buildbot/ssh-wrapper.sh'
-
-        # A place to store what gets read
-        read = []
-
-        self.expect_commands(
-            ExpectShell(workdir='wkdir', command=['git', '--version'])
-            .stdout('git version 1.7.0')
-            .exit(0),
-            ExpectStat(file='wkdir/.buildbot-patched', log_environ=True).exit(1),
-            ExpectMkdir(dir=ssh_workdir, log_environ=True).exit(0),
-            ExpectDownloadFile(
-                blocksize=32768,
-                maxsize=None,
-                reader=ExpectRemoteRef(remotetransfer.StringFileReader),
-                workerdest=ssh_key_path,
-                workdir=ssh_workdir,
-                mode=0o400,
-            ).exit(0),
-            ExpectDownloadFile(
-                blocksize=32768,
-                maxsize=None,
-                reader=ExpectRemoteRef(remotetransfer.StringFileReader),
-                workerdest=ssh_wrapper_path,
-                workdir=ssh_workdir,
-                mode=0o700,
-            )
-            .download_string(read.append)
-            .exit(0),
-            ExpectListdir(dir='wkdir').files(['.git']).exit(0),
-            ExpectShell(workdir='wkdir', command=['git', 'clean', '-f', '-f', '-d']).exit(0),
-            ExpectShell(
-                workdir='wkdir',
-                command=[
-                    'git',
-                    'fetch',
-                    '-f',
-                    'http://github.com/buildbot/buildbot.git',
-                    'HEAD',
-                ],
-                env={'GIT_SSH': ssh_wrapper_path},
-            ).exit(0),
-            ExpectShell(workdir='wkdir', command=['git', 'checkout', '-f', 'FETCH_HEAD']).exit(0),
-            ExpectShell(workdir='wkdir', command=['git', 'rev-parse', 'HEAD'])
-            .stdout('f6ad368298bd941e934a41f3babc827b2aa95a1d')
-            .exit(0),
-            ExpectRmdir(dir=ssh_workdir, log_environ=True).exit(0),
-        )
-        self.expect_outcome(result=SUCCESS)
-        self.expect_property(
-            'got_revision', 'f6ad368298bd941e934a41f3babc827b2aa95a1d', self.sourceName
-        )
-        yield self.run_step()
-
-        expected = f'#!/bin/sh\nssh -o "BatchMode=yes" -i "{ssh_key_path}" "$@"\n'
-        self.assertEqual(b''.join(read), unicode2bytes(expected))
-
-    @parameterized.expand([
-        ('host_key', {"sshHostKey": 'sshhostkey'}),
-        ('known_hosts', {"sshKnownHosts": 'known_hosts'}),
-    ])
-    def test_mode_full_clean_ssh_host_key_2_10(self, name, class_params):
-        self.setup_step(
-            self.stepClass(
-                repourl='http://github.com/buildbot/buildbot.git',
-                mode='full',
-                method='clean',
-                sshPrivateKey='sshkey',
-                **class_params,
-            )
-        )
-
-        ssh_workdir = '/wrk/.bldr.wkdir.buildbot'
-        ssh_key_path = '/wrk/.bldr.wkdir.buildbot/ssh-key'
-        ssh_known_hosts_path = '/wrk/.bldr.wkdir.buildbot/ssh-known-hosts'
-        ssh_command_config = (
-            f'core.sshCommand=ssh -o "BatchMode=yes" -i "{ssh_key_path}" '
-            f'-o "UserKnownHostsFile={ssh_known_hosts_path}"'
-        )
-
-        self.expect_commands(
-            ExpectShell(workdir='wkdir', command=['git', '--version'])
-            .stdout('git version 2.10.0')
-            .exit(0),
-            ExpectStat(file='wkdir/.buildbot-patched', log_environ=True).exit(1),
-            ExpectMkdir(dir=ssh_workdir, log_environ=True).exit(0),
-            ExpectDownloadFile(
-                blocksize=32768,
-                maxsize=None,
-                reader=ExpectRemoteRef(remotetransfer.StringFileReader),
-                workerdest=ssh_key_path,
-                workdir=ssh_workdir,
-                mode=0o400,
-            ).exit(0),
-            ExpectDownloadFile(
-                blocksize=32768,
-                maxsize=None,
-                reader=ExpectRemoteRef(remotetransfer.StringFileReader),
-                workerdest=ssh_known_hosts_path,
-                workdir=ssh_workdir,
-                mode=0o400,
-            ).exit(0),
-            ExpectListdir(dir='wkdir').files(['.git']).exit(0),
-            ExpectShell(workdir='wkdir', command=['git', 'clean', '-f', '-f', '-d']).exit(0),
-            ExpectShell(
-                workdir='wkdir',
-                command=[
-                    'git',
-                    '-c',
-                    ssh_command_config,
-                    'fetch',
-                    '-f',
-                    '--progress',
-                    'http://github.com/buildbot/buildbot.git',
-                    'HEAD',
-                ],
-            ).exit(0),
-            ExpectShell(workdir='wkdir', command=['git', 'checkout', '-f', 'FETCH_HEAD']).exit(0),
-            ExpectShell(workdir='wkdir', command=['git', 'rev-parse', 'HEAD'])
-            .stdout('f6ad368298bd941e934a41f3babc827b2aa95a1d')
-            .exit(0),
-            ExpectRmdir(dir=ssh_workdir, log_environ=True).exit(0),
-        )
-        self.expect_outcome(result=SUCCESS)
-        self.expect_property(
-            'got_revision', 'f6ad368298bd941e934a41f3babc827b2aa95a1d', self.sourceName
-        )
-        return self.run_step()
-
     def test_mode_full_clean_ssh_host_key_2_3(self):
         self.setup_step(
             self.stepClass(
@@ -520,92 +696,6 @@ class TestGit(
             'got_revision', 'f6ad368298bd941e934a41f3babc827b2aa95a1d', self.sourceName
         )
         return self.run_step()
-
-    @defer.inlineCallbacks
-    def test_mode_full_clean_ssh_host_key_1_7(self):
-        self.setup_step(
-            self.stepClass(
-                repourl='http://github.com/buildbot/buildbot.git',
-                mode='full',
-                method='clean',
-                sshPrivateKey='sshkey',
-                sshHostKey='sshhostkey',
-                tags=True,
-            )
-        )
-
-        ssh_workdir = '/wrk/.bldr.wkdir.buildbot'
-        ssh_key_path = '/wrk/.bldr.wkdir.buildbot/ssh-key'
-        ssh_wrapper_path = '/wrk/.bldr.wkdir.buildbot/ssh-wrapper.sh'
-        ssh_known_hosts_path = '/wrk/.bldr.wkdir.buildbot/ssh-known-hosts'
-
-        # A place to store what gets read
-        read = []
-
-        self.expect_commands(
-            ExpectShell(workdir='wkdir', command=['git', '--version'])
-            .stdout('git version 1.7.0')
-            .exit(0),
-            ExpectStat(file='wkdir/.buildbot-patched', log_environ=True).exit(1),
-            ExpectMkdir(dir=ssh_workdir, log_environ=True).exit(0),
-            ExpectDownloadFile(
-                blocksize=32768,
-                maxsize=None,
-                reader=ExpectRemoteRef(remotetransfer.StringFileReader),
-                workerdest=ssh_key_path,
-                workdir=ssh_workdir,
-                mode=0o400,
-            ).exit(0),
-            ExpectDownloadFile(
-                blocksize=32768,
-                maxsize=None,
-                reader=ExpectRemoteRef(remotetransfer.StringFileReader),
-                workerdest=ssh_known_hosts_path,
-                workdir=ssh_workdir,
-                mode=0o400,
-            ).exit(0),
-            ExpectDownloadFile(
-                blocksize=32768,
-                maxsize=None,
-                reader=ExpectRemoteRef(remotetransfer.StringFileReader),
-                workerdest=ssh_wrapper_path,
-                workdir=ssh_workdir,
-                mode=0o700,
-            )
-            .download_string(read.append)
-            .exit(0),
-            ExpectListdir(dir='wkdir').files(['.git']).exit(0),
-            ExpectShell(workdir='wkdir', command=['git', 'clean', '-f', '-f', '-d']).exit(0),
-            ExpectShell(
-                workdir='wkdir',
-                command=[
-                    'git',
-                    'fetch',
-                    '-f',
-                    '--tags',
-                    'http://github.com/buildbot/buildbot.git',
-                    'HEAD',
-                ],
-                env={'GIT_SSH': ssh_wrapper_path},
-            ).exit(0),
-            ExpectShell(workdir='wkdir', command=['git', 'checkout', '-f', 'FETCH_HEAD']).exit(0),
-            ExpectShell(workdir='wkdir', command=['git', 'rev-parse', 'HEAD'])
-            .stdout('f6ad368298bd941e934a41f3babc827b2aa95a1d')
-            .exit(0),
-            ExpectRmdir(dir=ssh_workdir, log_environ=True).exit(0),
-        )
-        self.expect_outcome(result=SUCCESS)
-        self.expect_property(
-            'got_revision', 'f6ad368298bd941e934a41f3babc827b2aa95a1d', self.sourceName
-        )
-        yield self.run_step()
-
-        expected = (
-            '#!/bin/sh\n'
-            f'ssh -o "BatchMode=yes" -i "{ssh_key_path}" -o '
-            f'"UserKnownHostsFile={ssh_known_hosts_path}" "$@"\n'
-        )
-        self.assertEqual(b''.join(read), unicode2bytes(expected))
 
     def test_mode_full_clean_ssh_host_key_1_7_progress(self):
         self.setup_step(
@@ -3648,14 +3738,6 @@ class TestGit(
         self.expect_outcome(result=RETRY, state_string="update (retry)")
         return self.run_step()
 
-    @defer.inlineCallbacks
-    def _test_WorkerSetupError(self, _dovccmd, step, msg):
-        self.patch(self.stepClass, "_dovccmd", _dovccmd)
-        gitStep = self.setup_step(step)
-
-        with self.assertRaisesRegex(WorkerSetupError, msg):
-            yield gitStep.run_vc("branch", "revision", "patch")
-
     def test_noGitCommandInstalled(self):
         @defer.inlineCallbacks
         def _dovccmd(command, abandonOnFailure=True, collectStdout=False, initialStdin=None):
@@ -3929,88 +4011,6 @@ class TestGit(
             .exit(0),
         )
         self.expect_outcome(result=SUCCESS)
-        return self.run_step()
-
-    @parameterized.expand([
-        ('', None),
-        ('use_http_path', True),
-        ('dont_use_http_path', False),
-    ])
-    def test_mode_full_clean_auth_credential(self, name, use_http_path):
-        self.setup_step(
-            self.stepClass(
-                repourl='https://example.com/test/test.git',
-                mode='full',
-                method='clean',
-                auth_credentials=('username', 'token'),
-                git_credentials=GitCredentialOptions(
-                    credentials=[],
-                    use_http_path=use_http_path,
-                ),
-            )
-        )
-
-        ssh_workdir = '/wrk/.bldr.wkdir.buildbot'
-        git_credential_path = '/wrk/.bldr.wkdir.buildbot/.git-credentials'
-
-        use_http_path_arg = []
-        if use_http_path is not None:
-            use_http_path_arg.append('-c')
-            if use_http_path:
-                use_http_path_arg.append('credential.useHttpPath=true')
-            else:
-                use_http_path_arg.append('credential.useHttpPath=false')
-
-        self.expect_commands(
-            ExpectShell(workdir='wkdir', command=['git', '--version'])
-            .stdout('git version 2.10.0')
-            .exit(0),
-            ExpectStat(file='wkdir/.buildbot-patched', log_environ=True).exit(1),
-            ExpectMkdir(dir=ssh_workdir, log_environ=True).exit(0),
-            ExpectShell(
-                workdir='wkdir',
-                command=[
-                    'git',
-                    '-c',
-                    'credential.helper=',
-                    '-c',
-                    f'credential.helper=store "--file={git_credential_path}"',
-                    *use_http_path_arg,
-                    'credential',
-                    'approve',
-                ],
-                initial_stdin=(
-                    "url=https://example.com/test/test.git\nusername=username\npassword=token\n"
-                ),
-            ).exit(0),
-            ExpectListdir(dir='wkdir').files(['.git']).exit(0),
-            ExpectShell(workdir='wkdir', command=['git', 'clean', '-f', '-f', '-d']).exit(0),
-            ExpectShell(
-                workdir='wkdir',
-                command=[
-                    'git',
-                    '-c',
-                    'credential.helper=',
-                    '-c',
-                    f'credential.helper=store "--file={git_credential_path}"',
-                    *use_http_path_arg,
-                    'fetch',
-                    '-f',
-                    '--progress',
-                    'https://example.com/test/test.git',
-                    'HEAD',
-                ],
-            ).exit(0),
-            ExpectShell(workdir='wkdir', command=['git', 'checkout', '-f', 'FETCH_HEAD']).exit(0),
-            ExpectShell(workdir='wkdir', command=['git', 'rev-parse', 'HEAD'])
-            .stdout('f6ad368298bd941e934a41f3babc827b2aa95a1d')
-            .exit(0),
-            ExpectRmdir(dir=ssh_workdir, log_environ=True).exit(0),
-        )
-        self.expect_outcome(result=SUCCESS)
-        self.expect_property(
-            'got_revision', 'f6ad368298bd941e934a41f3babc827b2aa95a1d', self.sourceName
-        )
         return self.run_step()
 
     def test_mode_full_clean_git_credential(self):
