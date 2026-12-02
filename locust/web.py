@@ -560,7 +560,6 @@ class WebUI:
             self.environment.update_user_class(user_settings)
 
             return {}, 201
-
         app.register_blueprint(app_blueprint)
 
     @property
