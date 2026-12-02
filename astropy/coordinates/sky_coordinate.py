@@ -263,6 +263,188 @@ class SkyCoord(MaskableShapedLikeNDArray):
     @property
     def shape(self):
         return self.frame.shape
+    @property
+    def masked(self):
+        return self.data.masked
+
+    @property
+    def mask(self):
+        return self._sky_coord_frame.mask
+
+    @classmethod
+    def from_pixel(cls, xp, yp, wcs, origin=0, mode="all"):
+        """
+        Create a new SkyCoord from pixel coordinates using a World Coordinate System.
+
+        Parameters
+        ----------
+        xp, yp : float or ndarray
+            The coordinates to convert.
+        wcs : `~astropy.wcs.WCS`
+            The WCS to use for convert
+        origin : int
+            Whether to return 0 or 1-based pixel coordinates.
+        mode : 'all' or 'wcs'
+            Whether to do the transformation including distortions (``'all'``) or
+            only including only the core WCS transformation (``'wcs'``).
+
+        Returns
+        -------
+        coord : `~astropy.coordinates.SkyCoord`
+            A new object with sky coordinates corresponding to the input ``xp``
+            and ``yp``.
+
+        See Also
+        --------
+        to_pixel : to do the inverse operation
+        astropy.wcs.utils.pixel_to_skycoord : the implementation of this method
+        """
+        from astropy.wcs.utils import pixel_to_skycoord
+
+        return pixel_to_skycoord(xp, yp, wcs=wcs, origin=origin, mode=mode, cls=cls)
+    @classmethod
+    def guess_from_table(cls, table, **coord_kwargs):
+        r"""
+        A convenience method to create and return a new SkyCoord from the data
+        in an astropy Table.
+
+        This method matches table columns that start with the case-insensitive
+        names of the components of the requested frames (including
+        differentials), if they are also followed by a non-alphanumeric
+        character. It will also match columns that *end* with the component name
+        if a non-alphanumeric character is *before* it.
+
+        For example, the first rule means columns with names like
+        ``'RA[J2000]'`` or ``'ra'`` will be interpreted as ``ra`` attributes for
+        `~astropy.coordinates.ICRS` frames, but ``'RAJ2000'`` or ``'radius'``
+        are *not*. Similarly, the second rule applied to the
+        `~astropy.coordinates.Galactic` frame means that a column named
+        ``'gal_l'`` will be used as the ``l`` component, but ``gall`` or
+        ``'fill'`` will not.
+
+        The definition of alphanumeric here is based on Unicode's definition
+        of alphanumeric, except without ``_`` (which is normally considered
+        alphanumeric).  So for ASCII, this means the non-alphanumeric characters
+        are ``<space>_!"#$%&'()*+,-./\:;<=>?@[]^`{|}~``).
+
+        Parameters
+        ----------
+        table : `~astropy.table.Table` or subclass
+            The table to load data from.
+        **coord_kwargs
+            Any additional keyword arguments are passed directly to this class's
+            constructor.
+
+        Returns
+        -------
+        newsc : `~astropy.coordinates.SkyCoord` or subclass
+            The new instance.
+
+        Raises
+        ------
+        ValueError
+            If more than one match is found in the table for a component,
+            unless the additional matches are also valid frame component names.
+            If a "coord_kwargs" is provided for a value also found in the table.
+
+        """
+        _frame_cls, _frame_kwargs = _get_frame_without_data([], coord_kwargs)
+        frame = _frame_cls(**_frame_kwargs)
+        coord_kwargs["frame"] = coord_kwargs.get("frame", frame)
+
+        representation_component_names = set(
+            frame.get_representation_component_names()
+        ).union(set(frame.get_representation_component_names("s")))
+
+        comp_kwargs = {}
+        for comp_name in representation_component_names:
+            # this matches things like 'ra[...]'' but *not* 'rad'.
+            # note that the "_" must be in there explicitly, because
+            # "alphanumeric" usually includes underscores.
+            starts_with_comp = comp_name + r"(\W|\b|_)"
+            # this part matches stuff like 'center_ra', but *not*
+            # 'aura'
+            ends_with_comp = r".*(\W|\b|_)" + comp_name + r"\b"
+            # the final regex ORs together the two patterns
+            rex = re.compile(
+                rf"({starts_with_comp})|({ends_with_comp})", re.IGNORECASE | re.UNICODE
+            )
+
+            # find all matches
+            matches = {col_name for col_name in table.colnames if rex.match(col_name)}
+
+            # now need to select among matches, also making sure we don't have
+            # an exact match with another component
+            if len(matches) == 0:  # no matches
+                continue
+            elif len(matches) == 1:  # only one match
+                col_name = matches.pop()
+            else:  # more than 1 match
+                # try to sieve out other components
+                matches -= representation_component_names - {comp_name}
+                # if there's only one remaining match, it worked.
+                if len(matches) == 1:
+                    col_name = matches.pop()
+                else:
+                    raise ValueError(
+                        f'Found at least two matches for component "{comp_name}":'
+                        f' "{matches}". Cannot guess coordinates from a table with this'
+                        " ambiguity."
+                    )
+
+            comp_kwargs[comp_name] = table[col_name]
+
+        for k, v in comp_kwargs.items():
+            if k in coord_kwargs:
+                raise ValueError(
+                    f'Found column "{v.name}" in table, but it was already provided as'
+                    ' "{k}" keyword to guess_from_table function.'
+                )
+            coord_kwargs[k] = v
+
+        return cls(**coord_kwargs)
+    @classmethod
+    def from_name(cls, name, frame="icrs", parse=False, cache=True):
+        """
+        Given a name, query the CDS name resolver to attempt to retrieve
+        coordinate information for that object. The search database, sesame
+        url, and  query timeout can be set through configuration items in
+        ``astropy.coordinates.name_resolve`` -- see docstring for
+        `~astropy.coordinates.get_icrs_coordinates` for more
+        information.
+
+        Parameters
+        ----------
+        name : str
+            The name of the object to get coordinates for, e.g. ``'M42'``.
+        frame : str or `BaseCoordinateFrame` class or instance
+            The frame to transform the object to.
+        parse : bool
+            Whether to attempt extracting the coordinates from the name by
+            parsing with a regex. For objects catalog names that have
+            J-coordinates embedded in their names, e.g.,
+            'CRTS SSS100805 J194428-420209', this may be much faster than a
+            Sesame query for the same object name. The coordinates extracted
+            in this way may differ from the database coordinates by a few
+            deci-arcseconds, so only use this option if you do not need
+            sub-arcsecond accuracy for coordinates.
+        cache : bool, optional
+            Determines whether to cache the results or not. To update or
+            overwrite an existing value, pass ``cache='update'``.
+
+        Returns
+        -------
+        coord : SkyCoord
+            Instance of the SkyCoord class.
+        """
+        from .name_resolve import get_icrs_coordinates
+
+        icrs_coord = get_icrs_coordinates(name, parse, cache=cache)
+        icrs_sky_coord = cls(icrs_coord)
+        if frame in ("icrs", icrs_coord.__class__):
+            return icrs_sky_coord
+        else:
+            return icrs_sky_coord.transform_to(frame)
 
     # The following 3 have identical implementation as in BaseCoordinateFrame,
     # but we cannot just rely on __getattr__ to get them from the frame,
@@ -270,9 +452,6 @@ class SkyCoord(MaskableShapedLikeNDArray):
     # (2) masked and mask are abstract properties in MaskableSharedLikeNDArray
     # which thus need to be explicitly defined.
     # TODO: factor out common methods and attributes in a mixin class.
-    @property
-    def masked(self):
-        return self.data.masked
 
     def get_mask(self, *attrs):
         if not attrs:
@@ -285,10 +464,6 @@ class SkyCoord(MaskableShapedLikeNDArray):
         masks = [getattr(v, "mask", None) for v in values]
         # Broadcast makes it readonly too.
         return np.broadcast_to(combine_masks(masks), self.shape)
-
-    @property
-    def mask(self):
-        return self._sky_coord_frame.mask
 
     masked.__doc__ = BaseCoordinateFrame.masked.__doc__
     get_mask.__doc__ = BaseCoordinateFrame.get_mask.__doc__
@@ -1450,38 +1625,6 @@ class SkyCoord(MaskableShapedLikeNDArray):
 
         return skycoord_to_pixel(self, wcs=wcs, origin=origin, mode=mode)
 
-    @classmethod
-    def from_pixel(cls, xp, yp, wcs, origin=0, mode="all"):
-        """
-        Create a new SkyCoord from pixel coordinates using a World Coordinate System.
-
-        Parameters
-        ----------
-        xp, yp : float or ndarray
-            The coordinates to convert.
-        wcs : `~astropy.wcs.WCS`
-            The WCS to use for convert
-        origin : int
-            Whether to return 0 or 1-based pixel coordinates.
-        mode : 'all' or 'wcs'
-            Whether to do the transformation including distortions (``'all'``) or
-            only including only the core WCS transformation (``'wcs'``).
-
-        Returns
-        -------
-        coord : `~astropy.coordinates.SkyCoord`
-            A new object with sky coordinates corresponding to the input ``xp``
-            and ``yp``.
-
-        See Also
-        --------
-        to_pixel : to do the inverse operation
-        astropy.wcs.utils.pixel_to_skycoord : the implementation of this method
-        """
-        from astropy.wcs.utils import pixel_to_skycoord
-
-        return pixel_to_skycoord(xp, yp, wcs=wcs, origin=origin, mode=mode, cls=cls)
-
     def contained_by(self, wcs, image=None, **kwargs):
         """
         Determines if the SkyCoord is contained in the given wcs footprint.
@@ -1723,148 +1866,5 @@ class SkyCoord(MaskableShapedLikeNDArray):
         return (zb - 1) * speed_of_light
 
     # Table interactions
-    @classmethod
-    def guess_from_table(cls, table, **coord_kwargs):
-        r"""
-        A convenience method to create and return a new SkyCoord from the data
-        in an astropy Table.
-
-        This method matches table columns that start with the case-insensitive
-        names of the components of the requested frames (including
-        differentials), if they are also followed by a non-alphanumeric
-        character. It will also match columns that *end* with the component name
-        if a non-alphanumeric character is *before* it.
-
-        For example, the first rule means columns with names like
-        ``'RA[J2000]'`` or ``'ra'`` will be interpreted as ``ra`` attributes for
-        `~astropy.coordinates.ICRS` frames, but ``'RAJ2000'`` or ``'radius'``
-        are *not*. Similarly, the second rule applied to the
-        `~astropy.coordinates.Galactic` frame means that a column named
-        ``'gal_l'`` will be used as the ``l`` component, but ``gall`` or
-        ``'fill'`` will not.
-
-        The definition of alphanumeric here is based on Unicode's definition
-        of alphanumeric, except without ``_`` (which is normally considered
-        alphanumeric).  So for ASCII, this means the non-alphanumeric characters
-        are ``<space>_!"#$%&'()*+,-./\:;<=>?@[]^`{|}~``).
-
-        Parameters
-        ----------
-        table : `~astropy.table.Table` or subclass
-            The table to load data from.
-        **coord_kwargs
-            Any additional keyword arguments are passed directly to this class's
-            constructor.
-
-        Returns
-        -------
-        newsc : `~astropy.coordinates.SkyCoord` or subclass
-            The new instance.
-
-        Raises
-        ------
-        ValueError
-            If more than one match is found in the table for a component,
-            unless the additional matches are also valid frame component names.
-            If a "coord_kwargs" is provided for a value also found in the table.
-
-        """
-        _frame_cls, _frame_kwargs = _get_frame_without_data([], coord_kwargs)
-        frame = _frame_cls(**_frame_kwargs)
-        coord_kwargs["frame"] = coord_kwargs.get("frame", frame)
-
-        representation_component_names = set(
-            frame.get_representation_component_names()
-        ).union(set(frame.get_representation_component_names("s")))
-
-        comp_kwargs = {}
-        for comp_name in representation_component_names:
-            # this matches things like 'ra[...]'' but *not* 'rad'.
-            # note that the "_" must be in there explicitly, because
-            # "alphanumeric" usually includes underscores.
-            starts_with_comp = comp_name + r"(\W|\b|_)"
-            # this part matches stuff like 'center_ra', but *not*
-            # 'aura'
-            ends_with_comp = r".*(\W|\b|_)" + comp_name + r"\b"
-            # the final regex ORs together the two patterns
-            rex = re.compile(
-                rf"({starts_with_comp})|({ends_with_comp})", re.IGNORECASE | re.UNICODE
-            )
-
-            # find all matches
-            matches = {col_name for col_name in table.colnames if rex.match(col_name)}
-
-            # now need to select among matches, also making sure we don't have
-            # an exact match with another component
-            if len(matches) == 0:  # no matches
-                continue
-            elif len(matches) == 1:  # only one match
-                col_name = matches.pop()
-            else:  # more than 1 match
-                # try to sieve out other components
-                matches -= representation_component_names - {comp_name}
-                # if there's only one remaining match, it worked.
-                if len(matches) == 1:
-                    col_name = matches.pop()
-                else:
-                    raise ValueError(
-                        f'Found at least two matches for component "{comp_name}":'
-                        f' "{matches}". Cannot guess coordinates from a table with this'
-                        " ambiguity."
-                    )
-
-            comp_kwargs[comp_name] = table[col_name]
-
-        for k, v in comp_kwargs.items():
-            if k in coord_kwargs:
-                raise ValueError(
-                    f'Found column "{v.name}" in table, but it was already provided as'
-                    ' "{k}" keyword to guess_from_table function.'
-                )
-            coord_kwargs[k] = v
-
-        return cls(**coord_kwargs)
 
     # Name resolve
-    @classmethod
-    def from_name(cls, name, frame="icrs", parse=False, cache=True):
-        """
-        Given a name, query the CDS name resolver to attempt to retrieve
-        coordinate information for that object. The search database, sesame
-        url, and  query timeout can be set through configuration items in
-        ``astropy.coordinates.name_resolve`` -- see docstring for
-        `~astropy.coordinates.get_icrs_coordinates` for more
-        information.
-
-        Parameters
-        ----------
-        name : str
-            The name of the object to get coordinates for, e.g. ``'M42'``.
-        frame : str or `BaseCoordinateFrame` class or instance
-            The frame to transform the object to.
-        parse : bool
-            Whether to attempt extracting the coordinates from the name by
-            parsing with a regex. For objects catalog names that have
-            J-coordinates embedded in their names, e.g.,
-            'CRTS SSS100805 J194428-420209', this may be much faster than a
-            Sesame query for the same object name. The coordinates extracted
-            in this way may differ from the database coordinates by a few
-            deci-arcseconds, so only use this option if you do not need
-            sub-arcsecond accuracy for coordinates.
-        cache : bool, optional
-            Determines whether to cache the results or not. To update or
-            overwrite an existing value, pass ``cache='update'``.
-
-        Returns
-        -------
-        coord : SkyCoord
-            Instance of the SkyCoord class.
-        """
-        from .name_resolve import get_icrs_coordinates
-
-        icrs_coord = get_icrs_coordinates(name, parse, cache=cache)
-        icrs_sky_coord = cls(icrs_coord)
-        if frame in ("icrs", icrs_coord.__class__):
-            return icrs_sky_coord
-        else:
-            return icrs_sky_coord.transform_to(frame)
