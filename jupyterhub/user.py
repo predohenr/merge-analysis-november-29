@@ -249,6 +249,110 @@ class User:
     @property
     def spawner_class(self):
         return self.settings.get('spawner_class', LocalProcessSpawner)
+    @property
+    def spawner(self):
+        return self.spawners['']
+
+    @spawner.setter
+    def spawner(self, spawner):
+        self.spawners[''] = spawner
+
+    @property
+    def running(self):
+        """property for whether the user's default server is running"""
+        if not self.spawners:
+            return False
+        return self.spawner.ready
+
+    @property
+    def active(self):
+        """True if any server is active"""
+        if not self.spawners:
+            return False
+        return any(s.active for s in self.spawners.values())
+
+    @property
+    def spawn_pending(self):
+        warnings.warn(
+            "User.spawn_pending is deprecated in JupyterHub 0.8. Use Spawner.pending",
+            DeprecationWarning,
+        )
+        return self.spawner.pending == 'spawn'
+
+    @property
+    def stop_pending(self):
+        warnings.warn(
+            "User.stop_pending is deprecated in JupyterHub 0.8. Use Spawner.pending",
+            DeprecationWarning,
+        )
+        return self.spawner.pending == 'stop'
+
+    @property
+    def server(self):
+        return self.spawner.server
+
+    @property
+    def escaped_name(self):
+        """My name, escaped for use in URLs, cookies, etc."""
+        return url_escape_path(self.name)
+
+    @property
+    def json_escaped_name(self):
+        """The user name, escaped for use in javascript inserts, etc."""
+        return json.dumps(self.name)[1:-1]
+
+    @property
+    def proxy_spec(self):
+        """The proxy routespec for my default server"""
+        if self.settings.get('subdomain_host'):
+            return url_path_join(self.domain, self.base_url, '/')
+        else:
+            return url_path_join(self.base_url, '/')
+
+    @property
+    def domain(self):
+        """Get the domain for my server."""
+        hook = self.settings.get("subdomain_hook", subdomain_hook_legacy)
+        return hook(self.name, self.settings['domain'], kind='user')
+
+    @property
+    def dns_safe_name(self):
+        """Get a dns-safe encoding of my name
+
+        - always safe value for a single DNS label
+        - max 40 characters, leaving room for additional components
+
+        .. versionadded:: 5.0
+        """
+        return _strict_dns_safe(self.name, max_length=40)
+
+    @property
+    def host(self):
+        """Get the *host* for my server (proto://domain[:port])"""
+        # if subdomains are used, use our domain
+
+        if self.settings.get('subdomain_host'):
+            parsed = urlparse(self.settings['subdomain_host'])
+            h = f"{parsed.scheme}://{self.domain}"
+            if parsed.port:
+                h = f"{h}:{parsed.port}"
+            return h
+        elif self.settings.get("public_url"):
+            # no subdomain, use public host url without path
+            return urlunparse(self.settings["public_url"]._replace(path=""))
+        else:
+            return ""
+
+    @property
+    def url(self):
+        """My URL
+
+        Full name.domain/path if using subdomains, otherwise just my /base/url
+        """
+        if self.settings.get("subdomain_host"):
+            return f"{self.host}{self.base_url}"
+        else:
+            return self.base_url
 
     def get_spawner(self, server_name="", replace_failed=False):
         """Get a spawner by name
@@ -618,13 +722,6 @@ class User:
         return spawner
 
     # singleton property, self.spawner maps onto spawner with empty server_name
-    @property
-    def spawner(self):
-        return self.spawners['']
-
-    @spawner.setter
-    def spawner(self, spawner):
-        self.spawners[''] = spawner
 
     # pass get/setattr to ORM user
     def __getattr__(self, attr):
@@ -641,103 +738,6 @@ class User:
 
     def __repr__(self):
         return repr(self.orm_user)
-
-    @property
-    def running(self):
-        """property for whether the user's default server is running"""
-        if not self.spawners:
-            return False
-        return self.spawner.ready
-
-    @property
-    def active(self):
-        """True if any server is active"""
-        if not self.spawners:
-            return False
-        return any(s.active for s in self.spawners.values())
-
-    @property
-    def spawn_pending(self):
-        warnings.warn(
-            "User.spawn_pending is deprecated in JupyterHub 0.8. Use Spawner.pending",
-            DeprecationWarning,
-        )
-        return self.spawner.pending == 'spawn'
-
-    @property
-    def stop_pending(self):
-        warnings.warn(
-            "User.stop_pending is deprecated in JupyterHub 0.8. Use Spawner.pending",
-            DeprecationWarning,
-        )
-        return self.spawner.pending == 'stop'
-
-    @property
-    def server(self):
-        return self.spawner.server
-
-    @property
-    def escaped_name(self):
-        """My name, escaped for use in URLs, cookies, etc."""
-        return url_escape_path(self.name)
-
-    @property
-    def json_escaped_name(self):
-        """The user name, escaped for use in javascript inserts, etc."""
-        return json.dumps(self.name)[1:-1]
-
-    @property
-    def proxy_spec(self):
-        """The proxy routespec for my default server"""
-        if self.settings.get('subdomain_host'):
-            return url_path_join(self.domain, self.base_url, '/')
-        else:
-            return url_path_join(self.base_url, '/')
-
-    @property
-    def domain(self):
-        """Get the domain for my server."""
-        hook = self.settings.get("subdomain_hook", subdomain_hook_legacy)
-        return hook(self.name, self.settings['domain'], kind='user')
-
-    @property
-    def dns_safe_name(self):
-        """Get a dns-safe encoding of my name
-
-        - always safe value for a single DNS label
-        - max 40 characters, leaving room for additional components
-
-        .. versionadded:: 5.0
-        """
-        return _strict_dns_safe(self.name, max_length=40)
-
-    @property
-    def host(self):
-        """Get the *host* for my server (proto://domain[:port])"""
-        # if subdomains are used, use our domain
-
-        if self.settings.get('subdomain_host'):
-            parsed = urlparse(self.settings['subdomain_host'])
-            h = f"{parsed.scheme}://{self.domain}"
-            if parsed.port:
-                h = f"{h}:{parsed.port}"
-            return h
-        elif self.settings.get("public_url"):
-            # no subdomain, use public host url without path
-            return urlunparse(self.settings["public_url"]._replace(path=""))
-        else:
-            return ""
-
-    @property
-    def url(self):
-        """My URL
-
-        Full name.domain/path if using subdomains, otherwise just my /base/url
-        """
-        if self.settings.get("subdomain_host"):
-            return f"{self.host}{self.base_url}"
-        else:
-            return self.base_url
 
     def server_url(self, server_name=''):
         """Get the url for a server with a given name"""
