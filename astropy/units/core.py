@@ -693,6 +693,100 @@ class UnitBase:
         """The powers of the bases of the unit."""
         return [1]
 
+    @staticmethod
+    def _normalize_equivalencies(equivalencies):
+        """Normalizes equivalencies, ensuring each is a 4-tuple.
+
+        The resulting tuple is of the form::
+
+            (from_unit, to_unit, forward_func, backward_func)
+
+        Parameters
+        ----------
+        equivalencies : list of equivalency pairs, or None
+
+        Returns
+        -------
+        A normalized list, including possible global defaults set by, e.g.,
+        `set_enabled_equivalencies`, except when `equivalencies`=`None`,
+        in which case the returned list is always empty.
+
+        Raises
+        ------
+        ValueError if an equivalency cannot be interpreted
+        """
+        normalized = _normalize_equivalencies(equivalencies)
+        if equivalencies is not None:
+            normalized += get_current_unit_registry().equivalencies
+
+        return normalized
+
+    @cached_property
+    def _hash(self) -> int:
+        return hash(
+            (str(self.scale), *[x.name for x in self.bases], *map(str, self.powers))
+        )
+
+    @deprecated(since="7.0", alternative="to()")
+    def in_units(self, other, value=1.0, equivalencies=[]):
+        """
+        Alias for `to` for backward compatibility with pynbody.
+        """
+        return self.to(other, value=value, equivalencies=equivalencies)
+
+    @lazyproperty
+    def si(self) -> UnitBase:
+        """The unit expressed in terms of SI units."""
+        from . import si
+
+        return self.to_system(si)[0]
+
+    @lazyproperty
+    def cgs(self) -> UnitBase:
+        """The unit expressed in terms of CGS units."""
+        from . import cgs
+
+        return self.to_system(cgs)[0]
+
+    @property
+    def physical_type(self) -> PhysicalType:
+        """
+        Physical type(s) dimensionally compatible with the unit.
+
+        Returns
+        -------
+        `~astropy.units.physical.PhysicalType`
+            A representation of the physical type(s) of a unit.
+
+        Examples
+        --------
+        >>> from astropy import units as u
+        >>> u.m.physical_type
+        PhysicalType('length')
+        >>> (u.m ** 2 / u.s).physical_type
+        PhysicalType({'diffusivity', 'kinematic viscosity'})
+
+        Physical types can be compared to other physical types
+        (recommended in packages) or to strings.
+
+        >>> area = (u.m ** 2).physical_type
+        >>> area == u.m.physical_type ** 2
+        True
+        >>> area == "area"
+        True
+
+        `~astropy.units.physical.PhysicalType` objects can be used for
+        dimensional analysis.
+
+        >>> number_density = u.m.physical_type ** -3
+        >>> velocity = (u.m / u.s).physical_type
+        >>> number_density * velocity
+        PhysicalType('particle flux')
+        """
+        from . import physical
+
+        return physical.get_physical_type(self)
+
     def to_string(self, format: type[Base] | str | None = None, **kwargs) -> str:
         r"""Output the unit in the given format as a string.
 
@@ -745,34 +839,6 @@ class UnitBase:
             return self.to_string(format=format_spec)
         except ValueError:
             return format(str(self), format_spec)
-
-    @staticmethod
-    def _normalize_equivalencies(equivalencies):
-        """Normalizes equivalencies, ensuring each is a 4-tuple.
-
-        The resulting tuple is of the form::
-
-            (from_unit, to_unit, forward_func, backward_func)
-
-        Parameters
-        ----------
-        equivalencies : list of equivalency pairs, or None
-
-        Returns
-        -------
-        A normalized list, including possible global defaults set by, e.g.,
-        `set_enabled_equivalencies`, except when `equivalencies`=`None`,
-        in which case the returned list is always empty.
-
-        Raises
-        ------
-        ValueError if an equivalency cannot be interpreted
-        """
-        normalized = _normalize_equivalencies(equivalencies)
-        if equivalencies is not None:
-            normalized += get_current_unit_registry().equivalencies
-
-        return normalized
 
     def __pow__(self, p: Real) -> CompositeUnit:
         try:  # Handling scalars should be as quick as possible
@@ -884,12 +950,6 @@ class UnitBase:
 
     def __hash__(self) -> int:
         return self._hash
-
-    @cached_property
-    def _hash(self) -> int:
-        return hash(
-            (str(self.scale), *[x.name for x in self.bases], *map(str, self.powers))
-        )
 
     def __getstate__(self) -> dict[str, object]:
         # If we get pickled, we should *not* store the memoized members since
@@ -1181,13 +1241,6 @@ class UnitBase:
             return UNITY
         else:
             return self.get_converter(Unit(other), equivalencies)(value)
-
-    @deprecated(since="7.0", alternative="to()")
-    def in_units(self, other, value=1.0, equivalencies=[]):
-        """
-        Alias for `to` for backward compatibility with pynbody.
-        """
-        return self.to(other, value=value, equivalencies=equivalencies)
 
     def decompose(self, bases: Collection[UnitBase] = ()) -> UnitBase:
         """
@@ -1484,59 +1537,6 @@ class UnitBase:
             self.decompose(bases=system.bases).compose(units=system),
             key=lambda x: len(set(x.bases).difference(system.bases)),
         )
-
-    @lazyproperty
-    def si(self) -> UnitBase:
-        """The unit expressed in terms of SI units."""
-        from . import si
-
-        return self.to_system(si)[0]
-
-    @lazyproperty
-    def cgs(self) -> UnitBase:
-        """The unit expressed in terms of CGS units."""
-        from . import cgs
-
-        return self.to_system(cgs)[0]
-
-    @property
-    def physical_type(self) -> PhysicalType:
-        """
-        Physical type(s) dimensionally compatible with the unit.
-
-        Returns
-        -------
-        `~astropy.units.physical.PhysicalType`
-            A representation of the physical type(s) of a unit.
-
-        Examples
-        --------
-        >>> from astropy import units as u
-        >>> u.m.physical_type
-        PhysicalType('length')
-        >>> (u.m ** 2 / u.s).physical_type
-        PhysicalType({'diffusivity', 'kinematic viscosity'})
-
-        Physical types can be compared to other physical types
-        (recommended in packages) or to strings.
-
-        >>> area = (u.m ** 2).physical_type
-        >>> area == u.m.physical_type ** 2
-        True
-        >>> area == "area"
-        True
-
-        `~astropy.units.physical.PhysicalType` objects can be used for
-        dimensional analysis.
-
-        >>> number_density = u.m.physical_type ** -3
-        >>> velocity = (u.m / u.s).physical_type
-        >>> number_density * velocity
-        PhysicalType('particle flux')
-        """
-        from . import physical
-
-        return physical.get_physical_type(self)
 
     def _get_units_with_same_physical_type(self, equivalencies=[]):
         """
