@@ -489,6 +489,18 @@ def default_cover_pixmap(width: int, height: int) -> PixmapWithDominantColor:
     i = QImage(I('default_cover.png'))
     _, i = resize_to_fit(i, width, height)
     return PixmapWithDominantColor.fromImage(ImageWithDominantColor(i))
+@lru_cache(maxsize=2)
+def all_groupings() -> dict[str, str]:
+    return {
+        'authors': '',
+        'series': _('No series'),
+        'tags': _('Untagged'),
+        'publisher': _('No publisher'),
+        'pubdate': _('Unpublished'),
+        'timestamp': _('Unknown'),
+        'rating': _('Unrated'),
+        'languages': _('No language'),
+    }
 
 
 class ThumbnailerWithDominantColor(Thumbnailer):
@@ -592,18 +604,6 @@ class CachedCoverRenderer:
 
 
 # Layout {{{
-@lru_cache(maxsize=2)
-def all_groupings() -> dict[str, str]:
-    return {
-        'authors': '',
-        'series': _('No series'),
-        'tags': _('Untagged'),
-        'publisher': _('No publisher'),
-        'pubdate': _('Unpublished'),
-        'timestamp': _('Unknown'),
-        'rating': _('Unrated'),
-        'languages': _('No language'),
-    }
 
 
 class LayoutConstraints(NamedTuple):
