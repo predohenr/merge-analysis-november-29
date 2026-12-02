@@ -4,6 +4,7 @@ import os
 import time
 from shutil import copyfile
 from typing import Any, Dict, Optional, Set
+from typing import Set, Optional
 
 from lutris import settings, sysoptions
 from lutris.runners import InvalidRunnerError, import_runner
