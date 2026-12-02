@@ -1560,6 +1560,14 @@ class Group(Command):
         self, *args: t.Any, **kwargs: t.Any
     ) -> t.Callable[[t.Callable[..., t.Any]], Command]: ...
 
+    @t.overload
+    def group(self, __func: t.Callable[..., t.Any]) -> Group: ...
+
+    @t.overload
+    def group(
+        self, *args: t.Any, **kwargs: t.Any
+    ) -> t.Callable[[t.Callable[..., t.Any]], Group]: ...
+
     def command(
         self, *args: t.Any, **kwargs: t.Any
     ) -> t.Callable[[t.Callable[..., t.Any]], Command] | Command:
@@ -1600,14 +1608,6 @@ class Group(Command):
             return decorator(func)
 
         return decorator
-
-    @t.overload
-    def group(self, __func: t.Callable[..., t.Any]) -> Group: ...
-
-    @t.overload
-    def group(
-        self, *args: t.Any, **kwargs: t.Any
-    ) -> t.Callable[[t.Callable[..., t.Any]], Group]: ...
 
     def group(
         self, *args: t.Any, **kwargs: t.Any
@@ -2629,9 +2629,7 @@ class Option(Parameter):
         if name is None:
             if not expose_value:
                 return None, opts, secondary_opts
-            raise TypeError(
-                f"Could not determine name for option with declarations {decls!r}"
-            )
+            raise TypeError("Could not determine name for option")
 
         if not opts and not secondary_opts:
             raise TypeError(
@@ -2995,7 +2993,7 @@ class Argument(Parameter):
         if not decls:
             if not expose_value:
                 return None, [], []
-            raise TypeError("Argument is marked as exposed, but does not have a name.")
+            raise TypeError("Could not determine name for argument")
         if len(decls) == 1:
             name = arg = decls[0]
             name = name.replace("-", "_").lower()
