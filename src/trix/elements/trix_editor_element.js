@@ -443,8 +443,8 @@ export default class TrixEditorElement extends HTMLElement {
   }
 
   get validity() {
-    return this.#delegate.validity
-  }
+  return this.#delegate.validity
+}
 
   get validationMessage() {
     return this.#delegate.validationMessage
