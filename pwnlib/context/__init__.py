@@ -1503,7 +1503,7 @@ class ContextType(object):
         # circular imports
         from pwnlib.util.packing import _need_bytes
         return _need_bytes(v)
-    
+
     @_validator
     def throw_eof_on_incomplete_line(self, v):
         """Whether to raise an :class:`EOFError` if an EOF is received before a newline in ``tube.recvline``.
