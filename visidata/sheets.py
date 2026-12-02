@@ -45,6 +45,141 @@ def _splitcell(sheet, s, width=0, maxheight=1):
                 ret.append([[attr, line]])
     return ret
 
+
+@VisiData.property
+@drawcache
+def _evalcontexts(vd):
+    return {}
+
+@VisiData.api
+def replace(vd, vs):
+    'Replace top sheet with the given sheet `vs`.'
+    vd.sheets.pop(0)
+    return vd.push(vs)
+
+
+@VisiData.api
+def remove(vd, vs):
+    'Remove *vs* from sheets stack, without asking for confirmation.'
+    if vs in vd.sheets:
+        vd.sheets.remove(vs)
+        if vs in vd.allSheets:
+            vd.allSheets.remove(vs)
+            vd.allSheets.append(vs)
+    else:
+        vd.fail('sheet not on stack')
+
+
+@VisiData.api
+def push(vd, vs, pane=0, load=True):
+    'Push Sheet *vs* onto ``vd.sheets`` stack for *pane* (0 for active pane, -1 for inactive pane).  Remove from other position if already on sheets stack.'
+    if not isinstance(vs, BaseSheet):
+        return  # return instead of raise, some commands need this
+
+    if vs in vd.sheets:
+        vd.sheets.remove(vs)
+
+    vs.vd = vd
+    if pane == -1:
+        vs.pane = 2 if vd.activePane == 1 else 1
+    elif pane == 0:
+        if not vd.sheetstack(1): vd.activePane=vs.pane=1
+        elif not vd.sheetstack(2) and vd.options.disp_splitwin_pct != 0: vd.activePane=vs.pane=2
+        else: vs.pane = vd.activePane
+    else:
+        vs.pane = pane
+
+    vd.sheets.insert(0, vs)
+
+    if vs.precious and vs not in vd.allSheets:
+        vd.allSheets.append(vs)
+
+    if load:
+        vs.ensureLoaded()
+    if vd.activeCommand:
+        vs.longname = vd.activeCommand.longname
+
+
+@VisiData.api
+def quit(vd, *sheets):
+    'Remove *sheets* from sheets stack, asking for confirmation if needed.'
+
+    for vs in sheets:
+        vs.confirmQuit('quit')
+        vs.pane = 0
+        vd.remove(vs)
+    if vd.activeCommand:
+        vd.activeSheet.longname = vd.activeCommand.longname
+
+
+@BaseSheet.api
+def confirmQuit(vs, verb='quit'):
+    if vs.options.quitguard and vs.precious and vs.hasBeenModified and not vd._nextCommands:
+        vd.draw_all()
+        vd.confirm(f'{verb} modified sheet "{vs.name}"? ')
+    elif vs.options.getonly('quitguard', vs, False) and not vd._nextCommands:  # if this sheet is specifically guarded
+        vd.draw_all()
+        vd.confirm(f'{verb} guarded sheet "{vs.name}"? ')
+
+
+@BaseSheet.api
+def preloadHook(sheet):
+    'Override to setup for reload().'
+    sheet.confirmQuit('reload')
+    sheet.hasBeenModified = False
+    sheet.calcColLayout()
+
+
+@VisiData.api
+def newSheet(vd, name, ncols, **kwargs):
+    return Sheet(name, columns=[SettableColumn(width=vd.options.default_width) for i in range(ncols)], **kwargs)
+
+
+@BaseSheet.api
+def quitAndReleaseMemory(vs):
+    'Release largest memory consumer refs on *vs* to free up memory.'
+    if isinstance(vs.source, visidata.Path):
+        vs.source.lines.clear() # clear cache of read lines
+
+    if vs.precious: # only precious sheets have meaningful data
+        vs.confirmQuit('quit')
+        vs.rows.clear()
+        vs.rows = UNLOADED
+        vd.remove(vs)
+        vd.allSheets.remove(vs)
+
+
+@BaseSheet.api
+def splitPane(sheet, pct=None):
+    if vd.activeStack[1:]:
+        undersheet = vd.activeStack[1]
+        pane = 1 if undersheet.pane == 2 else 2
+        vd.push(undersheet, pane=pane)
+        vd.activePane = pane
+
+    vd.options.disp_splitwin_pct = pct
+
+
+@Sheet.api
+def async_deepcopy(sheet, rowlist):
+    @asyncthread
+    def _async_deepcopy(newlist, oldlist):
+        for r in vd.Progress(oldlist, 'copying'):
+            newlist.append(deepcopy(r))
+
+    ret = []
+    _async_deepcopy(ret, rowlist)
+    return ret
+
+@BaseSheet.api
+def calcColLayout(sheet):
+    pass  #2790
+
+
+@Column.api
+def formatter_enum(col, fmtdict):
+    return lambda val, fmtdict=fmtdict,*args,**kwargs: fmtdict.__getitem__(val)
+
 disp_column_fill = ' ' # pad chars before column value
 
 class Colorizer:
@@ -1080,141 +1215,11 @@ class SequenceSheet(Sheet):
                 break
             self.addRow(r)
 
-
-@VisiData.property
-@drawcache
-def _evalcontexts(vd):
-    return {}
-
 ## VisiData sheet manipulation
-
-@VisiData.api
-def replace(vd, vs):
-    'Replace top sheet with the given sheet `vs`.'
-    vd.sheets.pop(0)
-    return vd.push(vs)
-
-
-@VisiData.api
-def remove(vd, vs):
-    'Remove *vs* from sheets stack, without asking for confirmation.'
-    if vs in vd.sheets:
-        vd.sheets.remove(vs)
-        if vs in vd.allSheets:
-            vd.allSheets.remove(vs)
-            vd.allSheets.append(vs)
-    else:
-        vd.fail('sheet not on stack')
-
-
-@VisiData.api
-def push(vd, vs, pane=0, load=True):
-    'Push Sheet *vs* onto ``vd.sheets`` stack for *pane* (0 for active pane, -1 for inactive pane).  Remove from other position if already on sheets stack.'
-    if not isinstance(vs, BaseSheet):
-        return  # return instead of raise, some commands need this
-
-    if vs in vd.sheets:
-        vd.sheets.remove(vs)
-
-    vs.vd = vd
-    if pane == -1:
-        vs.pane = 2 if vd.activePane == 1 else 1
-    elif pane == 0:
-        if not vd.sheetstack(1): vd.activePane=vs.pane=1
-        elif not vd.sheetstack(2) and vd.options.disp_splitwin_pct != 0: vd.activePane=vs.pane=2
-        else: vs.pane = vd.activePane
-    else:
-        vs.pane = pane
-
-    vd.sheets.insert(0, vs)
-
-    if vs.precious and vs not in vd.allSheets:
-        vd.allSheets.append(vs)
-
-    if load:
-        vs.ensureLoaded()
-    if vd.activeCommand:
-        vs.longname = vd.activeCommand.longname
-
-
-@VisiData.api
-def quit(vd, *sheets):
-    'Remove *sheets* from sheets stack, asking for confirmation if needed.'
-
-    for vs in sheets:
-        vs.confirmQuit('quit')
-        vs.pane = 0
-        vd.remove(vs)
-    if vd.activeCommand:
-        vd.activeSheet.longname = vd.activeCommand.longname
-
-
-@BaseSheet.api
-def confirmQuit(vs, verb='quit'):
-    if vs.options.quitguard and vs.precious and vs.hasBeenModified and not vd._nextCommands:
-        vd.draw_all()
-        vd.confirm(f'{verb} modified sheet "{vs.name}"? ')
-    elif vs.options.getonly('quitguard', vs, False) and not vd._nextCommands:  # if this sheet is specifically guarded
-        vd.draw_all()
-        vd.confirm(f'{verb} guarded sheet "{vs.name}"? ')
-
-
-@BaseSheet.api
-def preloadHook(sheet):
-    'Override to setup for reload().'
-    sheet.confirmQuit('reload')
-    sheet.hasBeenModified = False
-    sheet.calcColLayout()
-
-
-@VisiData.api
-def newSheet(vd, name, ncols, **kwargs):
-    return Sheet(name, columns=[SettableColumn(width=vd.options.default_width) for i in range(ncols)], **kwargs)
-
-
-@BaseSheet.api
-def quitAndReleaseMemory(vs):
-    'Release largest memory consumer refs on *vs* to free up memory.'
-    if isinstance(vs.source, visidata.Path):
-        vs.source.lines.clear() # clear cache of read lines
-
-    if vs.precious: # only precious sheets have meaningful data
-        vs.confirmQuit('quit')
-        vs.rows.clear()
-        vs.rows = UNLOADED
-        vd.remove(vs)
-        vd.allSheets.remove(vs)
-
-
-@BaseSheet.api
-def splitPane(sheet, pct=None):
-    if vd.activeStack[1:]:
-        undersheet = vd.activeStack[1]
-        pane = 1 if undersheet.pane == 2 else 2
-        vd.push(undersheet, pane=pane)
-        vd.activePane = pane
-
-    vd.options.disp_splitwin_pct = pct
-
-
-@Sheet.api
-def async_deepcopy(sheet, rowlist):
-    @asyncthread
-    def _async_deepcopy(newlist, oldlist):
-        for r in vd.Progress(oldlist, 'copying'):
-            newlist.append(deepcopy(r))
-
-    ret = []
-    _async_deepcopy(ret, rowlist)
-    return ret
 
 
 
 BaseSheet.init('pane', lambda: 1)
-
-@BaseSheet.api
-def calcColLayout(sheet):
-    pass  #2790
 
 
 BaseSheet.addCommand('^R', 'reload-sheet', 'preloadHook(); reload()', 'Reload current sheet')
@@ -1262,11 +1267,6 @@ BaseSheet.addCommand('`', 'open-source', 'vd.push(source)', 'open source sheet')
 BaseSheet.addCommand(None, 'rename-sheet', 'sheet.name = input("rename sheet to: ", value=cleanName(sheet.name))', 'Rename current sheet')
 
 Sheet.addCommand('', 'addcol-source', 'source.addColumn(copy(cursorCol)) if isinstance (source, BaseSheet) else error("source must be sheet")', 'add copy of current column to source sheet')  #988  frosencrantz
-
-
-@Column.api
-def formatter_enum(col, fmtdict):
-    return lambda val, fmtdict=fmtdict,*args,**kwargs: fmtdict.__getitem__(val)
 
 Sheet.addCommand('', 'setcol-formatter', 'cursorCol.formatter=input("set formatter to: ", value=cursorCol.formatter or "generic")', 'set formatter for current column (generic, json, python)')
 Sheet.addCommand('', 'setcol-format-enum', 'cursorCol.fmtstr=input("format replacements (k=v): ", value=f"{cursorDisplay}=", i=len(cursorDisplay)+1); cursorCol.formatter="enum"', 'add secondary type translator to current column from input enum (space-separated)')
