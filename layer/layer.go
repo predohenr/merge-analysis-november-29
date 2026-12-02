@@ -47,9 +47,9 @@ var (
 
 // ChainID is the content-addressable ID of a layer.
 type ChainID = digest.Digest
+type DiffID = digest.Digest
 
 // DiffID is the hash of an individual layer tar.
-type DiffID = digest.Digest
 
 // TarStreamer represents an object which may
 // have its contents exported as a tar stream.
