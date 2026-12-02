@@ -74,59 +74,6 @@ def test_deprecated_warning(runner, deprecated):
         assert deprecated in result.output
 
 
-def test_deprecated_required(runner):
-    with pytest.raises(ValueError, match="is deprecated and still required"):
-        click.Option(["--a"], required=True, deprecated=True)
-
-
-def test_deprecated_prompt(runner):
-    with pytest.raises(ValueError, match="`deprecated` options cannot use `prompt`"):
-        click.Option(["--a"], prompt=True, deprecated=True)
-
-
-def test_invalid_nargs(runner):
-    with pytest.raises(TypeError, match="nargs=-1"):
-
-        @click.command()
-        @click.option("--foo", nargs=-1)
-        def cli(foo):
-            pass
-
-
-def test_nargs_tup_composite_mult(runner):
-    @click.command()
-    @click.option("--item", type=(str, int), multiple=True)
-    def copy(item):
-        for name, id in item:
-            click.echo(f"name={name} id={id:d}")
-
-    result = runner.invoke(copy, ["--item", "peter", "1", "--item", "max", "2"])
-    assert not result.exception
-    assert result.output.splitlines() == ["name=peter id=1", "name=max id=2"]
-
-
-def test_counting(runner):
-    @click.command()
-    @click.option("-v", count=True, help="Verbosity", type=click.IntRange(0, 3))
-    def cli(v):
-        click.echo(f"verbosity={v:d}")
-
-    result = runner.invoke(cli, ["-vvv"])
-    assert not result.exception
-    assert result.output == "verbosity=3\n"
-
-    result = runner.invoke(cli, ["-vvvv"])
-    assert result.exception
-    assert "Invalid value for '-v': 4 is not in the range 0<=x<=3." in result.output
-
-    result = runner.invoke(cli, [])
-    assert not result.exception
-    assert result.output == "verbosity=0\n"
-
-    result = runner.invoke(cli, ["--help"])
-    assert re.search(r"-v\s+Verbosity", result.output) is not None
-
-
 @pytest.mark.parametrize("unknown_flag", ["--foo", "-f"])
 def test_unknown_options(runner, unknown_flag):
     @click.command()
@@ -152,21 +99,6 @@ def test_suggest_possible_options(runner, value, expect):
     )
     result = runner.invoke(cli, [value])
     assert expect in result.output
-
-
-def test_multiple_required(runner):
-    @click.command()
-    @click.option("-m", "--message", multiple=True, required=True)
-    def cli(message):
-        click.echo("\n".join(message))
-
-    result = runner.invoke(cli, ["-m", "foo", "-mbar"])
-    assert not result.exception
-    assert result.output == "foo\nbar\n"
-
-    result = runner.invoke(cli, [])
-    assert result.exception
-    assert "Error: Missing option '-m' / '--message'." in result.output
 
 
 @pytest.mark.parametrize(
@@ -214,42 +146,6 @@ def test_empty_envvar(runner, env_key):
     result = runner.invoke(cli, env={env_key: ""}, auto_envvar_prefix="AUTO")
     assert result.exception is None
     assert result.output == "mypath: None\n"
-
-
-def test_multiple_envvar(runner):
-    @click.command()
-    @click.option("--arg", multiple=True)
-    def cmd(arg):
-        click.echo("|".join(arg))
-
-    result = runner.invoke(
-        cmd, [], auto_envvar_prefix="TEST", env={"TEST_ARG": "foo bar baz"}
-    )
-    assert not result.exception
-    assert result.output == "foo|bar|baz\n"
-
-    @click.command()
-    @click.option("--arg", multiple=True, envvar="X")
-    def cmd(arg):
-        click.echo("|".join(arg))
-
-    result = runner.invoke(cmd, [], env={"X": "foo bar baz"})
-    assert not result.exception
-    assert result.output == "foo|bar|baz\n"
-
-    @click.command()
-    @click.option("--arg", multiple=True, type=click.Path())
-    def cmd(arg):
-        click.echo("|".join(arg))
-
-    result = runner.invoke(
-        cmd,
-        [],
-        auto_envvar_prefix="TEST",
-        env={"TEST_ARG": f"foo{os.path.pathsep}bar"},
-    )
-    assert not result.exception
-    assert result.output == "foo|bar\n"
 
 
 @pytest.mark.parametrize(
@@ -341,6 +237,600 @@ def test_boolean_envvar_bad_values(runner, name, value):
         f"Invalid value for '--shout': {value!r} is not a valid boolean."
         in result.output
     )
+
+
+@pytest.mark.parametrize(
+    ("type", "expect"),
+    [
+        (click.IntRange(1, 32), "1<=x<=32"),
+        (click.IntRange(1, 32, min_open=True, max_open=True), "1<x<32"),
+        (click.IntRange(1), "x>=1"),
+        (click.IntRange(max=32), "x<=32"),
+    ],
+)
+def test_intrange_default_help_text(type, expect):
+    option = click.Option(["--num"], type=type, show_default=True, default=2)
+    context = click.Context(click.Command("test"))
+    assert option.get_help_extra(context) == {"default": "2", "range": expect}
+    result = option.get_help_record(context)[1]
+    assert expect in result
+
+
+@pytest.mark.parametrize("custom_class", (True, False))
+@pytest.mark.parametrize(
+    ("name_specs", "expected"),
+    (
+        (
+            ("-h", "--help"),
+            "  -h, --help  Show this message and exit.\n",
+        ),
+        (
+            ("-h",),
+            "  -h      Show this message and exit.\n"
+            "  --help  Show this message and exit.\n",
+        ),
+        (
+            ("--help",),
+            "  --help  Show this message and exit.\n",
+        ),
+    ),
+)
+def test_help_option_custom_names_and_class(runner, custom_class, name_specs, expected):
+    class CustomHelpOption(click.Option):
+        pass
+
+    option_attrs = {}
+    if custom_class:
+        option_attrs["cls"] = CustomHelpOption
+
+    @click.command()
+    @click.help_option(*name_specs, **option_attrs)
+    def cmd():
+        pass
+
+    for arg in name_specs:
+        result = runner.invoke(cmd, [arg])
+        assert not result.exception
+        assert result.exit_code == 0
+        assert expected in result.output
+
+
+@pytest.mark.parametrize(
+    "option_args,expected",
+    [
+        (["--aggressive", "--all", "-a"], "aggressive"),
+        (["--first", "--second", "--third", "-a", "-b", "-c"], "first"),
+        (["--apple", "--banana", "--cantaloupe", "-a", "-b", "-c"], "apple"),
+        (["--cantaloupe", "--banana", "--apple", "-c", "-b", "-a"], "cantaloupe"),
+        (["-a", "-b", "-c"], "a"),
+        (["-c", "-b", "-a"], "c"),
+        (["-a", "--apple", "-b", "--banana", "-c", "--cantaloupe"], "apple"),
+        (["-c", "-a", "--cantaloupe", "-b", "--banana", "--apple"], "cantaloupe"),
+        (["--from", "-f", "_from"], "_from"),
+        (["--return", "-r", "_ret"], "_ret"),
+    ],
+)
+def test_option_names(runner, option_args, expected):
+    @click.command()
+    @click.option(*option_args, is_flag=True)
+    def cmd(**kwargs):
+        click.echo(str(kwargs[expected]))
+
+    assert cmd.params[0].name == expected
+
+    for form in option_args:
+        if form.startswith("-"):
+            result = runner.invoke(cmd, [form])
+            assert result.output == "True\n"
+
+
+@pytest.mark.parametrize(("default", "expect"), [(False, "no-cache"), (True, "cache")])
+def test_show_default_boolean_flag_name(runner, default, expect):
+    """When a boolean flag has distinct True/False opts, it should show
+    the default opt name instead of the default value. It should only
+    show one name even if multiple are declared.
+    """
+    opt = click.Option(
+        ("--cache/--no-cache", "--c/--nc"),
+        default=default,
+        show_default=True,
+        help="Enable/Disable the cache.",
+    )
+    ctx = click.Context(click.Command("test"))
+    assert opt.get_help_extra(ctx) == {"default": expect}
+    message = opt.get_help_record(ctx)[1]
+    assert f"[default: {expect}]" in message
+
+
+@pytest.mark.parametrize("default", [False, None])
+def test_hide_false_default_boolean_flag_value(runner, default):
+    """When a boolean flag only has one opt and its default is False or
+    None, it will not show the default
+    """
+    opt = click.Option(
+        ("--cache",),
+        is_flag=True,
+        show_default=True,
+        default=default,
+        help="Enable the cache.",
+    )
+    ctx = click.Context(click.Command("test"))
+    assert opt.get_help_extra(ctx) == {}
+    message = opt.get_help_record(ctx)[1]
+    assert "[default: " not in message
+
+
+@pytest.mark.parametrize(
+    ("ctx_value", "opt_value", "extra_value", "expect"),
+    [
+        (None, None, {}, False),
+        (None, False, {}, False),
+        (None, True, {"default": "1"}, True),
+        (False, None, {}, False),
+        (False, False, {}, False),
+        (False, True, {"default": "1"}, True),
+        (True, None, {"default": "1"}, True),
+        (True, False, {}, False),
+        (True, True, {"default": "1"}, True),
+        (False, "one", {"default": "(one)"}, True),
+    ],
+)
+def test_show_default_precedence(ctx_value, opt_value, extra_value, expect):
+    ctx = click.Context(click.Command("test"), show_default=ctx_value)
+    opt = click.Option("-a", default=1, help="value", show_default=opt_value)
+    assert opt.get_help_extra(ctx) == extra_value
+    help = opt.get_help_record(ctx)[1]
+    assert ("default:" in help) is expect
+
+
+@pytest.mark.parametrize(
+    ("args", "expect"),
+    [
+        (None, (None, None, ())),
+        (["--opt"], ("flag", None, ())),
+        (["--opt", "-a", 42], ("flag", "42", ())),
+        (["--opt", "test", "-a", 42], ("test", "42", ())),
+        (["--opt=test", "-a", 42], ("test", "42", ())),
+        (["-o"], ("flag", None, ())),
+        (["-o", "-a", 42], ("flag", "42", ())),
+        (["-o", "test", "-a", 42], ("test", "42", ())),
+        (["-otest", "-a", 42], ("test", "42", ())),
+        (["a", "b", "c"], (None, None, ("a", "b", "c"))),
+        (["--opt", "a", "b", "c"], ("a", None, ("b", "c"))),
+        (["--opt", "test"], ("test", None, ())),
+        (["-otest", "a", "b", "c"], ("test", None, ("a", "b", "c"))),
+        (["--opt=test", "a", "b", "c"], ("test", None, ("a", "b", "c"))),
+    ],
+)
+def test_option_with_optional_value(runner, args, expect):
+    @click.command()
+    @click.option("-o", "--opt", is_flag=False, flag_value="flag")
+    @click.option("-a")
+    @click.argument("b", nargs=-1)
+    def cli(opt, a, b):
+        return opt, a, b
+
+    result = runner.invoke(cli, args, standalone_mode=False, catch_exceptions=False)
+    assert result.return_value == expect
+
+
+@pytest.mark.parametrize(
+    ("opt_params", "pass_flag", "expected"),
+    [
+        # Effect of the presence/absence of flag depending on type
+        ({"type": bool}, False, False),
+        ({"type": bool}, True, True),
+        ({"type": click.BOOL}, False, False),
+        ({"type": click.BOOL}, True, True),
+        ({"type": str}, False, "False"),
+        ({"type": str}, True, "True"),
+        # Effects of default value
+        ({"type": bool, "default": True}, False, True),
+        ({"type": bool, "default": True}, True, True),
+        ({"type": bool, "default": False}, False, False),
+        ({"type": bool, "default": False}, True, True),
+        ({"type": bool, "default": None}, False, False),
+        ({"type": bool, "default": None}, True, True),
+        ({"type": click.BOOL, "default": True}, False, True),
+        ({"type": click.BOOL, "default": True}, True, True),
+        ({"type": click.BOOL, "default": False}, False, False),
+        ({"type": click.BOOL, "default": False}, True, True),
+        ({"type": click.BOOL, "default": None}, False, False),
+        ({"type": click.BOOL, "default": None}, True, True),
+        ({"type": str, "default": True}, False, "True"),
+        ({"type": str, "default": True}, True, "True"),
+        ({"type": str, "default": False}, False, "False"),
+        ({"type": str, "default": False}, True, "True"),
+        ({"type": str, "default": "foo"}, False, "foo"),
+        ({"type": str, "default": "foo"}, True, "foo"),
+        ({"type": str, "default": None}, False, "False"),
+        ({"type": str, "default": None}, True, "True"),
+        # Effects of flag_value
+        ({"type": bool, "flag_value": True}, False, False),
+        ({"type": bool, "flag_value": True}, True, True),
+        ({"type": bool, "flag_value": False}, False, False),
+        ({"type": bool, "flag_value": False}, True, False),
+        ({"type": bool, "flag_value": None}, False, False),
+        ({"type": bool, "flag_value": None}, True, True),
+        ({"type": click.BOOL, "flag_value": True}, False, False),
+        ({"type": click.BOOL, "flag_value": True}, True, True),
+        ({"type": click.BOOL, "flag_value": False}, False, False),
+        ({"type": click.BOOL, "flag_value": False}, True, False),
+        ({"type": click.BOOL, "flag_value": None}, False, False),
+        ({"type": click.BOOL, "flag_value": None}, True, True),
+        ({"type": str, "flag_value": True}, False, "False"),
+        ({"type": str, "flag_value": True}, True, "True"),
+        ({"type": str, "flag_value": False}, False, "False"),
+        ({"type": str, "flag_value": False}, True, "False"),
+        ({"type": str, "flag_value": "foo"}, False, "False"),
+        ({"type": str, "flag_value": "foo"}, True, "foo"),
+        ({"type": str, "flag_value": None}, False, "False"),
+        ({"type": str, "flag_value": None}, True, "True"),
+        # Not passing --foo returns the default value as-is
+        ({"type": bool, "default": True, "flag_value": True}, False, True),
+        ({"type": bool, "default": True, "flag_value": False}, False, True),
+        ({"type": bool, "default": False, "flag_value": True}, False, False),
+        ({"type": bool, "default": False, "flag_value": False}, False, False),
+        ({"type": bool, "default": None, "flag_value": True}, False, False),
+        ({"type": bool, "default": None, "flag_value": False}, False, False),
+        ({"type": str, "default": True, "flag_value": True}, False, "True"),
+        ({"type": str, "default": True, "flag_value": False}, False, "True"),
+        ({"type": str, "default": False, "flag_value": True}, False, "False"),
+        ({"type": str, "default": False, "flag_value": False}, False, "False"),
+        ({"type": str, "default": "foo", "flag_value": True}, False, "foo"),
+        ({"type": str, "default": "foo", "flag_value": False}, False, "foo"),
+        ({"type": str, "default": "foo", "flag_value": "bar"}, False, "foo"),
+        ({"type": str, "default": "foo", "flag_value": None}, False, "foo"),
+        ({"type": str, "default": None, "flag_value": True}, False, "False"),
+        ({"type": str, "default": None, "flag_value": False}, False, "False"),
+        # Passing --foo returns the explicitly set flag_value
+        ({"type": bool, "default": True, "flag_value": True}, True, True),
+        ({"type": bool, "default": True, "flag_value": False}, True, False),
+        ({"type": bool, "default": False, "flag_value": True}, True, True),
+        ({"type": bool, "default": False, "flag_value": False}, True, False),
+        ({"type": bool, "default": None, "flag_value": True}, True, True),
+        ({"type": bool, "default": None, "flag_value": False}, True, False),
+        ({"type": str, "default": True, "flag_value": True}, True, "True"),
+        ({"type": str, "default": True, "flag_value": False}, True, "False"),
+        ({"type": str, "default": False, "flag_value": True}, True, "True"),
+        ({"type": str, "default": False, "flag_value": False}, True, "False"),
+        ({"type": str, "default": "foo", "flag_value": True}, True, "True"),
+        ({"type": str, "default": "foo", "flag_value": False}, True, "False"),
+        ({"type": str, "default": "foo", "flag_value": "bar"}, True, "bar"),
+        ({"type": str, "default": "foo", "flag_value": None}, True, "foo"),
+        ({"type": str, "default": None, "flag_value": True}, True, "True"),
+        ({"type": str, "default": None, "flag_value": False}, True, "False"),
+    ],
+)
+def test_flag_value_and_default(runner, opt_params, pass_flag, expected):
+    @click.command()
+    @click.option("--foo", is_flag=True, **opt_params)
+    def cmd(foo):
+        click.echo(repr(foo))
+
+    result = runner.invoke(cmd, ["--foo"] if pass_flag else [])
+    assert result.output == f"{expected!r}\n"
+
+
+@pytest.mark.parametrize(
+    "opts",
+    [
+        {"type": bool, "default": "foo"},
+        {"type": bool, "flag_value": "foo"},
+        {"type": click.BOOL, "default": "foo"},
+        {"type": click.BOOL, "flag_value": "foo"},
+    ],
+)
+def test_invalid_flag_definition(runner, opts):
+    @click.command()
+    @click.option("--foo", is_flag=True, **opts)
+    def cmd(foo):
+        click.echo(foo)
+
+    result = runner.invoke(cmd, ["--foo"])
+    assert (
+        "Error: Invalid value for '--foo': 'foo' is not a valid boolean"
+        in result.output
+    )
+
+
+@pytest.mark.parametrize(
+    ("flag_value", "envvar_value", "expected"),
+    [
+        # Envvar is set to false, so the flag default value is returned.
+        ("bar", "False", "False"),
+        # Same as above with alternative states and blank values.
+        ("bar", "0", "False"),
+        ("bar", "f", "False"),
+        ("bar", "", "False"),
+        # Envvar is set to true, so the flag_value is returned.
+        ("bar", "True", "bar"),
+        ("bar", "1", "bar"),
+        ("bar", "t", "bar"),
+        # So far we have the same cases as the test_flag_value_and_default
+        # test case. Now instead of passing a boolean-like value, let's use
+        # the flag_value as the envvar value.
+        ("bar", "bar", "bar"),
+        # flag_value is expected to be the exact same in the envvar for the flag to be
+        # activated.
+        ("bar", " bar ", "False"),
+        ("bar", "BAR", "False"),
+        ("bar", "random", "False"),
+        ("bar", "bar random", "False"),
+        ("bar", "random bar", "False"),
+        ("BAR", "BAR", "BAR"),
+        ("BAR", "bar", "False"),
+        (" bar ", " bar ", " bar "),
+        (" bar ", "bar", "False"),
+        (" bar ", "BAR", "False"),
+    ],
+)
+def test_envvar_flag_value(runner, flag_value, envvar_value, expected):
+    """Ensure that flag_value is recognized by the envvar."""
+
+    @click.command()
+    @click.option(
+        "--upper", type=str, is_flag=True, flag_value=flag_value, envvar="UPPER"
+    )
+    def cmd(upper):
+        click.echo(repr(upper))
+
+    result = runner.invoke(cmd, env={"UPPER": envvar_value})
+    assert result.exit_code == 0
+    assert result.output == f"{expected!r}\n"
+
+
+@pytest.mark.parametrize(
+    ("option", "expected"),
+    [
+        # Not boolean flags
+        pytest.param(Option(["-a"], type=int), False, id="int option"),
+        pytest.param(Option(["-a"], type=bool), False, id="bool non-flag [None]"),
+        pytest.param(Option(["-a"], default=True), False, id="bool non-flag [True]"),
+        pytest.param(Option(["-a"], default=False), False, id="bool non-flag [False]"),
+        pytest.param(Option(["-a"], flag_value=1), False, id="non-bool flag_value"),
+        # Boolean flags
+        pytest.param(Option(["-a"], is_flag=True), True, id="is_flag=True"),
+        pytest.param(Option(["-a/-A"]), True, id="secondary option [implicit flag]"),
+        pytest.param(Option(["-a"], flag_value=True), True, id="bool flag_value"),
+    ],
+)
+def test_bool_flag_auto_detection(option, expected):
+    assert option.is_bool_flag is expected
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"count": True, "multiple": True}, "'count' is not valid with 'multiple'."),
+        ({"count": True, "is_flag": True}, "'count' is not valid with 'is_flag'."),
+    ],
+)
+def test_invalid_flag_combinations(runner, kwargs, message):
+    with pytest.raises(TypeError) as e:
+        click.Option(["-a"], **kwargs)
+
+    assert message in str(e.value)
+
+
+@pytest.mark.parametrize(
+    ("choices", "metavars"),
+    [
+        pytest.param(["foo", "bar"], "[TEXT]", id="text choices"),
+        pytest.param([1, 2], "[INTEGER]", id="int choices"),
+        pytest.param([1.0, 2.0], "[FLOAT]", id="float choices"),
+        pytest.param([True, False], "[BOOLEAN]", id="bool choices"),
+        pytest.param(["foo", 1], "[TEXT|INTEGER]", id="text/int choices"),
+        pytest.param(HashType, "[HASHTYPE]", id="enum choices"),
+        pytest.param(Number, "[NUMBER]", id="int enum choices"),
+        pytest.param(Letter, "[LETTER]", id="str enum choices"),
+        pytest.param(Color, "[COLOR]", id="flag enum choices"),
+        pytest.param(ColorInt, "[COLORINT]", id="int flag enum choices"),
+    ],
+)
+def test_usage_show_choices(runner, choices, metavars):
+    """When show_choices=False is set, the --help output
+    should print choice metavars instead of values.
+    """
+
+    @click.command()
+    @click.option("-g", type=click.Choice(choices))
+    def cli_with_choices(g):
+        pass
+
+    @click.command()
+    @click.option(
+        "-g",
+        type=click.Choice(choices),
+        show_choices=False,
+    )
+    def cli_without_choices(g):
+        pass
+
+    result = runner.invoke(cli_with_choices, ["--help"])
+    assert (
+        f"[{'|'.join(i.name if isinstance(i, enum.Enum) else str(i) for i in choices)}]"
+        in result.output
+    )
+
+    result = runner.invoke(cli_without_choices, ["--help"])
+    assert metavars in result.output
+
+
+@pytest.mark.parametrize(
+    ("choices", "default", "default_string"),
+    [
+        (["foo", "bar"], "bar", "bar"),
+        # The default value is not enforced to be in the choices.
+        (["foo", "bar"], "random", "random"),
+        # None cannot be a default value as-is: it left the default value as unset.
+        (["foo", "bar"], None, None),
+        ([0, 1], 0, "0"),
+        # Values are not coerced to the type of the choice, even if equivalent.
+        ([0, 1], 0.0, "0.0"),
+        ([1, 2], 2, "2"),
+        ([1.0, 2.0], 2, "2"),
+        ([1.0, 2.0], 2.0, "2.0"),
+        ([True, False], True, "True"),
+        ([True, False], False, "False"),
+        (["foo", 1], "foo", "foo"),
+        (["foo", 1], 1, "1"),
+        # Enum choices are rendered as their names.
+        # See: https://github.com/pallets/click/issues/2911
+        (HashType, HashType.SHA1, "SHA1"),
+        # Enum choices allow defaults strings that are their names.
+        (HashType, "SHA1", "SHA1"),
+        (Number, Number.TWO, "TWO"),
+        (Letter, Letter.B, "B"),
+        (Color, Color.GREEN, "GREEN"),
+        (ColorInt, ColorInt.GREEN, "GREEN"),
+    ],
+)
+def test_choice_default_rendering(runner, choices, default, default_string):
+    @click.command()
+    @click.option("-g", type=click.Choice(choices), default=default, show_default=True)
+    def cli_with_choices(g):
+        pass
+
+    # Check that the default value is kept normalized to the type of the choice.
+    assert cli_with_choices.params[0].default == default
+
+    result = runner.invoke(cli_with_choices, ["--help"])
+    extra_usage = f"[default: {default_string}]"
+    if default_string is None:
+        assert extra_usage not in result.output
+    else:
+        assert extra_usage in result.output
+
+
+@pytest.mark.parametrize(
+    "opts_one,opts_two",
+    [
+        # No duplicate shortnames
+        (
+            ("-a", "--aardvark"),
+            ("-a", "--avocado"),
+        ),
+        # No duplicate long names
+        (
+            ("-a", "--aardvark"),
+            ("-b", "--aardvark"),
+        ),
+    ],
+)
+def test_duplicate_names_warning(runner, opts_one, opts_two):
+    @click.command()
+    @click.option(*opts_one)
+    @click.option(*opts_two)
+    def cli(one, two):
+        pass
+
+    with pytest.warns(UserWarning):
+        runner.invoke(cli, [])
+
+
+def test_deprecated_required(runner):
+    with pytest.raises(ValueError, match="is deprecated and still required"):
+        click.Option(["--a"], required=True, deprecated=True)
+
+
+def test_deprecated_prompt(runner):
+    with pytest.raises(ValueError, match="`deprecated` options cannot use `prompt`"):
+        click.Option(["--a"], prompt=True, deprecated=True)
+
+
+def test_invalid_nargs(runner):
+    with pytest.raises(TypeError, match="nargs=-1"):
+
+        @click.command()
+        @click.option("--foo", nargs=-1)
+        def cli(foo):
+            pass
+
+
+def test_nargs_tup_composite_mult(runner):
+    @click.command()
+    @click.option("--item", type=(str, int), multiple=True)
+    def copy(item):
+        for name, id in item:
+            click.echo(f"name={name} id={id:d}")
+
+    result = runner.invoke(copy, ["--item", "peter", "1", "--item", "max", "2"])
+    assert not result.exception
+    assert result.output.splitlines() == ["name=peter id=1", "name=max id=2"]
+
+
+def test_counting(runner):
+    @click.command()
+    @click.option("-v", count=True, help="Verbosity", type=click.IntRange(0, 3))
+    def cli(v):
+        click.echo(f"verbosity={v:d}")
+
+    result = runner.invoke(cli, ["-vvv"])
+    assert not result.exception
+    assert result.output == "verbosity=3\n"
+
+    result = runner.invoke(cli, ["-vvvv"])
+    assert result.exception
+    assert "Invalid value for '-v': 4 is not in the range 0<=x<=3." in result.output
+
+    result = runner.invoke(cli, [])
+    assert not result.exception
+    assert result.output == "verbosity=0\n"
+
+    result = runner.invoke(cli, ["--help"])
+    assert re.search(r"-v\s+Verbosity", result.output) is not None
+
+
+def test_multiple_required(runner):
+    @click.command()
+    @click.option("-m", "--message", multiple=True, required=True)
+    def cli(message):
+        click.echo("\n".join(message))
+
+    result = runner.invoke(cli, ["-m", "foo", "-mbar"])
+    assert not result.exception
+    assert result.output == "foo\nbar\n"
+
+    result = runner.invoke(cli, [])
+    assert result.exception
+    assert "Error: Missing option '-m' / '--message'." in result.output
+
+
+def test_multiple_envvar(runner):
+    @click.command()
+    @click.option("--arg", multiple=True)
+    def cmd(arg):
+        click.echo("|".join(arg))
+
+    result = runner.invoke(
+        cmd, [], auto_envvar_prefix="TEST", env={"TEST_ARG": "foo bar baz"}
+    )
+    assert not result.exception
+    assert result.output == "foo|bar|baz\n"
+
+    @click.command()
+    @click.option("--arg", multiple=True, envvar="X")
+    def cmd(arg):
+        click.echo("|".join(arg))
+
+    result = runner.invoke(cmd, [], env={"X": "foo bar baz"})
+    assert not result.exception
+    assert result.output == "foo|bar|baz\n"
+
+    @click.command()
+    @click.option("--arg", multiple=True, type=click.Path())
+    def cmd(arg):
+        click.echo("|".join(arg))
+
+    result = runner.invoke(
+        cmd,
+        [],
+        auto_envvar_prefix="TEST",
+        env={"TEST_ARG": f"foo{os.path.pathsep}bar"},
+    )
+    assert not result.exception
+    assert result.output == "foo|bar\n"
 
 
 def test_multiple_default_help(runner):
@@ -449,23 +939,6 @@ def test_dynamic_default_help_special_method(runner):
     ctx = click.Context(click.Command("cli"))
     assert opt.get_help_extra(ctx) == {"default": "special value"}
     assert "special value" in opt.get_help_record(ctx)[1]
-
-
-@pytest.mark.parametrize(
-    ("type", "expect"),
-    [
-        (click.IntRange(1, 32), "1<=x<=32"),
-        (click.IntRange(1, 32, min_open=True, max_open=True), "1<x<32"),
-        (click.IntRange(1), "x>=1"),
-        (click.IntRange(max=32), "x<=32"),
-    ],
-)
-def test_intrange_default_help_text(type, expect):
-    option = click.Option(["--num"], type=type, show_default=True, default=2)
-    context = click.Context(click.Command("test"))
-    assert option.get_help_extra(context) == {"default": "2", "range": expect}
-    result = option.get_help_record(context)[1]
-    assert expect in result
 
 
 def test_count_default_type_help():
@@ -816,45 +1289,6 @@ def test_option_custom_class_reusable(runner):
         assert "you wont see me" not in result.output
 
 
-@pytest.mark.parametrize("custom_class", (True, False))
-@pytest.mark.parametrize(
-    ("name_specs", "expected"),
-    (
-        (
-            ("-h", "--help"),
-            "  -h, --help  Show this message and exit.\n",
-        ),
-        (
-            ("-h",),
-            "  -h      Show this message and exit.\n"
-            "  --help  Show this message and exit.\n",
-        ),
-        (
-            ("--help",),
-            "  --help  Show this message and exit.\n",
-        ),
-    ),
-)
-def test_help_option_custom_names_and_class(runner, custom_class, name_specs, expected):
-    class CustomHelpOption(click.Option):
-        pass
-
-    option_attrs = {}
-    if custom_class:
-        option_attrs["cls"] = CustomHelpOption
-
-    @click.command()
-    @click.help_option(*name_specs, **option_attrs)
-    def cmd():
-        pass
-
-    for arg in name_specs:
-        result = runner.invoke(cmd, [arg])
-        assert not result.exception
-        assert result.exit_code == 0
-        assert expected in result.output
-
-
 def test_bool_flag_with_type(runner):
     @click.command()
     @click.option("--shout/--no-shout", default=False, type=bool)
@@ -891,56 +1325,9 @@ def test_aliases_for_flags(runner):
     assert result.output == "True\n"
 
 
-@pytest.mark.parametrize(
-    "option_args,expected",
-    [
-        (["--aggressive", "--all", "-a"], "aggressive"),
-        (["--first", "--second", "--third", "-a", "-b", "-c"], "first"),
-        (["--apple", "--banana", "--cantaloupe", "-a", "-b", "-c"], "apple"),
-        (["--cantaloupe", "--banana", "--apple", "-c", "-b", "-a"], "cantaloupe"),
-        (["-a", "-b", "-c"], "a"),
-        (["-c", "-b", "-a"], "c"),
-        (["-a", "--apple", "-b", "--banana", "-c", "--cantaloupe"], "apple"),
-        (["-c", "-a", "--cantaloupe", "-b", "--banana", "--apple"], "cantaloupe"),
-        (["--from", "-f", "_from"], "_from"),
-        (["--return", "-r", "_ret"], "_ret"),
-    ],
-)
-def test_option_names(runner, option_args, expected):
-    @click.command()
-    @click.option(*option_args, is_flag=True)
-    def cmd(**kwargs):
-        click.echo(str(kwargs[expected]))
-
-    assert cmd.params[0].name == expected
-
-    for form in option_args:
-        if form.startswith("-"):
-            result = runner.invoke(cmd, [form])
-            assert result.output == "True\n"
-
-
 def test_flag_duplicate_names(runner):
     with pytest.raises(ValueError, match="cannot use the same flag for true/false"):
         click.Option(["--foo/--foo"], default=False)
-
-
-@pytest.mark.parametrize(("default", "expect"), [(False, "no-cache"), (True, "cache")])
-def test_show_default_boolean_flag_name(runner, default, expect):
-    """When a boolean flag has distinct True/False opts, it should show
-    the default opt name instead of the default value. It should only
-    show one name even if multiple are declared.
-    """
-    opt = click.Option(
-        ("--cache/--no-cache", "--c/--nc"),
-        default=default,
-        show_default=True,
-        help="Enable/Disable the cache.",
-    )
-    ctx = click.Context(click.Command("test"))
-    assert opt.get_help_extra(ctx) == {"default": expect}
-    message = opt.get_help_record(ctx)[1]
-    assert f"[default: {expect}]" in message
 
 
 def test_show_true_default_boolean_flag_value(runner):
@@ -958,24 +1345,6 @@ def test_show_true_default_boolean_flag_value(runner):
     assert opt.get_help_extra(ctx) == {"default": "True"}
     message = opt.get_help_record(ctx)[1]
     assert "[default: True]" in message
-
-
-@pytest.mark.parametrize("default", [False, None])
-def test_hide_false_default_boolean_flag_value(runner, default):
-    """When a boolean flag only has one opt and its default is False or
-    None, it will not show the default
-    """
-    opt = click.Option(
-        ("--cache",),
-        is_flag=True,
-        show_default=True,
-        default=default,
-        help="Enable the cache.",
-    )
-    ctx = click.Context(click.Command("test"))
-    assert opt.get_help_extra(ctx) == {}
-    message = opt.get_help_record(ctx)[1]
-    assert "[default: " not in message
 
 
 def test_show_default_string(runner):
@@ -1015,60 +1384,6 @@ def test_do_not_show_default_empty_multiple():
     assert message == "values"
 
 
-@pytest.mark.parametrize(
-    ("ctx_value", "opt_value", "extra_value", "expect"),
-    [
-        (None, None, {}, False),
-        (None, False, {}, False),
-        (None, True, {"default": "1"}, True),
-        (False, None, {}, False),
-        (False, False, {}, False),
-        (False, True, {"default": "1"}, True),
-        (True, None, {"default": "1"}, True),
-        (True, False, {}, False),
-        (True, True, {"default": "1"}, True),
-        (False, "one", {"default": "(one)"}, True),
-    ],
-)
-def test_show_default_precedence(ctx_value, opt_value, extra_value, expect):
-    ctx = click.Context(click.Command("test"), show_default=ctx_value)
-    opt = click.Option("-a", default=1, help="value", show_default=opt_value)
-    assert opt.get_help_extra(ctx) == extra_value
-    help = opt.get_help_record(ctx)[1]
-    assert ("default:" in help) is expect
-
-
-@pytest.mark.parametrize(
-    ("args", "expect"),
-    [
-        (None, (None, None, ())),
-        (["--opt"], ("flag", None, ())),
-        (["--opt", "-a", 42], ("flag", "42", ())),
-        (["--opt", "test", "-a", 42], ("test", "42", ())),
-        (["--opt=test", "-a", 42], ("test", "42", ())),
-        (["-o"], ("flag", None, ())),
-        (["-o", "-a", 42], ("flag", "42", ())),
-        (["-o", "test", "-a", 42], ("test", "42", ())),
-        (["-otest", "-a", 42], ("test", "42", ())),
-        (["a", "b", "c"], (None, None, ("a", "b", "c"))),
-        (["--opt", "a", "b", "c"], ("a", None, ("b", "c"))),
-        (["--opt", "test"], ("test", None, ())),
-        (["-otest", "a", "b", "c"], ("test", None, ("a", "b", "c"))),
-        (["--opt=test", "a", "b", "c"], ("test", None, ("a", "b", "c"))),
-    ],
-)
-def test_option_with_optional_value(runner, args, expect):
-    @click.command()
-    @click.option("-o", "--opt", is_flag=False, flag_value="flag")
-    @click.option("-a")
-    @click.argument("b", nargs=-1)
-    def cli(opt, a, b):
-        return opt, a, b
-
-    result = runner.invoke(cli, args, standalone_mode=False, catch_exceptions=False)
-    assert result.return_value == expect
-
-
 def test_multiple_option_with_optional_value(runner):
     cli = click.Command(
         "cli",
@@ -1097,205 +1412,6 @@ def test_type_from_flag_value():
     assert param.type is click.INT
     param = click.Option(["-b", "x"], flag_value=8)
     assert param.type is click.INT
-
-
-@pytest.mark.parametrize(
-    ("opt_params", "pass_flag", "expected"),
-    [
-        # Effect of the presence/absence of flag depending on type
-        ({"type": bool}, False, False),
-        ({"type": bool}, True, True),
-        ({"type": click.BOOL}, False, False),
-        ({"type": click.BOOL}, True, True),
-        ({"type": str}, False, "False"),
-        ({"type": str}, True, "True"),
-        # Effects of default value
-        ({"type": bool, "default": True}, False, True),
-        ({"type": bool, "default": True}, True, True),
-        ({"type": bool, "default": False}, False, False),
-        ({"type": bool, "default": False}, True, True),
-        ({"type": bool, "default": None}, False, False),
-        ({"type": bool, "default": None}, True, True),
-        ({"type": click.BOOL, "default": True}, False, True),
-        ({"type": click.BOOL, "default": True}, True, True),
-        ({"type": click.BOOL, "default": False}, False, False),
-        ({"type": click.BOOL, "default": False}, True, True),
-        ({"type": click.BOOL, "default": None}, False, False),
-        ({"type": click.BOOL, "default": None}, True, True),
-        ({"type": str, "default": True}, False, "True"),
-        ({"type": str, "default": True}, True, "True"),
-        ({"type": str, "default": False}, False, "False"),
-        ({"type": str, "default": False}, True, "True"),
-        ({"type": str, "default": "foo"}, False, "foo"),
-        ({"type": str, "default": "foo"}, True, "foo"),
-        ({"type": str, "default": None}, False, "False"),
-        ({"type": str, "default": None}, True, "True"),
-        # Effects of flag_value
-        ({"type": bool, "flag_value": True}, False, False),
-        ({"type": bool, "flag_value": True}, True, True),
-        ({"type": bool, "flag_value": False}, False, False),
-        ({"type": bool, "flag_value": False}, True, False),
-        ({"type": bool, "flag_value": None}, False, False),
-        ({"type": bool, "flag_value": None}, True, True),
-        ({"type": click.BOOL, "flag_value": True}, False, False),
-        ({"type": click.BOOL, "flag_value": True}, True, True),
-        ({"type": click.BOOL, "flag_value": False}, False, False),
-        ({"type": click.BOOL, "flag_value": False}, True, False),
-        ({"type": click.BOOL, "flag_value": None}, False, False),
-        ({"type": click.BOOL, "flag_value": None}, True, True),
-        ({"type": str, "flag_value": True}, False, "False"),
-        ({"type": str, "flag_value": True}, True, "True"),
-        ({"type": str, "flag_value": False}, False, "False"),
-        ({"type": str, "flag_value": False}, True, "False"),
-        ({"type": str, "flag_value": "foo"}, False, "False"),
-        ({"type": str, "flag_value": "foo"}, True, "foo"),
-        ({"type": str, "flag_value": None}, False, "False"),
-        ({"type": str, "flag_value": None}, True, "True"),
-        # Not passing --foo returns the default value as-is
-        ({"type": bool, "default": True, "flag_value": True}, False, True),
-        ({"type": bool, "default": True, "flag_value": False}, False, True),
-        ({"type": bool, "default": False, "flag_value": True}, False, False),
-        ({"type": bool, "default": False, "flag_value": False}, False, False),
-        ({"type": bool, "default": None, "flag_value": True}, False, False),
-        ({"type": bool, "default": None, "flag_value": False}, False, False),
-        ({"type": str, "default": True, "flag_value": True}, False, "True"),
-        ({"type": str, "default": True, "flag_value": False}, False, "True"),
-        ({"type": str, "default": False, "flag_value": True}, False, "False"),
-        ({"type": str, "default": False, "flag_value": False}, False, "False"),
-        ({"type": str, "default": "foo", "flag_value": True}, False, "foo"),
-        ({"type": str, "default": "foo", "flag_value": False}, False, "foo"),
-        ({"type": str, "default": "foo", "flag_value": "bar"}, False, "foo"),
-        ({"type": str, "default": "foo", "flag_value": None}, False, "foo"),
-        ({"type": str, "default": None, "flag_value": True}, False, "False"),
-        ({"type": str, "default": None, "flag_value": False}, False, "False"),
-        # Passing --foo returns the explicitly set flag_value
-        ({"type": bool, "default": True, "flag_value": True}, True, True),
-        ({"type": bool, "default": True, "flag_value": False}, True, False),
-        ({"type": bool, "default": False, "flag_value": True}, True, True),
-        ({"type": bool, "default": False, "flag_value": False}, True, False),
-        ({"type": bool, "default": None, "flag_value": True}, True, True),
-        ({"type": bool, "default": None, "flag_value": False}, True, False),
-        ({"type": str, "default": True, "flag_value": True}, True, "True"),
-        ({"type": str, "default": True, "flag_value": False}, True, "False"),
-        ({"type": str, "default": False, "flag_value": True}, True, "True"),
-        ({"type": str, "default": False, "flag_value": False}, True, "False"),
-        ({"type": str, "default": "foo", "flag_value": True}, True, "True"),
-        ({"type": str, "default": "foo", "flag_value": False}, True, "False"),
-        ({"type": str, "default": "foo", "flag_value": "bar"}, True, "bar"),
-        ({"type": str, "default": "foo", "flag_value": None}, True, "foo"),
-        ({"type": str, "default": None, "flag_value": True}, True, "True"),
-        ({"type": str, "default": None, "flag_value": False}, True, "False"),
-    ],
-)
-def test_flag_value_and_default(runner, opt_params, pass_flag, expected):
-    @click.command()
-    @click.option("--foo", is_flag=True, **opt_params)
-    def cmd(foo):
-        click.echo(repr(foo))
-
-    result = runner.invoke(cmd, ["--foo"] if pass_flag else [])
-    assert result.output == f"{expected!r}\n"
-
-
-@pytest.mark.parametrize(
-    "opts",
-    [
-        {"type": bool, "default": "foo"},
-        {"type": bool, "flag_value": "foo"},
-        {"type": click.BOOL, "default": "foo"},
-        {"type": click.BOOL, "flag_value": "foo"},
-    ],
-)
-def test_invalid_flag_definition(runner, opts):
-    @click.command()
-    @click.option("--foo", is_flag=True, **opts)
-    def cmd(foo):
-        click.echo(foo)
-
-    result = runner.invoke(cmd, ["--foo"])
-    assert (
-        "Error: Invalid value for '--foo': 'foo' is not a valid boolean"
-        in result.output
-    )
-
-
-@pytest.mark.parametrize(
-    ("flag_value", "envvar_value", "expected"),
-    [
-        # Envvar is set to false, so the flag default value is returned.
-        ("bar", "False", "False"),
-        # Same as above with alternative states and blank values.
-        ("bar", "0", "False"),
-        ("bar", "f", "False"),
-        ("bar", "", "False"),
-        # Envvar is set to true, so the flag_value is returned.
-        ("bar", "True", "bar"),
-        ("bar", "1", "bar"),
-        ("bar", "t", "bar"),
-        # So far we have the same cases as the test_flag_value_and_default
-        # test case. Now instead of passing a boolean-like value, let's use
-        # the flag_value as the envvar value.
-        ("bar", "bar", "bar"),
-        # flag_value is expected to be the exact same in the envvar for the flag to be
-        # activated.
-        ("bar", " bar ", "False"),
-        ("bar", "BAR", "False"),
-        ("bar", "random", "False"),
-        ("bar", "bar random", "False"),
-        ("bar", "random bar", "False"),
-        ("BAR", "BAR", "BAR"),
-        ("BAR", "bar", "False"),
-        (" bar ", " bar ", " bar "),
-        (" bar ", "bar", "False"),
-        (" bar ", "BAR", "False"),
-    ],
-)
-def test_envvar_flag_value(runner, flag_value, envvar_value, expected):
-    """Ensure that flag_value is recognized by the envvar."""
-
-    @click.command()
-    @click.option(
-        "--upper", type=str, is_flag=True, flag_value=flag_value, envvar="UPPER"
-    )
-    def cmd(upper):
-        click.echo(repr(upper))
-
-    result = runner.invoke(cmd, env={"UPPER": envvar_value})
-    assert result.exit_code == 0
-    assert result.output == f"{expected!r}\n"
-
-
-@pytest.mark.parametrize(
-    ("option", "expected"),
-    [
-        # Not boolean flags
-        pytest.param(Option(["-a"], type=int), False, id="int option"),
-        pytest.param(Option(["-a"], type=bool), False, id="bool non-flag [None]"),
-        pytest.param(Option(["-a"], default=True), False, id="bool non-flag [True]"),
-        pytest.param(Option(["-a"], default=False), False, id="bool non-flag [False]"),
-        pytest.param(Option(["-a"], flag_value=1), False, id="non-bool flag_value"),
-        # Boolean flags
-        pytest.param(Option(["-a"], is_flag=True), True, id="is_flag=True"),
-        pytest.param(Option(["-a/-A"]), True, id="secondary option [implicit flag]"),
-        pytest.param(Option(["-a"], flag_value=True), True, id="bool flag_value"),
-    ],
-)
-def test_bool_flag_auto_detection(option, expected):
-    assert option.is_bool_flag is expected
-
-
-@pytest.mark.parametrize(
-    ("kwargs", "message"),
-    [
-        ({"count": True, "multiple": True}, "'count' is not valid with 'multiple'."),
-        ({"count": True, "is_flag": True}, "'count' is not valid with 'is_flag'."),
-    ],
-)
-def test_invalid_flag_combinations(runner, kwargs, message):
-    with pytest.raises(TypeError) as e:
-        click.Option(["-a"], **kwargs)
-
-    assert message in str(e.value)
 
 
 def test_non_flag_with_non_negatable_default(runner):
@@ -1337,119 +1453,3 @@ class ColorInt(enum.IntFlag):
     RED = enum.auto()
     GREEN = enum.auto()
     BLUE = enum.auto()
-
-
-@pytest.mark.parametrize(
-    ("choices", "metavars"),
-    [
-        pytest.param(["foo", "bar"], "[TEXT]", id="text choices"),
-        pytest.param([1, 2], "[INTEGER]", id="int choices"),
-        pytest.param([1.0, 2.0], "[FLOAT]", id="float choices"),
-        pytest.param([True, False], "[BOOLEAN]", id="bool choices"),
-        pytest.param(["foo", 1], "[TEXT|INTEGER]", id="text/int choices"),
-        pytest.param(HashType, "[HASHTYPE]", id="enum choices"),
-        pytest.param(Number, "[NUMBER]", id="int enum choices"),
-        pytest.param(Letter, "[LETTER]", id="str enum choices"),
-        pytest.param(Color, "[COLOR]", id="flag enum choices"),
-        pytest.param(ColorInt, "[COLORINT]", id="int flag enum choices"),
-    ],
-)
-def test_usage_show_choices(runner, choices, metavars):
-    """When show_choices=False is set, the --help output
-    should print choice metavars instead of values.
-    """
-
-    @click.command()
-    @click.option("-g", type=click.Choice(choices))
-    def cli_with_choices(g):
-        pass
-
-    @click.command()
-    @click.option(
-        "-g",
-        type=click.Choice(choices),
-        show_choices=False,
-    )
-    def cli_without_choices(g):
-        pass
-
-    result = runner.invoke(cli_with_choices, ["--help"])
-    assert (
-        f"[{'|'.join(i.name if isinstance(i, enum.Enum) else str(i) for i in choices)}]"
-        in result.output
-    )
-
-    result = runner.invoke(cli_without_choices, ["--help"])
-    assert metavars in result.output
-
-
-@pytest.mark.parametrize(
-    ("choices", "default", "default_string"),
-    [
-        (["foo", "bar"], "bar", "bar"),
-        # The default value is not enforced to be in the choices.
-        (["foo", "bar"], "random", "random"),
-        # None cannot be a default value as-is: it left the default value as unset.
-        (["foo", "bar"], None, None),
-        ([0, 1], 0, "0"),
-        # Values are not coerced to the type of the choice, even if equivalent.
-        ([0, 1], 0.0, "0.0"),
-        ([1, 2], 2, "2"),
-        ([1.0, 2.0], 2, "2"),
-        ([1.0, 2.0], 2.0, "2.0"),
-        ([True, False], True, "True"),
-        ([True, False], False, "False"),
-        (["foo", 1], "foo", "foo"),
-        (["foo", 1], 1, "1"),
-        # Enum choices are rendered as their names.
-        # See: https://github.com/pallets/click/issues/2911
-        (HashType, HashType.SHA1, "SHA1"),
-        # Enum choices allow defaults strings that are their names.
-        (HashType, "SHA1", "SHA1"),
-        (Number, Number.TWO, "TWO"),
-        (Letter, Letter.B, "B"),
-        (Color, Color.GREEN, "GREEN"),
-        (ColorInt, ColorInt.GREEN, "GREEN"),
-    ],
-)
-def test_choice_default_rendering(runner, choices, default, default_string):
-    @click.command()
-    @click.option("-g", type=click.Choice(choices), default=default, show_default=True)
-    def cli_with_choices(g):
-        pass
-
-    # Check that the default value is kept normalized to the type of the choice.
-    assert cli_with_choices.params[0].default == default
-
-    result = runner.invoke(cli_with_choices, ["--help"])
-    extra_usage = f"[default: {default_string}]"
-    if default_string is None:
-        assert extra_usage not in result.output
-    else:
-        assert extra_usage in result.output
-
-
-@pytest.mark.parametrize(
-    "opts_one,opts_two",
-    [
-        # No duplicate shortnames
-        (
-            ("-a", "--aardvark"),
-            ("-a", "--avocado"),
-        ),
-        # No duplicate long names
-        (
-            ("-a", "--aardvark"),
-            ("-b", "--aardvark"),
-        ),
-    ],
-)
-def test_duplicate_names_warning(runner, opts_one, opts_two):
-    @click.command()
-    @click.option(*opts_one)
-    @click.option(*opts_two)
-    def cli(one, two):
-        pass
-
-    with pytest.warns(UserWarning):
-        runner.invoke(cli, [])
