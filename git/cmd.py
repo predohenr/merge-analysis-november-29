@@ -973,63 +973,6 @@ class Git(metaclass=_GitMeta):
             if unsafe_option is not None:
                 raise UnsafeOptionError(f"{unsafe_option} is not allowed, use `allow_unsafe_options=True` to allow it.")
 
-    AutoInterrupt: TypeAlias = _AutoInterrupt
-
-    CatFileContentStream: TypeAlias = _CatFileContentStream
-
-    def __init__(self, working_dir: Union[None, PathLike] = None) -> None:
-        """Initialize this instance with:
-
-        :param working_dir:
-            Git directory we should work in. If ``None``, we always work in the current
-            directory as returned by :func:`os.getcwd`.
-            This is meant to be the working tree directory if available, or the
-            ``.git`` directory in case of bare repositories.
-        """
-        super().__init__()
-        self._working_dir = expand_path(working_dir)
-        self._git_options: Union[List[str], Tuple[str, ...]] = ()
-        self._persistent_git_options: List[str] = []
-
-        # Extra environment variables to pass to git commands
-        self._environment: Dict[str, str] = {}
-
-        # Cached version slots
-        self._version_info: Union[Tuple[int, ...], None] = None
-        self._version_info_token: object = None
-
-        # Cached command slots
-        self.cat_file_header: Union[None, TBD] = None
-        self.cat_file_all: Union[None, TBD] = None
-
-    def __getattribute__(self, name: str) -> Any:
-        if name == "USE_SHELL":
-            _warn_use_shell(extra_danger=False)
-        return super().__getattribute__(name)
-
-    def __getattr__(self, name: str) -> Any:
-        """A convenience method as it allows to call the command as if it was an object.
-
-        :return:
-            Callable object that will execute call :meth:`_call_process` with your
-            arguments.
-        """
-        if name.startswith("_"):
-            return super().__getattribute__(name)
-        return lambda *args, **kwargs: self._call_process(name, *args, **kwargs)
-
-    def set_persistent_git_options(self, **kwargs: Any) -> None:
-        """Specify command line options to the git executable for subsequent
-        subcommand calls.
-
-        :param kwargs:
-            A dict of keyword arguments.
-            These arguments are passed as in :meth:`_call_process`, but will be passed
-            to the git command rather than the subcommand.
-        """
-
-        self._persistent_git_options = self.transform_kwargs(split_single_char_options=True, **kwargs)
-
     @property
     def working_dir(self) -> Union[None, PathLike]:
         """:return: Git directory we are working on"""
@@ -1108,6 +1051,113 @@ class Git(metaclass=_GitMeta):
         as_process: Literal[False],
         stdout_as_string: Literal[False],
     ) -> bytes: ...
+
+    @contextlib.contextmanager
+    def custom_environment(self, **kwargs: Any) -> Iterator[None]:
+        """A context manager around the above :meth:`update_environment` method to
+        restore the environment back to its previous state after operation.
+
+        Examples::
+
+            with self.custom_environment(GIT_SSH='/bin/ssh_wrapper'):
+                repo.remotes.origin.fetch()
+
+        :param kwargs:
+            See :meth:`update_environment`.
+        """
+        old_env = self.update_environment(**kwargs)
+        try:
+            yield
+        finally:
+            self.update_environment(**old_env)
+
+    @classmethod
+    def _unpack_args(cls, arg_list: Sequence[str]) -> List[str]:
+        outlist = []
+        if isinstance(arg_list, (list, tuple)):
+            for arg in arg_list:
+                outlist.extend(cls._unpack_args(arg))
+        else:
+            outlist.append(str(arg_list))
+
+        return outlist
+
+    @overload
+    def _call_process(
+        self, method: str, *args: None, **kwargs: None
+    ) -> str: ...  # If no args were given, execute the call with all defaults.
+
+    @overload
+    def _call_process(
+        self,
+        method: str,
+        istream: int,
+        as_process: Literal[True],
+        *args: Any,
+        **kwargs: Any,
+    ) -> "Git.AutoInterrupt": ...
+
+    @overload
+    def _call_process(
+        self, method: str, *args: Any, **kwargs: Any
+    ) -> Union[str, bytes, Tuple[int, Union[str, bytes], str], "Git.AutoInterrupt"]: ...
+
+    AutoInterrupt: TypeAlias = _AutoInterrupt
+
+    CatFileContentStream: TypeAlias = _CatFileContentStream
+
+    def __init__(self, working_dir: Union[None, PathLike] = None) -> None:
+        """Initialize this instance with:
+
+        :param working_dir:
+            Git directory we should work in. If ``None``, we always work in the current
+            directory as returned by :func:`os.getcwd`.
+            This is meant to be the working tree directory if available, or the
+            ``.git`` directory in case of bare repositories.
+        """
+        super().__init__()
+        self._working_dir = expand_path(working_dir)
+        self._git_options: Union[List[str], Tuple[str, ...]] = ()
+        self._persistent_git_options: List[str] = []
+
+        # Extra environment variables to pass to git commands
+        self._environment: Dict[str, str] = {}
+
+        # Cached version slots
+        self._version_info: Union[Tuple[int, ...], None] = None
+        self._version_info_token: object = None
+
+        # Cached command slots
+        self.cat_file_header: Union[None, TBD] = None
+        self.cat_file_all: Union[None, TBD] = None
+
+    def __getattribute__(self, name: str) -> Any:
+        if name == "USE_SHELL":
+            _warn_use_shell(extra_danger=False)
+        return super().__getattribute__(name)
+
+    def __getattr__(self, name: str) -> Any:
+        """A convenience method as it allows to call the command as if it was an object.
+
+        :return:
+            Callable object that will execute call :meth:`_call_process` with your
+            arguments.
+        """
+        if name.startswith("_"):
+            return super().__getattribute__(name)
+        return lambda *args, **kwargs: self._call_process(name, *args, **kwargs)
+
+    def set_persistent_git_options(self, **kwargs: Any) -> None:
+        """Specify command line options to the git executable for subsequent
+        subcommand calls.
+
+        :param kwargs:
+            A dict of keyword arguments.
+            These arguments are passed as in :meth:`_call_process`, but will be passed
+            to the git command rather than the subcommand.
+        """
+
+        self._persistent_git_options = self.transform_kwargs(split_single_char_options=True, **kwargs)
 
     def execute(
         self,
@@ -1489,25 +1539,6 @@ class Git(metaclass=_GitMeta):
                 del self._environment[key]
         return old_env
 
-    @contextlib.contextmanager
-    def custom_environment(self, **kwargs: Any) -> Iterator[None]:
-        """A context manager around the above :meth:`update_environment` method to
-        restore the environment back to its previous state after operation.
-
-        Examples::
-
-            with self.custom_environment(GIT_SSH='/bin/ssh_wrapper'):
-                repo.remotes.origin.fetch()
-
-        :param kwargs:
-            See :meth:`update_environment`.
-        """
-        old_env = self.update_environment(**kwargs)
-        try:
-            yield
-        finally:
-            self.update_environment(**old_env)
-
     def transform_kwarg(self, name: str, value: Any, split_single_char_options: bool) -> List[str]:
         if len(name) == 1:
             if value is True:
@@ -1535,17 +1566,6 @@ class Git(metaclass=_GitMeta):
                 args += self.transform_kwarg(k, v, split_single_char_options)
         return args
 
-    @classmethod
-    def _unpack_args(cls, arg_list: Sequence[str]) -> List[str]:
-        outlist = []
-        if isinstance(arg_list, (list, tuple)):
-            for arg in arg_list:
-                outlist.extend(cls._unpack_args(arg))
-        else:
-            outlist.append(str(arg_list))
-
-        return outlist
-
     def __call__(self, **kwargs: Any) -> "Git":
         """Specify command line options to the git executable for a subcommand call.
 
@@ -1560,26 +1580,6 @@ class Git(metaclass=_GitMeta):
         """
         self._git_options = self.transform_kwargs(split_single_char_options=True, **kwargs)
         return self
-
-    @overload
-    def _call_process(
-        self, method: str, *args: None, **kwargs: None
-    ) -> str: ...  # If no args were given, execute the call with all defaults.
-
-    @overload
-    def _call_process(
-        self,
-        method: str,
-        istream: int,
-        as_process: Literal[True],
-        *args: Any,
-        **kwargs: Any,
-    ) -> "Git.AutoInterrupt": ...
-
-    @overload
-    def _call_process(
-        self, method: str, *args: Any, **kwargs: Any
-    ) -> Union[str, bytes, Tuple[int, Union[str, bytes], str], "Git.AutoInterrupt"]: ...
 
     def _call_process(
         self, method: str, *args: Any, **kwargs: Any
