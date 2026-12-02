@@ -771,7 +771,6 @@ class BufferPrimitiveCollection {
   get positionDatatype() {
     return this._positionDatatype;
   }
-
   /**
    * When <code>true</code>, integer position values are treated as normalized
    * values, where the full integer range maps to [-1, 1] (signed) or [0, 1]
