@@ -231,6 +231,9 @@ class Matrix3 {
     result[8] = matrix[8];
     return result;
   }
+  clone(result) {
+    return Matrix3.clone(this, result);
+  }
 
   /**
    * Creates a Matrix3 instance from a column-major order array.
@@ -239,6 +242,7 @@ class Matrix3 {
    * @param {Matrix3} [result] The object in which the result will be stored, if undefined a new instance will be created.
    * @returns {Matrix3} The modified result parameter, or a new Matrix3 instance if one was not provided.
    */
+
   static fromColumnMajorArray(values, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.defined("values", values);
@@ -256,6 +260,7 @@ class Matrix3 {
    * @param {Matrix3} [result] The object in which the result will be stored, if undefined a new instance will be created.
    * @returns {Matrix3} The modified result parameter, or a new Matrix3 instance if one was not provided.
    */
+
   static fromRowMajorArray(values, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.defined("values", values);
@@ -293,6 +298,7 @@ class Matrix3 {
    * @param {Matrix3} [result] The object in which the result will be stored, if undefined a new instance will be created.
    * @returns {Matrix3} The 3x3 rotation matrix from this quaternion.
    */
+
   static fromQuaternion(quaternion, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("quaternion", quaternion);
@@ -343,6 +349,7 @@ class Matrix3 {
    * @param {Matrix3} [result] The object in which the result will be stored, if undefined a new instance will be created.
    * @returns {Matrix3} The 3x3 rotation matrix from this headingPitchRoll.
    */
+
   static fromHeadingPitchRoll(headingPitchRoll, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("headingPitchRoll", headingPitchRoll);
@@ -396,6 +403,7 @@ class Matrix3 {
    * //   [0.0, 0.0, 9.0]
    * const m = Cesium.Matrix3.fromScale(new Cesium.Cartesian3(7.0, 8.0, 9.0));
    */
+
   static fromScale(scale, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("scale", scale);
@@ -441,6 +449,7 @@ class Matrix3 {
    * //   [0.0, 0.0, 2.0]
    * const m = Cesium.Matrix3.fromUniformScale(2.0);
    */
+
   static fromUniformScale(scale, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.number("scale", scale);
@@ -476,6 +485,7 @@ class Matrix3 {
    * //   [-8.0, 7.0,  0.0]
    * const m = Cesium.Matrix3.fromCrossProduct(new Cesium.Cartesian3(7.0, 8.0, 9.0));
    */
+
   static fromCrossProduct(vector, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("vector", vector);
@@ -520,6 +530,7 @@ class Matrix3 {
    * const m = Cesium.Matrix3.fromRotationX(Cesium.Math.toRadians(45.0));
    * const rotated = Cesium.Matrix3.multiplyByVector(m, p, new Cesium.Cartesian3());
    */
+
   static fromRotationX(angle, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.number("angle", angle);
@@ -568,6 +579,7 @@ class Matrix3 {
    * const m = Cesium.Matrix3.fromRotationY(Cesium.Math.toRadians(45.0));
    * const rotated = Cesium.Matrix3.multiplyByVector(m, p, new Cesium.Cartesian3());
    */
+
   static fromRotationY(angle, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.number("angle", angle);
@@ -616,6 +628,7 @@ class Matrix3 {
    * const m = Cesium.Matrix3.fromRotationZ(Cesium.Math.toRadians(45.0));
    * const rotated = Cesium.Matrix3.multiplyByVector(m, p, new Cesium.Cartesian3());
    */
+
   static fromRotationZ(angle, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.number("angle", angle);
@@ -659,6 +672,7 @@ class Matrix3 {
    * @param {number[]} [result] The Array onto which to store the result.
    * @returns {number[]} The modified Array parameter or a new Array instance if one was not provided.
    */
+
   static toArray(matrix, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("matrix", matrix);
@@ -705,6 +719,7 @@ class Matrix3 {
    * const column1Row0 = myMatrix[column1Row0Index]
    * myMatrix[column1Row0Index] = 10.0;
    */
+
   static getElementIndex(column, row) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.number.greaterThanOrEquals("row", row, 0);
@@ -726,6 +741,7 @@ class Matrix3 {
    *
    * @exception {DeveloperError} index must be 0, 1, or 2.
    */
+
   static getColumn(matrix, index, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("matrix", matrix);
@@ -760,6 +776,7 @@ class Matrix3 {
    *
    * @exception {DeveloperError} index must be 0, 1, or 2.
    */
+
   static setColumn(matrix, index, cartesian, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("matrix", matrix);
@@ -792,6 +809,7 @@ class Matrix3 {
    *
    * @exception {DeveloperError} index must be 0, 1, or 2.
    */
+
   static getRow(matrix, index, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("matrix", matrix);
@@ -824,6 +842,7 @@ class Matrix3 {
    *
    * @exception {DeveloperError} index must be 0, 1, or 2.
    */
+
   static setRow(matrix, index, cartesian, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("matrix", matrix);
@@ -861,6 +880,7 @@ class Matrix3 {
    * @see Matrix3.multiplyByUniformScale
    * @see Matrix3.getScale
    */
+
   static setScale(matrix, scale, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("matrix", matrix);
@@ -902,6 +922,7 @@ class Matrix3 {
    * @see Matrix3.multiplyByUniformScale
    * @see Matrix3.getScale
    */
+
   static setUniformScale(matrix, scale, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("matrix", matrix);
@@ -941,6 +962,7 @@ class Matrix3 {
    * @see Matrix3.setScale
    * @see Matrix3.setUniformScale
    */
+
   static getScale(matrix, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("matrix", matrix);
@@ -966,6 +988,7 @@ class Matrix3 {
    * @param {Matrix3} matrix The matrix.
    * @returns {number} The maximum scale.
    */
+
   static getMaximumScale(matrix) {
     Matrix3.getScale(matrix, scaleScratch3);
     return Cartesian3.maximumComponent(scaleScratch3);
@@ -981,6 +1004,7 @@ class Matrix3 {
    *
    * @see Matrix3.getRotation
    */
+
   static setRotation(matrix, rotation, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("matrix", matrix);
@@ -1011,6 +1035,7 @@ class Matrix3 {
    *
    * @see Matrix3.setRotation
    */
+
   static getRotation(matrix, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("matrix", matrix);
@@ -1040,6 +1065,7 @@ class Matrix3 {
    * @param {Matrix3} result The object onto which to store the result.
    * @returns {Matrix3} The modified result parameter.
    */
+
   static multiply(left, right, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("left", left);
@@ -1088,6 +1114,7 @@ class Matrix3 {
    * @param {Matrix3} result The object onto which to store the result.
    * @returns {Matrix3} The modified result parameter.
    */
+
   static add(left, right, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("left", left);
@@ -1115,6 +1142,7 @@ class Matrix3 {
    * @param {Matrix3} result The object onto which to store the result.
    * @returns {Matrix3} The modified result parameter.
    */
+
   static subtract(left, right, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("left", left);
@@ -1142,6 +1170,7 @@ class Matrix3 {
    * @param {Cartesian3} result The object onto which to store the result.
    * @returns {Cartesian3} The modified result parameter.
    */
+
   static multiplyByVector(matrix, cartesian, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("matrix", matrix);
@@ -1171,6 +1200,7 @@ class Matrix3 {
    * @param {Matrix3} result The object onto which to store the result.
    * @returns {Matrix3} The modified result parameter.
    */
+
   static multiplyByScalar(matrix, scalar, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("matrix", matrix);
@@ -1210,6 +1240,7 @@ class Matrix3 {
    * @see Matrix3.setUniformScale
    * @see Matrix3.getScale
    */
+
   static multiplyByScale(matrix, scale, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("matrix", matrix);
@@ -1249,6 +1280,7 @@ class Matrix3 {
    * @see Matrix3.setUniformScale
    * @see Matrix3.getScale
    */
+
   static multiplyByUniformScale(matrix, scale, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("matrix", matrix);
@@ -1276,6 +1308,7 @@ class Matrix3 {
    * @param {Matrix3} result The object onto which to store the result.
    * @returns {Matrix3} The modified result parameter.
    */
+
   static negate(matrix, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("matrix", matrix);
@@ -1301,6 +1334,7 @@ class Matrix3 {
    * @param {Matrix3} result The object onto which to store the result.
    * @returns {Matrix3} The modified result parameter.
    */
+
   static transpose(matrix, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("matrix", matrix);
@@ -1360,6 +1394,7 @@ class Matrix3 {
    * const v = Cesium.Matrix3.getColumn(result.unitary, 0, new Cesium.Cartesian3());          // first eigenvector
    * const c = Cesium.Cartesian3.multiplyByScalar(v, lambda, new Cesium.Cartesian3());        // equal to Cesium.Matrix3.multiplyByVector(a, v)
    */
+
   static computeEigenDecomposition(matrix, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("matrix", matrix);
@@ -1415,6 +1450,7 @@ class Matrix3 {
    * @param {Matrix3} result The object onto which to store the result.
    * @returns {Matrix3} The modified result parameter.
    */
+
   static abs(matrix, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("matrix", matrix);
@@ -1440,6 +1476,7 @@ class Matrix3 {
    * @param {Matrix3} matrix The matrix to use.
    * @returns {number} The value of the determinant of the matrix.
    */
+
   static determinant(matrix) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("matrix", matrix);
@@ -1471,6 +1508,7 @@ class Matrix3 {
    *
    * @exception {DeveloperError} matrix is not invertible.
    */
+
   static inverse(matrix, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("matrix", matrix);
@@ -1516,6 +1554,7 @@ class Matrix3 {
    * @param {Matrix3} result The object onto which to store the result.
    * @returns {Matrix3} The modified result parameter.
    */
+
   static inverseTranspose(matrix, result) {
     //>>includeStart('debug', pragmas.debug);
     Check.typeOf.object("matrix", matrix);
@@ -1536,6 +1575,7 @@ class Matrix3 {
    * @param {Matrix3} [right] The second matrix.
    * @returns {boolean} <code>true</code> if left and right are equal, <code>false</code> otherwise.
    */
+
   static equals(left, right) {
     return (
       left === right ||
@@ -1552,6 +1592,9 @@ class Matrix3 {
         left[8] === right[8])
     );
   }
+  equals(right) {
+    return Matrix3.equals(this, right);
+  }
 
   /**
    * Compares the provided matrices componentwise and returns
@@ -1563,6 +1606,7 @@ class Matrix3 {
    * @param {number} [epsilon=0] The epsilon to use for equality testing.
    * @returns {boolean} <code>true</code> if left and right are within the provided epsilon, <code>false</code> otherwise.
    */
+
   static equalsEpsilon(left, right, epsilon) {
     epsilon = epsilon ?? 0;
 
@@ -1581,12 +1625,16 @@ class Matrix3 {
         Math.abs(left[8] - right[8]) <= epsilon)
     );
   }
+  equalsEpsilon(right, epsilon) {
+    return Matrix3.equalsEpsilon(this, right, epsilon);
+  }
 
   /**
    * Gets the number of items in the collection.
    *
    * @type {number}
    */
+
   get length() {
     return Matrix3.packedLength;
   }
@@ -1597,9 +1645,6 @@ class Matrix3 {
    * @param {Matrix3} [result] The object onto which to store the result.
    * @returns {Matrix3} The modified result parameter or a new Matrix3 instance if one was not provided.
    */
-  clone(result) {
-    return Matrix3.clone(this, result);
-  }
 
   /**
    * Compares this matrix to the provided matrix componentwise and returns
@@ -1608,18 +1653,7 @@ class Matrix3 {
    * @param {Matrix3} [right] The right hand side matrix.
    * @returns {boolean} <code>true</code> if they are equal, <code>false</code> otherwise.
    */
-  equals(right) {
-    return Matrix3.equals(this, right);
-  }
 
-  /**
-   * Compares provided matrix and array, starting from a given array offset.
-   *
-   * @param {Matrix3} matrix
-   * @param {number[]} array
-   * @param {number} offset
-   * @ignore
-   */
   static equalsArray(matrix, array, offset) {
     return (
       matrix[0] === array[offset] &&
@@ -1643,9 +1677,15 @@ class Matrix3 {
    * @param {number} [epsilon=0] The epsilon to use for equality testing.
    * @returns {boolean} <code>true</code> if they are within the provided epsilon, <code>false</code> otherwise.
    */
-  equalsEpsilon(right, epsilon) {
-    return Matrix3.equalsEpsilon(this, right, epsilon);
-  }
+
+  /**
+   * Compares provided matrix and array, starting from a given array offset.
+   *
+   * @param {Matrix3} matrix
+   * @param {number[]} array
+   * @param {number} offset
+   * @ignore
+   */
 
   /**
    * Creates a string representing this Matrix with each row being
