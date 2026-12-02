@@ -245,6 +245,105 @@ def test_parse_indexes_individual_lines(line):
         indexes.parse_indexes(line, strict=True)
 
 
+@pytest.mark.utils
+def test_expand_url_credentials_single_token_with_colon(monkeypatch):
+    """Regression test for GH-6625: a single ``${TOKEN}`` env var whose value
+    contains ``user:password`` must keep the ``:`` as the URL delimiter, not
+    URL-encode it to ``%3A``.
+    """
+    monkeypatch.setenv("MY_TOKEN", "__token__:glpat-secret123")
+
+    result = shell.expand_url_credentials(
+        "https://${MY_TOKEN}@gitlab.example.com/api/v4/projects/123/packages/pypi/simple"
+    )
+    assert "__token__:glpat-secret123@" in result
+    assert "%3A" not in result  # colon must NOT be encoded
+
+
+@pytest.mark.utils
+def test_expand_url_credentials_separate_user_and_password(monkeypatch):
+    """Standard ``${USER}:${PASS}`` syntax must still work and URL-encode
+    special characters in each part independently.
+    """
+    monkeypatch.setenv("MY_USER", "myuser")
+    monkeypatch.setenv("MY_PASS", "p@ssw0rd!")
+
+    result = shell.expand_url_credentials(
+        "https://${MY_USER}:${MY_PASS}@pypi.example.com/simple"
+    )
+    assert "myuser:" in result
+    assert "p%40ssw0rd%21" in result  # @ → %40, ! → %21
+
+
+@pytest.mark.utils
+def test_expand_url_credentials_no_auth():
+    """A URL without credentials must be returned unchanged (plain expansion)."""
+    result = shell.expand_url_credentials("https://pypi.org/simple")
+    assert result == "https://pypi.org/simple"
+
+
+@pytest.mark.utils
+def test_expand_url_credentials_literal_credentials():
+    """Literal (non-env-var) credentials must pass through unchanged."""
+    url = "https://user:pass@pypi.example.com/simple"
+    result = shell.expand_url_credentials(url)
+    assert result == url
+
+
+@pytest.mark.utils
+def test_expand_url_credentials_unset_var_left_unchanged():
+    """An unset env var must be left as its raw ``${VAR}`` token — not
+    percent-encoded — so it can still be expanded later.
+    """
+    result = shell.expand_url_credentials(
+        "https://${NONEXISTENT_VAR_12345}@pypi.example.com/simple"
+    )
+    # The raw placeholder must survive intact (no %24, %7B, %7D encoding).
+    assert "${NONEXISTENT_VAR_12345}@" in result
+
+
+@pytest.mark.utils
+def test_is_virtual_environment_returns_false_for_directory_without_bindir(tmp_path):
+    """``is_virtual_environment`` must tolerate a directory that exists
+    but lacks both ``bin`` and ``Scripts`` subdirectories.
+
+    On Unix, ``Path.glob`` on a non-existent directory returns an empty
+    iterator. On Windows, it raises ``FileNotFoundError`` — pipenv's
+    venv-name resolver iterates ``WORKON_HOME`` and calls this function
+    on every child, so a partially torn-down sibling venv (left over
+    from a parallel test run) crashed `pipenv install` on Windows /
+    Python 3.10 (PR #6665 CI run 25744107117). The fix guards each
+    bindir's existence before globbing; this test pins it.
+    """
+    # Directory exists but contains no bin/ or Scripts/ subdirectory.
+    assert shell.is_virtual_environment(tmp_path) is False
+
+
+@pytest.mark.utils
+def test_is_virtual_environment_returns_true_for_real_venv_layout(tmp_path):
+    """Sanity: when ``bin`` exists with a ``python`` executable, return True."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    python = bindir / "python"
+    python.write_text("#!/usr/bin/env python\n")
+    python.chmod(0o755)
+    assert shell.is_virtual_environment(tmp_path) is True
+
+
+@pytest.mark.utils
+def test_safe_expandvars_with_explicit_env_does_not_leak_ambient_vars(monkeypatch):
+    monkeypatch.setenv("PIPENV_PROJECT_DIR", "/outer/project")
+    path_value = "/usr/bin:/bin"
+    monkeypatch.setenv("PATH", path_value)
+
+    result = shell.safe_expandvars(
+        "$PIPENV_PROJECT_DIR/marker.txt",
+        env={"PATH": path_value},
+    )
+
+    assert result == "$PIPENV_PROJECT_DIR/marker.txt"
+
+
 class TestUtils:
     """Test utility functions in pipenv"""
 
@@ -2413,105 +2512,6 @@ class TestResolverCreateCrossGroupIndexLookup:
 
 
 # --- Regression tests for env-var expansion in source URLs (GH-6625) ---
-
-
-@pytest.mark.utils
-def test_expand_url_credentials_single_token_with_colon(monkeypatch):
-    """Regression test for GH-6625: a single ``${TOKEN}`` env var whose value
-    contains ``user:password`` must keep the ``:`` as the URL delimiter, not
-    URL-encode it to ``%3A``.
-    """
-    monkeypatch.setenv("MY_TOKEN", "__token__:glpat-secret123")
-
-    result = shell.expand_url_credentials(
-        "https://${MY_TOKEN}@gitlab.example.com/api/v4/projects/123/packages/pypi/simple"
-    )
-    assert "__token__:glpat-secret123@" in result
-    assert "%3A" not in result  # colon must NOT be encoded
-
-
-@pytest.mark.utils
-def test_expand_url_credentials_separate_user_and_password(monkeypatch):
-    """Standard ``${USER}:${PASS}`` syntax must still work and URL-encode
-    special characters in each part independently.
-    """
-    monkeypatch.setenv("MY_USER", "myuser")
-    monkeypatch.setenv("MY_PASS", "p@ssw0rd!")
-
-    result = shell.expand_url_credentials(
-        "https://${MY_USER}:${MY_PASS}@pypi.example.com/simple"
-    )
-    assert "myuser:" in result
-    assert "p%40ssw0rd%21" in result  # @ → %40, ! → %21
-
-
-@pytest.mark.utils
-def test_expand_url_credentials_no_auth():
-    """A URL without credentials must be returned unchanged (plain expansion)."""
-    result = shell.expand_url_credentials("https://pypi.org/simple")
-    assert result == "https://pypi.org/simple"
-
-
-@pytest.mark.utils
-def test_expand_url_credentials_literal_credentials():
-    """Literal (non-env-var) credentials must pass through unchanged."""
-    url = "https://user:pass@pypi.example.com/simple"
-    result = shell.expand_url_credentials(url)
-    assert result == url
-
-
-@pytest.mark.utils
-def test_expand_url_credentials_unset_var_left_unchanged():
-    """An unset env var must be left as its raw ``${VAR}`` token — not
-    percent-encoded — so it can still be expanded later.
-    """
-    result = shell.expand_url_credentials(
-        "https://${NONEXISTENT_VAR_12345}@pypi.example.com/simple"
-    )
-    # The raw placeholder must survive intact (no %24, %7B, %7D encoding).
-    assert "${NONEXISTENT_VAR_12345}@" in result
-
-
-@pytest.mark.utils
-def test_is_virtual_environment_returns_false_for_directory_without_bindir(tmp_path):
-    """``is_virtual_environment`` must tolerate a directory that exists
-    but lacks both ``bin`` and ``Scripts`` subdirectories.
-
-    On Unix, ``Path.glob`` on a non-existent directory returns an empty
-    iterator. On Windows, it raises ``FileNotFoundError`` — pipenv's
-    venv-name resolver iterates ``WORKON_HOME`` and calls this function
-    on every child, so a partially torn-down sibling venv (left over
-    from a parallel test run) crashed `pipenv install` on Windows /
-    Python 3.10 (PR #6665 CI run 25744107117). The fix guards each
-    bindir's existence before globbing; this test pins it.
-    """
-    # Directory exists but contains no bin/ or Scripts/ subdirectory.
-    assert shell.is_virtual_environment(tmp_path) is False
-
-
-@pytest.mark.utils
-def test_is_virtual_environment_returns_true_for_real_venv_layout(tmp_path):
-    """Sanity: when ``bin`` exists with a ``python`` executable, return True."""
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    python = bindir / "python"
-    python.write_text("#!/usr/bin/env python\n")
-    python.chmod(0o755)
-    assert shell.is_virtual_environment(tmp_path) is True
-
-
-@pytest.mark.utils
-def test_safe_expandvars_with_explicit_env_does_not_leak_ambient_vars(monkeypatch):
-    monkeypatch.setenv("PIPENV_PROJECT_DIR", "/outer/project")
-    path_value = "/usr/bin:/bin"
-    monkeypatch.setenv("PATH", path_value)
-
-    result = shell.safe_expandvars(
-        "$PIPENV_PROJECT_DIR/marker.txt",
-        env={"PATH": path_value},
-    )
-
-    assert result == "$PIPENV_PROJECT_DIR/marker.txt"
 
 
 class TestTargetMarkerEnvironment:
