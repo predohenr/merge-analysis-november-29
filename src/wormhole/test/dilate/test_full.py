@@ -12,7 +12,6 @@ from ..._interfaces import IDilationConnector
 from ...eventual import EventualQueue
 from ..._dilation._noise import NoiseConnection
 
-
 APPID = "lothar.com/dilate-test"
 
 
@@ -147,45 +146,6 @@ async def test_double_subprotocol(reactor, mailbox):
     assert data3 == data4 == b"bonjour\n"
 
     await w2.close()
-
-
-class ReconP(Protocol):
-    def eventually(self, which, data):
-        d = self.factory.deferreds[which]
-        self.factory.eq.fire_eventually(data).addCallback(d.callback)
-
-    def connectionMade(self):
-        self.eventually("connectionMade", self)
-        # self.transport.write(b"hello\n")
-
-    def dataReceived(self, data):
-        self.eventually("dataReceived", data)
-
-    def connectionLost(self, why):
-        self.eventually("connectionLost", (self, why))
-
-
-@implementer(IProtocolFactory)
-class ReconF(Factory):
-    protocol = ReconP
-    subprotocol = "proto"
-
-    def __init__(self, eq):
-        Factory.__init__(self)
-        self.eq = eq
-        self.deferreds = {}
-        for name in ["connectionMade", "dataReceived", "connectionLost"]:
-            self.deferreds[name] = Deferred()
-
-    def resetDeferred(self, name):
-        d = Deferred()
-        self.deferreds[name] = d
-        return d
-
-
-@implementer(IProtocolFactory)
-class SubFac(Factory):
-    pass
 
 
 @pytest_twisted.ensureDeferred()
@@ -407,3 +367,42 @@ async def test_endpoints(reactor, mailbox):
 
     await w1.close()
     await w2.close()
+
+
+class ReconP(Protocol):
+    def eventually(self, which, data):
+        d = self.factory.deferreds[which]
+        self.factory.eq.fire_eventually(data).addCallback(d.callback)
+
+    def connectionMade(self):
+        self.eventually("connectionMade", self)
+        # self.transport.write(b"hello\n")
+
+    def dataReceived(self, data):
+        self.eventually("dataReceived", data)
+
+    def connectionLost(self, why):
+        self.eventually("connectionLost", (self, why))
+
+
+@implementer(IProtocolFactory)
+class ReconF(Factory):
+    protocol = ReconP
+    subprotocol = "proto"
+
+    def __init__(self, eq):
+        Factory.__init__(self)
+        self.eq = eq
+        self.deferreds = {}
+        for name in ["connectionMade", "dataReceived", "connectionLost"]:
+            self.deferreds[name] = Deferred()
+
+    def resetDeferred(self, name):
+        d = Deferred()
+        self.deferreds[name] = d
+        return d
+
+
+@implementer(IProtocolFactory)
+class SubFac(Factory):
+    pass
