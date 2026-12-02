@@ -146,12 +146,12 @@ function handleShapeDefaults(shapeIn, shapeOut, fullLayout) {
         } else {
             var axRefType = Axes.getRefType(axRef);
 
-            if(axRefType === 'range') {
+            if (axRefType === 'range') {
                 ax = Axes.getFromId(gdMock, axRef);
                 ax._shapeIndices.push(shapeOut._index);
                 r2pos = helpers.rangeToShapePosition(ax);
                 pos2r = helpers.shapePositionToRange(ax);
-                if(ax.type === 'category' || ax.type === 'multicategory') {
+                if (ax.type === 'category' || ax.type === 'multicategory') {
                     coerce(axLetter + '0shift');
                     coerce(axLetter + '1shift');
                 }
@@ -160,7 +160,7 @@ function handleShapeDefaults(shapeIn, shapeOut, fullLayout) {
             }
 
             // Coerce x0, x1, y0, y1
-            if(noPath) {
+            if (noPath) {
                 var dflt0 = 0.25;
                 var dflt1 = 0.75;
 
@@ -175,7 +175,7 @@ function handleShapeDefaults(shapeIn, shapeOut, fullLayout) {
                 shapeIn[attr0] = pos2r(shapeIn[attr0], true);
                 shapeIn[attr1] = pos2r(shapeIn[attr1], true);
 
-                if(sizeMode === 'pixel') {
+                if (sizeMode === 'pixel') {
                     coerce(attr0, 0);
                     coerce(attr1, 10);
                 } else {
@@ -191,7 +191,7 @@ function handleShapeDefaults(shapeIn, shapeOut, fullLayout) {
             }
 
             // Coerce xanchor and yanchor
-            if(sizeMode === 'pixel') {
+            if (sizeMode === 'pixel') {
                 // Hack for log axis described above
                 var inAnchor = shapeIn[attrAnchor];
                 shapeIn[attrAnchor] = pos2r(shapeIn[attrAnchor], true);
