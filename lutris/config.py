@@ -3,6 +3,7 @@
 import os
 import time
 from shutil import copyfile
+from typing import Set, Optional
 from typing import Any, Dict, Optional, Set
 
 from lutris import settings, sysoptions
