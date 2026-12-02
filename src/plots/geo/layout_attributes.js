@@ -182,7 +182,7 @@ var attrs = (module.exports = overrideAll(
                     'user from zooming in beyond twice the base zoom level.',
                     'Defaults to *null* for no upper bound.'
                 ].join(' ')
-            }
+            },
         },
         center: {
             lon: {
