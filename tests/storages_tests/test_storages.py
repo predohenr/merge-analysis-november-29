@@ -946,6 +946,95 @@ def test_get_best_trial(storage_mode: str, direction: StudyDirection, values: Li
         assert storage.get_best_trial(study_id).value == expected_value
 
 
+@pytest.mark.parametrize("storage_mode", STORAGE_MODES)
+def test_get_best_trial_for_multi_objective_optimization(storage_mode: str) -> None:
+    with StorageSupplier(storage_mode) as storage:
+        study_id = storage.create_new_study(
+            directions=(StudyDirection.MAXIMIZE, StudyDirection.MINIMIZE)
+        )
+
+        generator = random.Random(51)
+        for i in range(3):
+            template_trial = _generate_trial(generator)
+            template_trial.state = TrialState.COMPLETE
+            template_trial.values = [i, i + 1]
+            storage.create_new_trial(study_id, template_trial=template_trial)
+
+        with pytest.raises(RuntimeError):
+            storage.get_best_trial(study_id)
+
+
+@pytest.mark.parametrize("storage_mode", STORAGE_MODES)
+def test_get_trial_id_from_study_id_trial_number(storage_mode: str) -> None:
+    with StorageSupplier(storage_mode) as storage:
+        with pytest.raises(KeyError):  # Matching study does not exist.
+            storage.get_trial_id_from_study_id_trial_number(study_id=0, trial_number=0)
+
+        study_id = storage.create_new_study(directions=[StudyDirection.MINIMIZE])
+
+        with pytest.raises(KeyError):  # Matching trial does not exist.
+            storage.get_trial_id_from_study_id_trial_number(study_id, trial_number=0)
+
+        trial_id = storage.create_new_trial(study_id)
+
+        assert trial_id == storage.get_trial_id_from_study_id_trial_number(
+            study_id, trial_number=0
+        )
+
+        # Trial IDs are globally unique within a storage but numbers are only unique within a
+        # study. Create a second study within the same storage.
+        study_id = storage.create_new_study(directions=[StudyDirection.MINIMIZE])
+
+        trial_id = storage.create_new_trial(study_id)
+
+        assert trial_id == storage.get_trial_id_from_study_id_trial_number(
+            study_id, trial_number=0
+        )
+
+
+@pytest.mark.parametrize("storage_mode", STORAGE_MODES)
+def test_pickle_storage(storage_mode: str) -> None:
+    if "redis" in storage_mode:
+        pytest.skip("The `fakeredis` does not support multi instances.")
+
+    with StorageSupplier(storage_mode) as storage:
+        study_id = storage.create_new_study(directions=[StudyDirection.MINIMIZE])
+        storage.set_study_system_attr(study_id, "key", "pickle")
+
+        restored_storage = pickle.loads(pickle.dumps(storage))
+
+        storage_system_attrs = storage.get_study_system_attrs(study_id)
+        restored_storage_system_attrs = restored_storage.get_study_system_attrs(study_id)
+        assert storage_system_attrs == restored_storage_system_attrs == {"key": "pickle"}
+
+        if isinstance(storage, RDBStorage):
+            assert storage.url == restored_storage.url
+            assert storage.engine_kwargs == restored_storage.engine_kwargs
+            assert storage.skip_compatibility_check == restored_storage.skip_compatibility_check
+            assert storage.engine != restored_storage.engine
+            assert storage.scoped_session != restored_storage.scoped_session
+            assert storage._version_manager != restored_storage._version_manager
+
+
+@pytest.mark.parametrize("storage_mode", STORAGE_MODES)
+def test_check_trial_is_updatable(storage_mode: str) -> None:
+    with StorageSupplier(storage_mode) as storage:
+        study_id = storage.create_new_study(directions=[StudyDirection.MINIMIZE])
+        trial_id = storage.create_new_trial(study_id)
+
+        storage.check_trial_is_updatable(trial_id, TrialState.RUNNING)
+        storage.check_trial_is_updatable(trial_id, TrialState.WAITING)
+
+        with pytest.raises(RuntimeError):
+            storage.check_trial_is_updatable(trial_id, TrialState.FAIL)
+
+        with pytest.raises(RuntimeError):
+            storage.check_trial_is_updatable(trial_id, TrialState.PRUNED)
+
+        with pytest.raises(RuntimeError):
+            storage.check_trial_is_updatable(trial_id, TrialState.COMPLETE)
+
+
 def test_get_trials_included_trial_ids() -> None:
     storage_mode = "sqlite"
 
@@ -1070,92 +1159,3 @@ def _generate_trial(generator: random.Random) -> FrozenTrial:
         intermediate_values=intermediate_values,
         trial_id=0,  # dummy
     )
-
-
-@pytest.mark.parametrize("storage_mode", STORAGE_MODES)
-def test_get_best_trial_for_multi_objective_optimization(storage_mode: str) -> None:
-    with StorageSupplier(storage_mode) as storage:
-        study_id = storage.create_new_study(
-            directions=(StudyDirection.MAXIMIZE, StudyDirection.MINIMIZE)
-        )
-
-        generator = random.Random(51)
-        for i in range(3):
-            template_trial = _generate_trial(generator)
-            template_trial.state = TrialState.COMPLETE
-            template_trial.values = [i, i + 1]
-            storage.create_new_trial(study_id, template_trial=template_trial)
-
-        with pytest.raises(RuntimeError):
-            storage.get_best_trial(study_id)
-
-
-@pytest.mark.parametrize("storage_mode", STORAGE_MODES)
-def test_get_trial_id_from_study_id_trial_number(storage_mode: str) -> None:
-    with StorageSupplier(storage_mode) as storage:
-        with pytest.raises(KeyError):  # Matching study does not exist.
-            storage.get_trial_id_from_study_id_trial_number(study_id=0, trial_number=0)
-
-        study_id = storage.create_new_study(directions=[StudyDirection.MINIMIZE])
-
-        with pytest.raises(KeyError):  # Matching trial does not exist.
-            storage.get_trial_id_from_study_id_trial_number(study_id, trial_number=0)
-
-        trial_id = storage.create_new_trial(study_id)
-
-        assert trial_id == storage.get_trial_id_from_study_id_trial_number(
-            study_id, trial_number=0
-        )
-
-        # Trial IDs are globally unique within a storage but numbers are only unique within a
-        # study. Create a second study within the same storage.
-        study_id = storage.create_new_study(directions=[StudyDirection.MINIMIZE])
-
-        trial_id = storage.create_new_trial(study_id)
-
-        assert trial_id == storage.get_trial_id_from_study_id_trial_number(
-            study_id, trial_number=0
-        )
-
-
-@pytest.mark.parametrize("storage_mode", STORAGE_MODES)
-def test_pickle_storage(storage_mode: str) -> None:
-    if "redis" in storage_mode:
-        pytest.skip("The `fakeredis` does not support multi instances.")
-
-    with StorageSupplier(storage_mode) as storage:
-        study_id = storage.create_new_study(directions=[StudyDirection.MINIMIZE])
-        storage.set_study_system_attr(study_id, "key", "pickle")
-
-        restored_storage = pickle.loads(pickle.dumps(storage))
-
-        storage_system_attrs = storage.get_study_system_attrs(study_id)
-        restored_storage_system_attrs = restored_storage.get_study_system_attrs(study_id)
-        assert storage_system_attrs == restored_storage_system_attrs == {"key": "pickle"}
-
-        if isinstance(storage, RDBStorage):
-            assert storage.url == restored_storage.url
-            assert storage.engine_kwargs == restored_storage.engine_kwargs
-            assert storage.skip_compatibility_check == restored_storage.skip_compatibility_check
-            assert storage.engine != restored_storage.engine
-            assert storage.scoped_session != restored_storage.scoped_session
-            assert storage._version_manager != restored_storage._version_manager
-
-
-@pytest.mark.parametrize("storage_mode", STORAGE_MODES)
-def test_check_trial_is_updatable(storage_mode: str) -> None:
-    with StorageSupplier(storage_mode) as storage:
-        study_id = storage.create_new_study(directions=[StudyDirection.MINIMIZE])
-        trial_id = storage.create_new_trial(study_id)
-
-        storage.check_trial_is_updatable(trial_id, TrialState.RUNNING)
-        storage.check_trial_is_updatable(trial_id, TrialState.WAITING)
-
-        with pytest.raises(RuntimeError):
-            storage.check_trial_is_updatable(trial_id, TrialState.FAIL)
-
-        with pytest.raises(RuntimeError):
-            storage.check_trial_is_updatable(trial_id, TrialState.PRUNED)
-
-        with pytest.raises(RuntimeError):
-            storage.check_trial_is_updatable(trial_id, TrialState.COMPLETE)
