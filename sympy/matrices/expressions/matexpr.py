@@ -34,6 +34,133 @@ def _sympifyit(arg, retval=None):
     return deco
 
 
+@dispatch(MatrixExpr, Expr)
+def _eval_is_eq(lhs, rhs): # noqa:F811
+    return False
+
+@dispatch(MatrixExpr, MatrixExpr)  # type: ignore
+def _eval_is_eq(lhs, rhs): # noqa:F811
+    if lhs.shape != rhs.shape:
+        return False
+    if (lhs - rhs).is_ZeroMatrix:
+        return True
+
+def get_postprocessor(cls):
+    def _postprocessor(expr):
+        # To avoid circular imports, we can't have MatMul/MatAdd on the top level
+        mat_class = {Mul: MatMul, Add: MatAdd}[cls]
+        nonmatrices = []
+        matrices = []
+        for term in expr.args:
+            if isinstance(term, MatrixExpr):
+                matrices.append(term)
+            else:
+                nonmatrices.append(term)
+
+        if not matrices:
+            return cls._from_args(nonmatrices)
+
+        if nonmatrices:
+            if cls == Mul:
+                for i in range(len(matrices)):
+                    if not matrices[i].is_MatrixExpr:
+                        # If one of the matrices explicit, absorb the scalar into it
+                        # (doit will combine all explicit matrices into one, so it
+                        # doesn't matter which)
+                        matrices[i] = matrices[i].__mul__(cls._from_args(nonmatrices))
+                        nonmatrices = []
+                        break
+
+            else:
+                # Maintain the ability to create Add(scalar, matrix) without
+                # raising an exception. That way different algorithms can
+                # replace matrix expressions with non-commutative symbols to
+                # manipulate them like non-commutative scalars.
+                return cls._from_args(nonmatrices + [mat_class(*matrices).doit(deep=False)])
+
+        if mat_class == MatAdd:
+            return mat_class(*matrices).doit(deep=False)
+        return mat_class(cls._from_args(nonmatrices), *matrices).doit(deep=False)
+    return _postprocessor
+
+
+def _matrix_derivative(expr, x, old_algorithm=False):
+
+    if isinstance(expr, MatrixBase) or isinstance(x, MatrixBase):
+        # Do not use array expressions for explicit matrices:
+        old_algorithm = True
+
+    if old_algorithm:
+        return _matrix_derivative_old_algorithm(expr, x)
+
+    from sympy.tensor.array.expressions.from_matrix_to_array import convert_matrix_to_array
+    from sympy.tensor.array.expressions.arrayexpr_derivatives import array_derive
+    from sympy.tensor.array.expressions.from_array_to_matrix import convert_array_to_matrix
+
+    array_expr = convert_matrix_to_array(expr)
+    diff_array_expr = array_derive(array_expr, x)
+    diff_matrix_expr = convert_array_to_matrix(diff_array_expr)
+    return diff_matrix_expr
+
+
+def _matrix_derivative_old_algorithm(expr, x):
+    from sympy.tensor.array.array_derivatives import ArrayDerivative
+    lines = expr._eval_derivative_matrix_lines(x)
+
+    parts = [i.build() for i in lines]
+
+    from sympy.tensor.array.expressions.from_array_to_matrix import convert_array_to_matrix
+
+    parts = [[convert_array_to_matrix(j) for j in i] for i in parts]
+
+    def _get_shape(elem):
+        if isinstance(elem, MatrixExpr):
+            return elem.shape
+        return 1, 1
+
+    def get_rank(parts):
+        return sum(j not in (1, None) for i in parts for j in _get_shape(i))
+
+    ranks = [get_rank(i) for i in parts]
+    rank = ranks[0]
+
+    def contract_one_dims(parts):
+        if len(parts) == 1:
+            return parts[0]
+        else:
+            p1, p2 = parts[:2]
+            if p2.is_Matrix:
+                p2 = p2.T
+            if p1 == Identity(1):
+                pbase = p2
+            elif p2 == Identity(1):
+                pbase = p1
+            else:
+                pbase = p1*p2
+            if len(parts) == 2:
+                return pbase
+            else:  # len(parts) > 2
+                if pbase.is_Matrix:
+                    raise ValueError("")
+                return pbase*Mul.fromiter(parts[2:])
+
+    if rank <= 2:
+        return Add.fromiter([contract_one_dims(i) for i in parts])
+
+    return ArrayDerivative(expr, x)
+
+
+def matrix_symbols(expr):
+    return [sym for sym in expr.free_symbols if sym.is_Matrix]
+
+
+def _make_matrix(x):
+    from sympy.matrices.immutable import ImmutableDenseMatrix
+    if isinstance(x, MatrixExpr):
+        return x
+    return ImmutableDenseMatrix([[x]])
+
+
 class MatrixExpr(Expr):
     """Superclass for Matrix Expressions
 
@@ -81,8 +208,6 @@ class MatrixExpr(Expr):
     def __new__(cls, *args, **kwargs):
         args = map(_sympify, args)
         return Basic.__new__(cls, *args, **kwargs)
-
-    # The following is adapted from the core Expr object
 
     @property
     def shape(self) -> tuple[Expr | int, Expr | int]:
@@ -471,127 +596,13 @@ class MatrixExpr(Expr):
         from .applyfunc import ElementwiseApplyFunction
         return ElementwiseApplyFunction(func, self)
 
-
-@dispatch(MatrixExpr, Expr)
-def _eval_is_eq(lhs, rhs): # noqa:F811
-    return False
-
-@dispatch(MatrixExpr, MatrixExpr)  # type: ignore
-def _eval_is_eq(lhs, rhs): # noqa:F811
-    if lhs.shape != rhs.shape:
-        return False
-    if (lhs - rhs).is_ZeroMatrix:
-        return True
-
-def get_postprocessor(cls):
-    def _postprocessor(expr):
-        # To avoid circular imports, we can't have MatMul/MatAdd on the top level
-        mat_class = {Mul: MatMul, Add: MatAdd}[cls]
-        nonmatrices = []
-        matrices = []
-        for term in expr.args:
-            if isinstance(term, MatrixExpr):
-                matrices.append(term)
-            else:
-                nonmatrices.append(term)
-
-        if not matrices:
-            return cls._from_args(nonmatrices)
-
-        if nonmatrices:
-            if cls == Mul:
-                for i in range(len(matrices)):
-                    if not matrices[i].is_MatrixExpr:
-                        # If one of the matrices explicit, absorb the scalar into it
-                        # (doit will combine all explicit matrices into one, so it
-                        # doesn't matter which)
-                        matrices[i] = matrices[i].__mul__(cls._from_args(nonmatrices))
-                        nonmatrices = []
-                        break
-
-            else:
-                # Maintain the ability to create Add(scalar, matrix) without
-                # raising an exception. That way different algorithms can
-                # replace matrix expressions with non-commutative symbols to
-                # manipulate them like non-commutative scalars.
-                return cls._from_args(nonmatrices + [mat_class(*matrices).doit(deep=False)])
-
-        if mat_class == MatAdd:
-            return mat_class(*matrices).doit(deep=False)
-        return mat_class(cls._from_args(nonmatrices), *matrices).doit(deep=False)
-    return _postprocessor
+    # The following is adapted from the core Expr object
 
 
 Basic._constructor_postprocessor_mapping[MatrixExpr] = {
     "Mul": [get_postprocessor(Mul)],
     "Add": [get_postprocessor(Add)],
 }
-
-
-def _matrix_derivative(expr, x, old_algorithm=False):
-
-    if isinstance(expr, MatrixBase) or isinstance(x, MatrixBase):
-        # Do not use array expressions for explicit matrices:
-        old_algorithm = True
-
-    if old_algorithm:
-        return _matrix_derivative_old_algorithm(expr, x)
-
-    from sympy.tensor.array.expressions.from_matrix_to_array import convert_matrix_to_array
-    from sympy.tensor.array.expressions.arrayexpr_derivatives import array_derive
-    from sympy.tensor.array.expressions.from_array_to_matrix import convert_array_to_matrix
-
-    array_expr = convert_matrix_to_array(expr)
-    diff_array_expr = array_derive(array_expr, x)
-    diff_matrix_expr = convert_array_to_matrix(diff_array_expr)
-    return diff_matrix_expr
-
-
-def _matrix_derivative_old_algorithm(expr, x):
-    from sympy.tensor.array.array_derivatives import ArrayDerivative
-    lines = expr._eval_derivative_matrix_lines(x)
-
-    parts = [i.build() for i in lines]
-
-    from sympy.tensor.array.expressions.from_array_to_matrix import convert_array_to_matrix
-
-    parts = [[convert_array_to_matrix(j) for j in i] for i in parts]
-
-    def _get_shape(elem):
-        if isinstance(elem, MatrixExpr):
-            return elem.shape
-        return 1, 1
-
-    def get_rank(parts):
-        return sum(j not in (1, None) for i in parts for j in _get_shape(i))
-
-    ranks = [get_rank(i) for i in parts]
-    rank = ranks[0]
-
-    def contract_one_dims(parts):
-        if len(parts) == 1:
-            return parts[0]
-        else:
-            p1, p2 = parts[:2]
-            if p2.is_Matrix:
-                p2 = p2.T
-            if p1 == Identity(1):
-                pbase = p2
-            elif p2 == Identity(1):
-                pbase = p1
-            else:
-                pbase = p1*p2
-            if len(parts) == 2:
-                return pbase
-            else:  # len(parts) > 2
-                if pbase.is_Matrix:
-                    raise ValueError("")
-                return pbase*Mul.fromiter(parts[2:])
-
-    if rank <= 2:
-        return Add.fromiter([contract_one_dims(i) for i in parts])
-
-    return ArrayDerivative(expr, x)
 
 
 class MatrixElement(Expr):
@@ -738,10 +749,6 @@ class MatrixSymbol(MatrixExpr):
             )]
 
 
-def matrix_symbols(expr):
-    return [sym for sym in expr.free_symbols if sym.is_Matrix]
-
-
 class _LeftRightArgs:
     r"""
     Helper class to compute matrix derivatives.
@@ -876,13 +883,6 @@ class _LeftRightArgs:
 
     def append_second(self, other):
         self.second_pointer *= other
-
-
-def _make_matrix(x):
-    from sympy.matrices.immutable import ImmutableDenseMatrix
-    if isinstance(x, MatrixExpr):
-        return x
-    return ImmutableDenseMatrix([[x]])
 
 
 from .matmul import MatMul
