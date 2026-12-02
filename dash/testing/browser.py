@@ -559,6 +559,42 @@ class Browser(DashPageMixin):
     def _is_windows():
         return sys.platform == "win32"
 
+    @property
+    def driver(self):
+        """Expose the selenium webdriver as fixture property."""
+        return self._driver
+
+    @property
+    def session_id(self):
+        return self.driver.session_id
+
+    @property
+    def server_url(self) -> str:
+        return self._url
+
+    @server_url.setter
+    def server_url(self, value):
+        """Set the server url so the selenium is aware of the local server
+        port.
+
+        It also implicitly calls `wait_for_page`.
+        """
+        self._url = value
+        self.wait_for_page()
+
+    @property
+    def download_path(self):
+        return self._download_path
+
+    @property
+    def wait_timeout(self):
+        return self._wait_timeout
+
+    @wait_timeout.setter
+    def wait_timeout(self, value):
+        self._wait_timeout = value
+        self._wd_wait = WebDriverWait(self.driver, value)
+
     def multiple_click(self, elem_or_selector, clicks, delay=None):
         """multiple_click click the element with number of `clicks`."""
         for _ in range(clicks):
@@ -636,39 +672,3 @@ class Browser(DashPageMixin):
             entries = self.driver.get_log("browser")
             if entries:
                 self._last_ts = entries[-1]["timestamp"]
-
-    @property
-    def driver(self):
-        """Expose the selenium webdriver as fixture property."""
-        return self._driver
-
-    @property
-    def session_id(self):
-        return self.driver.session_id
-
-    @property
-    def server_url(self) -> str:
-        return self._url
-
-    @server_url.setter
-    def server_url(self, value):
-        """Set the server url so the selenium is aware of the local server
-        port.
-
-        It also implicitly calls `wait_for_page`.
-        """
-        self._url = value
-        self.wait_for_page()
-
-    @property
-    def download_path(self):
-        return self._download_path
-
-    @property
-    def wait_timeout(self):
-        return self._wait_timeout
-
-    @wait_timeout.setter
-    def wait_timeout(self, value):
-        self._wait_timeout = value
-        self._wd_wait = WebDriverWait(self.driver, value)
