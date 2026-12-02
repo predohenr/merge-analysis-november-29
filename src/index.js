@@ -1529,11 +1529,15 @@ export default class Gantt {
         return this.config.view_mode.name === modes.name;
     }
 
-    get_task(id) {
-        return this.tasks.find((task) => {
-            return task.id === id;
-        });
+    view_is(view) {
+        return this.options.view_mode.name === view;
     }
+
+    get_task(id) {
+    return this.tasks.find((task) => {
+        return task.id === id;
+    });
+}
 
     get_bar(id) {
         return this.bars.find((bar) => {
@@ -1561,10 +1565,6 @@ export default class Gantt {
         if (this.options['on_' + event]) {
             this.options['on_' + event].apply(this, args);
         }
-    }
-
-    view_is(view) {
-        return this.options.view_mode.name === view;
     }
 
     getDateFromClick(event) {
