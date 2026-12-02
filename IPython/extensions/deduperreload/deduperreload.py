@@ -192,30 +192,6 @@ class DeduperReloader(DeduperReloaderPatchingMixin):
     def enabled(self, value: bool) -> None:
         self._enabled = value
 
-    def update_sources(self) -> None:
-        """
-        Update dictionary source_by_modname with current modules' source codes.
-        """
-        if not self.enabled:
-            return
-        for new_modname in sys.modules.keys() - self.source_by_modname.keys():
-            new_module = sys.modules[new_modname]
-            if (
-                (fname := get_module_file_name(new_module)) is None
-                or "site-packages" in fname
-                or "dist-packages" in fname
-                or not os.access(fname, os.R_OK)
-            ):
-                self.source_by_modname[new_modname] = ""
-                continue
-            with open(fname, "r") as f:
-                try:
-                    self.source_by_modname[new_modname] = f.read()
-                except Exception:
-                    self.source_by_modname[new_modname] = ""
-
-    constexpr_detector = ConstexprDetector()
-
     @staticmethod
     def is_enum_subclass(node: ast.Module | ast.ClassDef) -> bool:
         if isinstance(node, ast.Module):
@@ -304,6 +280,30 @@ class DeduperReloader(DeduperReloaderPatchingMixin):
                 else:
                     result.unfixable.append(ast_elt)
         return result
+
+    def update_sources(self) -> None:
+        """
+        Update dictionary source_by_modname with current modules' source codes.
+        """
+        if not self.enabled:
+            return
+        for new_modname in sys.modules.keys() - self.source_by_modname.keys():
+            new_module = sys.modules[new_modname]
+            if (
+                (fname := get_module_file_name(new_module)) is None
+                or "site-packages" in fname
+                or "dist-packages" in fname
+                or not os.access(fname, os.R_OK)
+            ):
+                self.source_by_modname[new_modname] = ""
+                continue
+            with open(fname, "r") as f:
+                try:
+                    self.source_by_modname[new_modname] = f.read()
+                except Exception:
+                    self.source_by_modname[new_modname] = ""
+
+    constexpr_detector = ConstexprDetector()
 
     def detect_autoreload(
         self,
