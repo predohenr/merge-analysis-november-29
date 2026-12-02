@@ -8,9 +8,7 @@ from operator import attrgetter
 import re
 import textwrap
 import types
-
 import numpy as np
-
 import matplotlib as mpl
 from matplotlib import _api, cbook, _docstring, offsetbox
 import matplotlib.artist as martist
@@ -24,6 +22,27 @@ import matplotlib.image as mimage
 import matplotlib.lines as mlines
 import matplotlib.patches as mpatches
 from matplotlib.rcsetup import cycler, validate_axisbelow
+import matplotlib.spines as mspines
+import matplotlib.table as mtable
+import matplotlib.text as mtext
+import matplotlib.ticker as mticker
+import matplotlib.transforms as mtransforms
+import functools
+import inspect
+import logging
+import re
+import textwrap
+import types
+import numpy as np
+import matplotlib as mpl
+import matplotlib.artist as martist
+import matplotlib.axis as maxis
+import matplotlib.collections as mcoll
+import matplotlib.colors as mcolors
+import matplotlib.font_manager as font_manager
+import matplotlib.image as mimage
+import matplotlib.lines as mlines
+import matplotlib.patches as mpatches
 import matplotlib.spines as mspines
 import matplotlib.table as mtable
 import matplotlib.text as mtext
