@@ -1419,6 +1419,14 @@ def cli(
             sys.exit(1)
 
 
+@prompt_register("edit-and-execute-command")
+def edit_and_execute(event):
+    """Different from the prompt-toolkit default, we want to have a choice not
+    to execute a query after editing, hence validate_and_handle=False."""
+    buff = event.current_buffer
+    buff.open_in_editor(validate_and_handle=False)
+
+
 def need_completion_refresh(queries):
     """Determines if the completion needs a refresh by checking if the sql
     statement is an alter, create, drop or change db."""
@@ -1472,14 +1480,6 @@ def thanks_picker():
         if m:
             contents.append(m.group(1))
     return choice(contents)
-
-
-@prompt_register("edit-and-execute-command")
-def edit_and_execute(event):
-    """Different from the prompt-toolkit default, we want to have a choice not
-    to execute a query after editing, hence validate_and_handle=False."""
-    buff = event.current_buffer
-    buff.open_in_editor(validate_and_handle=False)
 
 
 def read_ssh_config(ssh_config_path):
