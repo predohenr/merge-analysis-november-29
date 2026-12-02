@@ -281,12 +281,12 @@ class PDFThumbnailViewer {
   }
 
   cleanup() {
-    for (const thumbnail of this._thumbnails) {
-      if (thumbnail.renderingState !== RenderingStates.FINISHED) {
-        thumbnail.reset();
-      }
+  for (const thumbnail of this._thumbnails) {
+    if (thumbnail.renderingState !== RenderingStates.FINISHED) {
+      thumbnail.reset();
     }
   }
+}
 
   #resetView() {
     this._thumbnails = [];
