@@ -175,12 +175,6 @@ class TestDataCatalog:
         """Test that regex patterns filter datasets accordingly"""
         assert multi_catalog.filter(name_regex=pattern) == expected
 
-    def test_multi_catalog_filter_bad_regex(self, multi_catalog):
-        """Test that bad regex is caught accordingly"""
-        pattern = r"missing \)\, unterminated subpattern at position"
-        with pytest.raises(re.error, match=pattern):
-            multi_catalog.filter("((")
-
     @pytest.mark.parametrize(
         "name_regex,type_regex,expected",
         [
@@ -238,6 +232,25 @@ class TestDataCatalog:
             == expected
         )
 
+    @pytest.mark.parametrize(
+        "dataset_name,error_pattern",
+        [
+            ("missing", "Dataset 'missing' not found in the catalog"),
+            ("test", "Dataset 'test' does not have 'confirm' method"),
+        ],
+    )
+    def test_bad_confirm(self, data_catalog, dataset_name, error_pattern):
+        """Test confirming a non-existent dataset or one that
+        does not have `confirm` method"""
+        with pytest.raises(DatasetError, match=re.escape(error_pattern)):
+            data_catalog.confirm(dataset_name)
+
+    def test_multi_catalog_filter_bad_regex(self, multi_catalog):
+        """Test that bad regex is caught accordingly"""
+        pattern = r"missing \)\, unterminated subpattern at position"
+        with pytest.raises(re.error, match=pattern):
+            multi_catalog.filter("((")
+
     def test_datasets_on_init(self, data_catalog_from_config):
         """Check datasets are loaded correctly on construction"""
         assert isinstance(data_catalog_from_config.get("boats"), CSVDataset)
@@ -263,19 +276,6 @@ class TestDataCatalog:
                     "Confirming dataset 'mocked'",
                 )
             ]
-
-    @pytest.mark.parametrize(
-        "dataset_name,error_pattern",
-        [
-            ("missing", "Dataset 'missing' not found in the catalog"),
-            ("test", "Dataset 'test' does not have 'confirm' method"),
-        ],
-    )
-    def test_bad_confirm(self, data_catalog, dataset_name, error_pattern):
-        """Test confirming a non-existent dataset or one that
-        does not have `confirm` method"""
-        with pytest.raises(DatasetError, match=re.escape(error_pattern)):
-            data_catalog.confirm(dataset_name)
 
     def test_init_with_raw_data(self, dummy_dataframe, dataset):
         """Test catalog initialisation with raw data"""
