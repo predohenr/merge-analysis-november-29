@@ -1191,29 +1191,6 @@ def test_bounded_xfail():
     assert ask(Q.finite(cos(x)**x)) is True
 
 
-def test_commutative():
-    """By default objects are Q.commutative that is why it returns True
-    for both key=True and key=False"""
-    assert ask(Q.commutative(x)) is True
-    assert ask(Q.commutative(x), ~Q.commutative(x)) is False
-    assert ask(Q.commutative(x), Q.complex(x)) is True
-    assert ask(Q.commutative(x), Q.imaginary(x)) is True
-    assert ask(Q.commutative(x), Q.real(x)) is True
-    assert ask(Q.commutative(x), Q.positive(x)) is True
-    assert ask(Q.commutative(x), ~Q.commutative(y)) is True
-
-    assert ask(Q.commutative(2*x)) is True
-    assert ask(Q.commutative(2*x), ~Q.commutative(x)) is False
-
-    assert ask(Q.commutative(x + 1)) is True
-    assert ask(Q.commutative(x + 1), ~Q.commutative(x)) is False
-
-    assert ask(Q.commutative(x**2)) is True
-    assert ask(Q.commutative(x**2), ~Q.commutative(x)) is False
-
-    assert ask(Q.commutative(log(x))) is True
-
-
 @_both_exp_pow
 def test_complex():
     assert ask(Q.complex(x)) is None
@@ -1290,76 +1267,6 @@ def test_complex():
     assert ask(Q.complex(im(x))) is True
 
 
-def test_even_query():
-    assert ask(Q.even(x)) is None
-    assert ask(Q.even(x), Q.integer(x)) is None
-    assert ask(Q.even(x), ~Q.integer(x)) is False
-    assert ask(Q.even(x), Q.rational(x)) is None
-    assert ask(Q.even(x), Q.positive(x)) is None
-
-    assert ask(Q.even(2*x)) is None
-    assert ask(Q.even(2*x), Q.integer(x)) is True
-    assert ask(Q.even(2*x), Q.even(x)) is True
-    assert ask(Q.even(2*x), Q.irrational(x)) is False
-    assert ask(Q.even(2*x), Q.odd(x)) is True
-    assert ask(Q.even(2*x), ~Q.integer(x)) is None
-    assert ask(Q.even(3*x), Q.integer(x)) is None
-    assert ask(Q.even(3*x), Q.even(x)) is True
-    assert ask(Q.even(3*x), Q.odd(x)) is False
-
-    assert ask(Q.even(x + 1), Q.odd(x)) is True
-    assert ask(Q.even(x + 1), Q.even(x)) is False
-    assert ask(Q.even(x + 2), Q.odd(x)) is False
-    assert ask(Q.even(x + 2), Q.even(x)) is True
-    assert ask(Q.even(7 - x), Q.odd(x)) is True
-    assert ask(Q.even(7 + x), Q.odd(x)) is True
-    assert ask(Q.even(x + y), Q.odd(x) & Q.odd(y)) is True
-    assert ask(Q.even(x + y), Q.odd(x) & Q.even(y)) is False
-    assert ask(Q.even(x + y), Q.even(x) & Q.even(y)) is True
-
-    assert ask(Q.even(2*x + 1), Q.integer(x)) is False
-    assert ask(Q.even(2*x*y), Q.rational(x) & Q.rational(x)) is None
-    assert ask(Q.even(2*x*y), Q.irrational(x) & Q.irrational(x)) is None
-
-    assert ask(Q.even(x + y + z), Q.odd(x) & Q.odd(y) & Q.even(z)) is True
-    assert ask(Q.even(x + y + z + t),
-        Q.odd(x) & Q.odd(y) & Q.even(z) & Q.integer(t)) is None
-
-    assert ask(Q.even(Abs(x)), Q.even(x)) is True
-    assert ask(Q.even(Abs(x)), ~Q.even(x)) is None
-    assert ask(Q.even(re(x)), Q.even(x)) is True
-    assert ask(Q.even(re(x)), ~Q.even(x)) is None
-    assert ask(Q.even(im(x)), Q.even(x)) is True
-    assert ask(Q.even(im(x)), Q.real(x)) is True
-
-    assert ask(Q.even((-1)**n), Q.integer(n)) is False
-
-    assert ask(Q.even(k**2), Q.even(k)) is True
-    assert ask(Q.even(n**2), Q.odd(n)) is False
-    assert ask(Q.even(2**k), Q.even(k)) is None
-    assert ask(Q.even(x**2)) is None
-
-    assert ask(Q.even(k**m), Q.even(k) & Q.integer(m) & ~Q.negative(m)) is None
-    assert ask(Q.even(n**m), Q.odd(n) & Q.integer(m) & ~Q.negative(m)) is False
-
-    assert ask(Q.even(k**p), Q.even(k) & Q.integer(p) & Q.positive(p)) is True
-    assert ask(Q.even(n**p), Q.odd(n) & Q.integer(p) & Q.positive(p)) is False
-
-    assert ask(Q.even(m**k), Q.even(k) & Q.integer(m) & ~Q.negative(m)) is None
-    assert ask(Q.even(p**k), Q.even(k) & Q.integer(p) & Q.positive(p)) is None
-
-    assert ask(Q.even(m**n), Q.odd(n) & Q.integer(m) & ~Q.negative(m)) is None
-    assert ask(Q.even(p**n), Q.odd(n) & Q.integer(p) & Q.positive(p)) is None
-
-    assert ask(Q.even(k**x), Q.even(k)) is None
-    assert ask(Q.even(n**x), Q.odd(n)) is None
-
-    assert ask(Q.even(x*y), Q.integer(x) & Q.integer(y)) is None
-    assert ask(Q.even(x*x), Q.integer(x)) is None
-    assert ask(Q.even(x*(x + y)), Q.integer(x) & Q.odd(y)) is True
-    assert ask(Q.even(x*(x + y)), Q.integer(x) & Q.even(y)) is None
-
-
 @XFAIL
 def test_evenness_in_ternary_integer_product_with_odd():
     # Tests that oddness inference is independent of term ordering.
@@ -1367,25 +1274,6 @@ def test_evenness_in_ternary_integer_product_with_odd():
     # we try to force a different order by modifying symbol names.
     assert ask(Q.even(x*y*(y + z)), Q.integer(x) & Q.integer(y) & Q.odd(z)) is True
     assert ask(Q.even(y*x*(x + z)), Q.integer(x) & Q.integer(y) & Q.odd(z)) is True
-
-
-def test_evenness_in_ternary_integer_product_with_even():
-    assert ask(Q.even(x*y*(y + z)), Q.integer(x) & Q.integer(y) & Q.even(z)) is None
-
-
-def test_extended_real():
-    assert ask(Q.extended_real(x), Q.positive_infinite(x)) is True
-    assert ask(Q.extended_real(x), Q.positive(x)) is True
-    assert ask(Q.extended_real(x), Q.zero(x)) is True
-    assert ask(Q.extended_real(x), Q.negative(x)) is True
-    assert ask(Q.extended_real(x), Q.negative_infinite(x)) is True
-
-    assert ask(Q.extended_real(-x), Q.positive(x)) is True
-    assert ask(Q.extended_real(-x), Q.negative(x)) is True
-
-    assert ask(Q.extended_real(x + S.Infinity), Q.real(x)) is True
-
-    assert ask(Q.extended_real(x), Q.infinite(x)) is None
 
 
 @_both_exp_pow
@@ -1465,6 +1353,387 @@ def test_rational():
     assert ask(Q.rational(x**y), Q.integer(y) & ~Q. algebraic(x) & ~Q.zero(x)) is None
     assert ask(Q.rational(x**y), Q.integer(y) & ~Q.algebraic(x) & Q.complex(x) & ~Q.real(x)) is None
     assert ask(Q.rational(x**y), Q.integer(y) & ~Q.algebraic(x) & Q.complex(x)) is None
+
+
+@_both_exp_pow
+def test_imaginary():
+    assert ask(Q.imaginary(x)) is None
+    assert ask(Q.imaginary(x), Q.real(x)) is False
+    assert ask(Q.imaginary(x), Q.prime(x)) is False
+
+    assert ask(Q.imaginary(x + 1), Q.real(x)) is False
+    assert ask(Q.imaginary(x + 1), Q.imaginary(x)) is False
+    assert ask(Q.imaginary(x + I), Q.real(x)) is False
+    assert ask(Q.imaginary(x + I), Q.imaginary(x)) is True
+    assert ask(Q.imaginary(x + y), Q.imaginary(x) & Q.imaginary(y)) is True
+    assert ask(Q.imaginary(x + y), Q.real(x) & Q.real(y)) is False
+    assert ask(Q.imaginary(x + y), Q.imaginary(x) & Q.real(y)) is False
+    assert ask(Q.imaginary(x + y), Q.complex(x) & Q.real(y)) is None
+    assert ask(
+        Q.imaginary(x + y + z), Q.real(x) & Q.real(y) & Q.real(z)) is False
+    assert ask(Q.imaginary(x + y + z),
+        Q.real(x) & Q.real(y) & Q.imaginary(z)) is None
+    assert ask(Q.imaginary(x + y + z),
+        Q.real(x) & Q.imaginary(y) & Q.imaginary(z)) is False
+
+    assert ask(Q.imaginary(I*x), Q.real(x)) is True
+    assert ask(Q.imaginary(I*x), Q.imaginary(x)) is False
+    assert ask(Q.imaginary(I*x), Q.complex(x)) is None
+    assert ask(Q.imaginary(x*y), Q.imaginary(x) & Q.real(y)) is True
+    assert ask(Q.imaginary(x*y), Q.real(x) & Q.real(y)) is False
+
+    assert ask(Q.imaginary(I**x), Q.negative(x)) is None
+    assert ask(Q.imaginary(I**x), Q.positive(x)) is None
+    assert ask(Q.imaginary(I**x), Q.even(x)) is False
+    assert ask(Q.imaginary(I**x), Q.odd(x)) is True
+    assert ask(Q.imaginary(I**x), Q.imaginary(x)) is False
+    assert ask(Q.imaginary((2*I)**x), Q.imaginary(x)) is False
+    assert ask(Q.imaginary(x**0), Q.imaginary(x)) is False
+    assert ask(Q.imaginary(x**y), Q.imaginary(x) & Q.imaginary(y)) is None
+    assert ask(Q.imaginary(x**y), Q.imaginary(x) & Q.real(y)) is None
+    assert ask(Q.imaginary(x**y), Q.real(x) & Q.imaginary(y)) is None
+    assert ask(Q.imaginary(x**y), Q.real(x) & Q.real(y)) is None
+    assert ask(Q.imaginary(x**y), Q.imaginary(x) & Q.integer(y)) is None
+    assert ask(Q.imaginary(x**y), Q.imaginary(y) & Q.integer(x)) is None
+    assert ask(Q.imaginary(x**y), Q.imaginary(x) & Q.odd(y)) is True
+    assert ask(Q.imaginary(x**y), Q.imaginary(x) & Q.rational(y)) is None
+    assert ask(Q.imaginary(x**y), Q.imaginary(x) & Q.even(y)) is False
+
+    assert ask(Q.imaginary(x**y), Q.real(x) & Q.integer(y)) is False
+    assert ask(Q.imaginary(x**y), Q.positive(x) & Q.real(y)) is False
+    assert ask(Q.imaginary(x**y), Q.negative(x) & Q.real(y)) is None
+    assert ask(Q.imaginary(x**y), Q.negative(x) & Q.real(y) & ~Q.rational(y)) is False
+    assert ask(Q.imaginary(x**y), Q.integer(x) & Q.imaginary(y)) is None
+    assert ask(Q.imaginary(x**y), Q.negative(x) & Q.rational(y) & Q.integer(2*y)) is True
+    assert ask(Q.imaginary(x**y), Q.negative(x) & Q.rational(y) & ~Q.integer(2*y)) is False
+    assert ask(Q.imaginary(x**y), Q.negative(x) & Q.rational(y)) is None
+    assert ask(Q.imaginary(x**y), Q.real(x) & Q.rational(y) & ~Q.integer(2*y)) is False
+    assert ask(Q.imaginary(x**y), Q.real(x) & Q.rational(y) & Q.integer(2*y)) is None
+
+    # logarithm
+    assert ask(Q.imaginary(log(I))) is True
+    assert ask(Q.imaginary(log(2*I))) is False
+    assert ask(Q.imaginary(log(I + 1))) is False
+    assert ask(Q.imaginary(log(x)), Q.complex(x)) is None
+    assert ask(Q.imaginary(log(x)), Q.imaginary(x)) is None
+    assert ask(Q.imaginary(log(x)), Q.positive(x)) is False
+    assert ask(Q.imaginary(log(exp(x))), Q.complex(x)) is None
+    assert ask(Q.imaginary(log(exp(x))), Q.imaginary(x)) is None  # zoo/I/a+I*b
+    assert ask(Q.imaginary(log(exp(I)))) is True
+
+    # exponential
+    assert ask(Q.imaginary(exp(x)**x), Q.imaginary(x)) is False
+    eq = Pow(exp(pi*I*x, evaluate=False), x, evaluate=False)
+    assert ask(Q.imaginary(eq), Q.even(x)) is False
+    eq = Pow(exp(pi*I*x/2, evaluate=False), x, evaluate=False)
+    assert ask(Q.imaginary(eq), Q.odd(x)) is True
+    assert ask(Q.imaginary(exp(3*I*pi*x)**x), Q.integer(x)) is False
+    assert ask(Q.imaginary(exp(2*pi*I, evaluate=False))) is False
+    assert ask(Q.imaginary(exp(pi*I/2, evaluate=False))) is True
+
+    # issue 7886
+    assert ask(Q.imaginary(Pow(x, Rational(1, 4))), Q.real(x) & Q.negative(x)) is False
+
+
+@XFAIL
+def test_oddness_in_ternary_integer_product_with_odd():
+    # Tests that oddness inference is independent of term ordering.
+    # Term ordering at the point of testing depends on SymPy's symbol order, so
+    # we try to force a different order by modifying symbol names.
+    assert ask(Q.odd(x*y*(y + z)), Q.integer(x) & Q.integer(y) & Q.odd(z)) is False
+    assert ask(Q.odd(y*x*(x + z)), Q.integer(x) & Q.integer(y) & Q.odd(z)) is False
+
+
+@_both_exp_pow
+def test_positive():
+    assert ask(Q.positive(cos(I) ** 2 + sin(I) ** 2 - 1)) is None
+    assert ask(Q.positive(x), Q.positive(x)) is True
+    assert ask(Q.positive(x), Q.negative(x)) is False
+    assert ask(Q.positive(x), Q.nonzero(x)) is None
+
+    assert ask(Q.positive(-x), Q.positive(x)) is False
+    assert ask(Q.positive(-x), Q.negative(x)) is True
+
+    assert ask(Q.positive(x + y), Q.positive(x) & Q.positive(y)) is True
+    assert ask(Q.positive(x + y), Q.positive(x) & Q.nonnegative(y)) is True
+    assert ask(Q.positive(x + y), Q.positive(x) & Q.negative(y)) is None
+    assert ask(Q.positive(x + y), Q.positive(x) & Q.imaginary(y)) is False
+
+    assert ask(Q.positive(2*x), Q.positive(x)) is True
+    assumptions = Q.positive(x) & Q.negative(y) & Q.negative(z) & Q.positive(w)
+    assert ask(Q.positive(x*y*z)) is None
+    assert ask(Q.positive(x*y*z), assumptions) is True
+    assert ask(Q.positive(-x*y*z), assumptions) is False
+
+    assert ask(Q.positive(x**I), Q.positive(x)) is None
+
+    assert ask(Q.positive(x**2), Q.positive(x)) is True
+    assert ask(Q.positive(x**2), Q.negative(x)) is True
+    assert ask(Q.positive(x**3), Q.negative(x)) is False
+    assert ask(Q.positive(1/(1 + x**2)), Q.real(x)) is True
+    assert ask(Q.positive(2**I)) is False
+    assert ask(Q.positive(2 + I)) is False
+    # although this could be False, it is representative of expressions
+    # that don't evaluate to a zero with precision
+    assert ask(Q.positive(cos(I)**2 + sin(I)**2 - 1)) is None
+    assert ask(Q.positive(-I + I*(cos(2)**2 + sin(2)**2))) is None
+
+    #exponential
+    assert ask(Q.positive(exp(x)), Q.real(x)) is True
+    assert ask(Q.positive(x**y), Q.nonzero(x) & Q.even(y)) is True
+    assert ask(~Q.negative(exp(x)), Q.real(x)) is True
+    assert ask(Q.positive(x + exp(x)), Q.real(x)) is None
+    assert ask(Q.positive(exp(x)), Q.imaginary(x)) is None
+    assert ask(Q.positive(exp(2*pi*I, evaluate=False)), Q.imaginary(x)) is True
+    assert ask(Q.negative(exp(pi*I, evaluate=False)), Q.imaginary(x)) is True
+    assert ask(Q.positive(exp(x*pi*I)), Q.even(x)) is True
+    assert ask(Q.positive(exp(x*pi*I)), Q.odd(x)) is False
+    assert ask(Q.positive(x**y), Q.zero(x) & Q.positive(y)) is False
+    assert ask(Q.positive(exp(x*pi*I)), Q.real(x)) is None
+    assert ask(Q.positive(x**2), Q.real(x)) is None
+    assert ask(Q.positive(x**y), Q.even(y) & Q.real(x)) is None
+    assert ask(Q.positive(x**y),Q.zero(x)) is None
+    assert ask(Q.positive(x**y), Q.zero(x) & Q.negative(y)) is None
+    assert ask(Q.positive(x**y), Q.zero(x) & Q.even(y)) is None
+
+    # logarithm
+    assert ask(Q.positive(log(x)), Q.imaginary(x)) is False
+    assert ask(Q.positive(log(x)), Q.negative(x)) is False
+    assert ask(Q.positive(log(x)), Q.positive(x)) is None
+    assert ask(Q.positive(log(x + 2)), Q.positive(x)) is True
+
+    # factorial
+    assert ask(Q.positive(factorial(x)), Q.integer(x) & Q.positive(x))
+    assert ask(Q.positive(factorial(x)), Q.integer(x)) is None
+
+    #absolute value
+    assert ask(Q.positive(Abs(x))) is None  # Abs(0) = 0
+    assert ask(Q.positive(Abs(x)), Q.positive(x)) is True
+
+
+@_both_exp_pow
+def test_real_functions():
+    # trigonometric functions
+    assert ask(Q.real(sin(x))) is None
+    assert ask(Q.real(cos(x))) is None
+    assert ask(Q.real(sin(x)), Q.real(x)) is True
+    assert ask(Q.real(cos(x)), Q.real(x)) is True
+
+    # exponential function
+    assert ask(Q.real(exp(x))) is None
+    assert ask(Q.real(exp(x)), Q.real(x)) is True
+    assert ask(Q.real(x + exp(x)), Q.real(x)) is True
+    assert ask(Q.real(exp(2*pi*I, evaluate=False))) is True
+    assert ask(Q.real(exp(pi*I, evaluate=False))) is True
+    assert ask(Q.real(exp(pi*I/2, evaluate=False))) is False
+
+    # logarithm
+    assert ask(Q.real(log(I))) is False
+    assert ask(Q.real(log(2*I))) is False
+    assert ask(Q.real(log(I + 1))) is False
+    assert ask(Q.real(log(x)), Q.complex(x)) is None
+    assert ask(Q.real(log(x)), Q.imaginary(x)) is False
+    assert ask(Q.real(log(exp(x))), Q.imaginary(x)) is None  # exp(2*pi*I) is 1, log(exp(pi*I)) is pi*I (disregarding periodicity)
+    assert ask(Q.real(log(exp(x))), Q.complex(x)) is None
+    eq = Pow(exp(2*pi*I*x, evaluate=False), x, evaluate=False)
+    assert ask(Q.real(eq), Q.integer(x)) is True
+    assert ask(Q.real(exp(x)**x), Q.imaginary(x)) is True
+    assert ask(Q.real(exp(x)**x), Q.complex(x)) is None
+
+    # Q.complexes
+    assert ask(Q.real(re(x))) is True
+    assert ask(Q.real(im(x))) is True
+
+
+@_both_exp_pow
+def test_algebraic():
+    assert ask(Q.algebraic(x)) is None
+
+    assert ask(Q.algebraic(I)) is True
+    assert ask(Q.algebraic(2*I)) is True
+    assert ask(Q.algebraic(I/3)) is True
+
+    assert ask(Q.algebraic(sqrt(7))) is True
+    assert ask(Q.algebraic(2*sqrt(7))) is True
+    assert ask(Q.algebraic(sqrt(7)/3)) is True
+
+    assert ask(Q.algebraic(I*sqrt(3))) is True
+    assert ask(Q.algebraic(sqrt(1 + I*sqrt(3)))) is True
+
+    assert ask(Q.algebraic(1 + I*sqrt(3)**Rational(17, 31))) is True
+    assert ask(Q.algebraic(1 + I*sqrt(3)**(17/pi))) is None
+
+    assert ask(Q.algebraic(log(3, 2) ** 2)) is None
+
+    for f in [exp, sin, tan, asin, atan, cos]:
+        assert ask(Q.algebraic(f(7))) is False
+        assert ask(Q.algebraic(f(7, evaluate=False))) is False
+        assert ask(Q.algebraic(f(0, evaluate=False))) is True
+        assert ask(Q.algebraic(f(x)), Q.algebraic(x)) is None
+        assert ask(Q.algebraic(f(x)), Q.algebraic(x) & Q.nonzero(x)) is False
+
+    for g in [log, acos]:
+        assert ask(Q.algebraic(g(7))) is False
+        assert ask(Q.algebraic(g(7, evaluate=False))) is False
+        assert ask(Q.algebraic(g(1, evaluate=False))) is True
+        assert ask(Q.algebraic(g(x)), Q.algebraic(x)) is None
+        assert ask(Q.algebraic(g(x)), Q.algebraic(x) & Q.nonzero(x - 1)) is False
+
+    for h in [cot, acot]:
+        assert ask(Q.algebraic(h(7))) is False
+        assert ask(Q.algebraic(h(7, evaluate=False))) is False
+        assert ask(Q.algebraic(h(x)), Q.algebraic(x)) is False
+
+    assert ask(Q.algebraic(sqrt(sin(7)))) is None
+    assert ask(Q.algebraic(sqrt(y + I*sqrt(7)))) is None
+
+    assert ask(Q.algebraic(2.47)) is None
+
+    assert ask(Q.algebraic(x), Q.transcendental(x)) is False
+    assert ask(Q.transcendental(x), Q.algebraic(x)) is False
+
+    #https://github.com/sympy/sympy/issues/27445
+    assert ask(Q.algebraic(Pow(1, x, evaluate=False)), Q.algebraic(x)) is None
+    assert ask(Q.algebraic(Pow(x, y))) is None
+    assert ask(Q.algebraic(Pow(1, x, evaluate=False))) is None
+    assert ask(Q.algebraic(x**(pi*I))) is None
+    assert ask(Q.algebraic(pi**n),Q.integer(n) & Q.positive(n)) is False
+    assert ask(Q.algebraic(x**y),Q.algebraic(x) & Q.rational(y)) is True
+
+
+@slow
+def test_known_facts_consistent():
+    """"Test that ask_generated.py is up-to-date"""
+    x = Symbol('x')
+    fact = get_known_facts(x)
+    # test cnf clauses of fact between unary predicates
+    cnf = CNF.to_CNF(fact)
+    clauses = set()
+    clauses.update(frozenset(Literal(lit.arg.function, lit.is_Not) for lit in sorted(cl, key=str)) for cl in cnf.clauses)
+    assert get_all_known_facts() == clauses
+    # test dictionary of fact between unary predicates
+    keys = [pred(x) for pred in get_known_facts_keys()]
+    mapping = generate_known_facts_dict(keys, fact)
+    assert get_known_facts_dict() == mapping
+
+
+@XFAIL
+def test_issue_7246_failing():
+    #Move this test to test_issue_7246 once
+    #the new assumptions module is improved.
+    assert ask(Q.positive(acos(x)), Q.zero(x)) is True
+
+
+def test_commutative():
+    """By default objects are Q.commutative that is why it returns True
+    for both key=True and key=False"""
+    assert ask(Q.commutative(x)) is True
+    assert ask(Q.commutative(x), ~Q.commutative(x)) is False
+    assert ask(Q.commutative(x), Q.complex(x)) is True
+    assert ask(Q.commutative(x), Q.imaginary(x)) is True
+    assert ask(Q.commutative(x), Q.real(x)) is True
+    assert ask(Q.commutative(x), Q.positive(x)) is True
+    assert ask(Q.commutative(x), ~Q.commutative(y)) is True
+
+    assert ask(Q.commutative(2*x)) is True
+    assert ask(Q.commutative(2*x), ~Q.commutative(x)) is False
+
+    assert ask(Q.commutative(x + 1)) is True
+    assert ask(Q.commutative(x + 1), ~Q.commutative(x)) is False
+
+    assert ask(Q.commutative(x**2)) is True
+    assert ask(Q.commutative(x**2), ~Q.commutative(x)) is False
+
+    assert ask(Q.commutative(log(x))) is True
+
+
+def test_even_query():
+    assert ask(Q.even(x)) is None
+    assert ask(Q.even(x), Q.integer(x)) is None
+    assert ask(Q.even(x), ~Q.integer(x)) is False
+    assert ask(Q.even(x), Q.rational(x)) is None
+    assert ask(Q.even(x), Q.positive(x)) is None
+
+    assert ask(Q.even(2*x)) is None
+    assert ask(Q.even(2*x), Q.integer(x)) is True
+    assert ask(Q.even(2*x), Q.even(x)) is True
+    assert ask(Q.even(2*x), Q.irrational(x)) is False
+    assert ask(Q.even(2*x), Q.odd(x)) is True
+    assert ask(Q.even(2*x), ~Q.integer(x)) is None
+    assert ask(Q.even(3*x), Q.integer(x)) is None
+    assert ask(Q.even(3*x), Q.even(x)) is True
+    assert ask(Q.even(3*x), Q.odd(x)) is False
+
+    assert ask(Q.even(x + 1), Q.odd(x)) is True
+    assert ask(Q.even(x + 1), Q.even(x)) is False
+    assert ask(Q.even(x + 2), Q.odd(x)) is False
+    assert ask(Q.even(x + 2), Q.even(x)) is True
+    assert ask(Q.even(7 - x), Q.odd(x)) is True
+    assert ask(Q.even(7 + x), Q.odd(x)) is True
+    assert ask(Q.even(x + y), Q.odd(x) & Q.odd(y)) is True
+    assert ask(Q.even(x + y), Q.odd(x) & Q.even(y)) is False
+    assert ask(Q.even(x + y), Q.even(x) & Q.even(y)) is True
+
+    assert ask(Q.even(2*x + 1), Q.integer(x)) is False
+    assert ask(Q.even(2*x*y), Q.rational(x) & Q.rational(x)) is None
+    assert ask(Q.even(2*x*y), Q.irrational(x) & Q.irrational(x)) is None
+
+    assert ask(Q.even(x + y + z), Q.odd(x) & Q.odd(y) & Q.even(z)) is True
+    assert ask(Q.even(x + y + z + t),
+        Q.odd(x) & Q.odd(y) & Q.even(z) & Q.integer(t)) is None
+
+    assert ask(Q.even(Abs(x)), Q.even(x)) is True
+    assert ask(Q.even(Abs(x)), ~Q.even(x)) is None
+    assert ask(Q.even(re(x)), Q.even(x)) is True
+    assert ask(Q.even(re(x)), ~Q.even(x)) is None
+    assert ask(Q.even(im(x)), Q.even(x)) is True
+    assert ask(Q.even(im(x)), Q.real(x)) is True
+
+    assert ask(Q.even((-1)**n), Q.integer(n)) is False
+
+    assert ask(Q.even(k**2), Q.even(k)) is True
+    assert ask(Q.even(n**2), Q.odd(n)) is False
+    assert ask(Q.even(2**k), Q.even(k)) is None
+    assert ask(Q.even(x**2)) is None
+
+    assert ask(Q.even(k**m), Q.even(k) & Q.integer(m) & ~Q.negative(m)) is None
+    assert ask(Q.even(n**m), Q.odd(n) & Q.integer(m) & ~Q.negative(m)) is False
+
+    assert ask(Q.even(k**p), Q.even(k) & Q.integer(p) & Q.positive(p)) is True
+    assert ask(Q.even(n**p), Q.odd(n) & Q.integer(p) & Q.positive(p)) is False
+
+    assert ask(Q.even(m**k), Q.even(k) & Q.integer(m) & ~Q.negative(m)) is None
+    assert ask(Q.even(p**k), Q.even(k) & Q.integer(p) & Q.positive(p)) is None
+
+    assert ask(Q.even(m**n), Q.odd(n) & Q.integer(m) & ~Q.negative(m)) is None
+    assert ask(Q.even(p**n), Q.odd(n) & Q.integer(p) & Q.positive(p)) is None
+
+    assert ask(Q.even(k**x), Q.even(k)) is None
+    assert ask(Q.even(n**x), Q.odd(n)) is None
+
+    assert ask(Q.even(x*y), Q.integer(x) & Q.integer(y)) is None
+    assert ask(Q.even(x*x), Q.integer(x)) is None
+    assert ask(Q.even(x*(x + y)), Q.integer(x) & Q.odd(y)) is True
+    assert ask(Q.even(x*(x + y)), Q.integer(x) & Q.even(y)) is None
+
+
+def test_evenness_in_ternary_integer_product_with_even():
+    assert ask(Q.even(x*y*(y + z)), Q.integer(x) & Q.integer(y) & Q.even(z)) is None
+
+
+def test_extended_real():
+    assert ask(Q.extended_real(x), Q.positive_infinite(x)) is True
+    assert ask(Q.extended_real(x), Q.positive(x)) is True
+    assert ask(Q.extended_real(x), Q.zero(x)) is True
+    assert ask(Q.extended_real(x), Q.negative(x)) is True
+    assert ask(Q.extended_real(x), Q.negative_infinite(x)) is True
+
+    assert ask(Q.extended_real(-x), Q.positive(x)) is True
+    assert ask(Q.extended_real(-x), Q.negative(x)) is True
+
+    assert ask(Q.extended_real(x + S.Infinity), Q.real(x)) is True
+
+    assert ask(Q.extended_real(x), Q.infinite(x)) is None
 
 
 def test_hermitian():
@@ -1570,86 +1839,6 @@ def test_hermitian():
         Q.real(x) & Q.imaginary(y) & Q.imaginary(z)) is False
     assert ask(Q.antihermitian(x + y + z),
         Q.imaginary(x) & Q.imaginary(y) & Q.imaginary(z)) is True
-
-
-@_both_exp_pow
-def test_imaginary():
-    assert ask(Q.imaginary(x)) is None
-    assert ask(Q.imaginary(x), Q.real(x)) is False
-    assert ask(Q.imaginary(x), Q.prime(x)) is False
-
-    assert ask(Q.imaginary(x + 1), Q.real(x)) is False
-    assert ask(Q.imaginary(x + 1), Q.imaginary(x)) is False
-    assert ask(Q.imaginary(x + I), Q.real(x)) is False
-    assert ask(Q.imaginary(x + I), Q.imaginary(x)) is True
-    assert ask(Q.imaginary(x + y), Q.imaginary(x) & Q.imaginary(y)) is True
-    assert ask(Q.imaginary(x + y), Q.real(x) & Q.real(y)) is False
-    assert ask(Q.imaginary(x + y), Q.imaginary(x) & Q.real(y)) is False
-    assert ask(Q.imaginary(x + y), Q.complex(x) & Q.real(y)) is None
-    assert ask(
-        Q.imaginary(x + y + z), Q.real(x) & Q.real(y) & Q.real(z)) is False
-    assert ask(Q.imaginary(x + y + z),
-        Q.real(x) & Q.real(y) & Q.imaginary(z)) is None
-    assert ask(Q.imaginary(x + y + z),
-        Q.real(x) & Q.imaginary(y) & Q.imaginary(z)) is False
-
-    assert ask(Q.imaginary(I*x), Q.real(x)) is True
-    assert ask(Q.imaginary(I*x), Q.imaginary(x)) is False
-    assert ask(Q.imaginary(I*x), Q.complex(x)) is None
-    assert ask(Q.imaginary(x*y), Q.imaginary(x) & Q.real(y)) is True
-    assert ask(Q.imaginary(x*y), Q.real(x) & Q.real(y)) is False
-
-    assert ask(Q.imaginary(I**x), Q.negative(x)) is None
-    assert ask(Q.imaginary(I**x), Q.positive(x)) is None
-    assert ask(Q.imaginary(I**x), Q.even(x)) is False
-    assert ask(Q.imaginary(I**x), Q.odd(x)) is True
-    assert ask(Q.imaginary(I**x), Q.imaginary(x)) is False
-    assert ask(Q.imaginary((2*I)**x), Q.imaginary(x)) is False
-    assert ask(Q.imaginary(x**0), Q.imaginary(x)) is False
-    assert ask(Q.imaginary(x**y), Q.imaginary(x) & Q.imaginary(y)) is None
-    assert ask(Q.imaginary(x**y), Q.imaginary(x) & Q.real(y)) is None
-    assert ask(Q.imaginary(x**y), Q.real(x) & Q.imaginary(y)) is None
-    assert ask(Q.imaginary(x**y), Q.real(x) & Q.real(y)) is None
-    assert ask(Q.imaginary(x**y), Q.imaginary(x) & Q.integer(y)) is None
-    assert ask(Q.imaginary(x**y), Q.imaginary(y) & Q.integer(x)) is None
-    assert ask(Q.imaginary(x**y), Q.imaginary(x) & Q.odd(y)) is True
-    assert ask(Q.imaginary(x**y), Q.imaginary(x) & Q.rational(y)) is None
-    assert ask(Q.imaginary(x**y), Q.imaginary(x) & Q.even(y)) is False
-
-    assert ask(Q.imaginary(x**y), Q.real(x) & Q.integer(y)) is False
-    assert ask(Q.imaginary(x**y), Q.positive(x) & Q.real(y)) is False
-    assert ask(Q.imaginary(x**y), Q.negative(x) & Q.real(y)) is None
-    assert ask(Q.imaginary(x**y), Q.negative(x) & Q.real(y) & ~Q.rational(y)) is False
-    assert ask(Q.imaginary(x**y), Q.integer(x) & Q.imaginary(y)) is None
-    assert ask(Q.imaginary(x**y), Q.negative(x) & Q.rational(y) & Q.integer(2*y)) is True
-    assert ask(Q.imaginary(x**y), Q.negative(x) & Q.rational(y) & ~Q.integer(2*y)) is False
-    assert ask(Q.imaginary(x**y), Q.negative(x) & Q.rational(y)) is None
-    assert ask(Q.imaginary(x**y), Q.real(x) & Q.rational(y) & ~Q.integer(2*y)) is False
-    assert ask(Q.imaginary(x**y), Q.real(x) & Q.rational(y) & Q.integer(2*y)) is None
-
-    # logarithm
-    assert ask(Q.imaginary(log(I))) is True
-    assert ask(Q.imaginary(log(2*I))) is False
-    assert ask(Q.imaginary(log(I + 1))) is False
-    assert ask(Q.imaginary(log(x)), Q.complex(x)) is None
-    assert ask(Q.imaginary(log(x)), Q.imaginary(x)) is None
-    assert ask(Q.imaginary(log(x)), Q.positive(x)) is False
-    assert ask(Q.imaginary(log(exp(x))), Q.complex(x)) is None
-    assert ask(Q.imaginary(log(exp(x))), Q.imaginary(x)) is None  # zoo/I/a+I*b
-    assert ask(Q.imaginary(log(exp(I)))) is True
-
-    # exponential
-    assert ask(Q.imaginary(exp(x)**x), Q.imaginary(x)) is False
-    eq = Pow(exp(pi*I*x, evaluate=False), x, evaluate=False)
-    assert ask(Q.imaginary(eq), Q.even(x)) is False
-    eq = Pow(exp(pi*I*x/2, evaluate=False), x, evaluate=False)
-    assert ask(Q.imaginary(eq), Q.odd(x)) is True
-    assert ask(Q.imaginary(exp(3*I*pi*x)**x), Q.integer(x)) is False
-    assert ask(Q.imaginary(exp(2*pi*I, evaluate=False))) is False
-    assert ask(Q.imaginary(exp(pi*I/2, evaluate=False))) is True
-
-    # issue 7886
-    assert ask(Q.imaginary(Pow(x, Rational(1, 4))), Q.real(x) & Q.negative(x)) is False
 
 
 def test_integer():
@@ -1877,15 +2066,6 @@ def test_odd_query():
     assert ask(Q.odd(x*(x + y)), Q.integer(x) & Q.even(y)) is None
 
 
-@XFAIL
-def test_oddness_in_ternary_integer_product_with_odd():
-    # Tests that oddness inference is independent of term ordering.
-    # Term ordering at the point of testing depends on SymPy's symbol order, so
-    # we try to force a different order by modifying symbol names.
-    assert ask(Q.odd(x*y*(y + z)), Q.integer(x) & Q.integer(y) & Q.odd(z)) is False
-    assert ask(Q.odd(y*x*(x + z)), Q.integer(x) & Q.integer(y) & Q.odd(z)) is False
-
-
 def test_oddness_in_ternary_integer_product_with_even():
     assert ask(Q.odd(x*y*(y + z)), Q.integer(x) & Q.integer(y) & Q.even(z)) is None
 
@@ -1920,73 +2100,6 @@ def test_prime():
     assert ask(Q.prime(x**y), Q.prime(x) & Q.integer(y) & Q.gt(y,0) & Q.lt(y,2)) is None
 
     assert ask(Q.prime(Pow(x,1, evaluate=False)), Q.prime(x)) is True
-
-
-@_both_exp_pow
-def test_positive():
-    assert ask(Q.positive(cos(I) ** 2 + sin(I) ** 2 - 1)) is None
-    assert ask(Q.positive(x), Q.positive(x)) is True
-    assert ask(Q.positive(x), Q.negative(x)) is False
-    assert ask(Q.positive(x), Q.nonzero(x)) is None
-
-    assert ask(Q.positive(-x), Q.positive(x)) is False
-    assert ask(Q.positive(-x), Q.negative(x)) is True
-
-    assert ask(Q.positive(x + y), Q.positive(x) & Q.positive(y)) is True
-    assert ask(Q.positive(x + y), Q.positive(x) & Q.nonnegative(y)) is True
-    assert ask(Q.positive(x + y), Q.positive(x) & Q.negative(y)) is None
-    assert ask(Q.positive(x + y), Q.positive(x) & Q.imaginary(y)) is False
-
-    assert ask(Q.positive(2*x), Q.positive(x)) is True
-    assumptions = Q.positive(x) & Q.negative(y) & Q.negative(z) & Q.positive(w)
-    assert ask(Q.positive(x*y*z)) is None
-    assert ask(Q.positive(x*y*z), assumptions) is True
-    assert ask(Q.positive(-x*y*z), assumptions) is False
-
-    assert ask(Q.positive(x**I), Q.positive(x)) is None
-
-    assert ask(Q.positive(x**2), Q.positive(x)) is True
-    assert ask(Q.positive(x**2), Q.negative(x)) is True
-    assert ask(Q.positive(x**3), Q.negative(x)) is False
-    assert ask(Q.positive(1/(1 + x**2)), Q.real(x)) is True
-    assert ask(Q.positive(2**I)) is False
-    assert ask(Q.positive(2 + I)) is False
-    # although this could be False, it is representative of expressions
-    # that don't evaluate to a zero with precision
-    assert ask(Q.positive(cos(I)**2 + sin(I)**2 - 1)) is None
-    assert ask(Q.positive(-I + I*(cos(2)**2 + sin(2)**2))) is None
-
-    #exponential
-    assert ask(Q.positive(exp(x)), Q.real(x)) is True
-    assert ask(Q.positive(x**y), Q.nonzero(x) & Q.even(y)) is True
-    assert ask(~Q.negative(exp(x)), Q.real(x)) is True
-    assert ask(Q.positive(x + exp(x)), Q.real(x)) is None
-    assert ask(Q.positive(exp(x)), Q.imaginary(x)) is None
-    assert ask(Q.positive(exp(2*pi*I, evaluate=False)), Q.imaginary(x)) is True
-    assert ask(Q.negative(exp(pi*I, evaluate=False)), Q.imaginary(x)) is True
-    assert ask(Q.positive(exp(x*pi*I)), Q.even(x)) is True
-    assert ask(Q.positive(exp(x*pi*I)), Q.odd(x)) is False
-    assert ask(Q.positive(x**y), Q.zero(x) & Q.positive(y)) is False
-    assert ask(Q.positive(exp(x*pi*I)), Q.real(x)) is None
-    assert ask(Q.positive(x**2), Q.real(x)) is None
-    assert ask(Q.positive(x**y), Q.even(y) & Q.real(x)) is None
-    assert ask(Q.positive(x**y),Q.zero(x)) is None
-    assert ask(Q.positive(x**y), Q.zero(x) & Q.negative(y)) is None
-    assert ask(Q.positive(x**y), Q.zero(x) & Q.even(y)) is None
-
-    # logarithm
-    assert ask(Q.positive(log(x)), Q.imaginary(x)) is False
-    assert ask(Q.positive(log(x)), Q.negative(x)) is False
-    assert ask(Q.positive(log(x)), Q.positive(x)) is None
-    assert ask(Q.positive(log(x + 2)), Q.positive(x)) is True
-
-    # factorial
-    assert ask(Q.positive(factorial(x)), Q.integer(x) & Q.positive(x))
-    assert ask(Q.positive(factorial(x)), Q.integer(x)) is None
-
-    #absolute value
-    assert ask(Q.positive(Abs(x))) is None  # Abs(0) = 0
-    assert ask(Q.positive(Abs(x)), Q.positive(x)) is True
 
 
 def test_nonpositive():
@@ -2079,40 +2192,6 @@ def test_real_pow():
     assert ask(Q.real(x**Rational(1/2)), Q.zero(x)) is True
 
 
-@_both_exp_pow
-def test_real_functions():
-    # trigonometric functions
-    assert ask(Q.real(sin(x))) is None
-    assert ask(Q.real(cos(x))) is None
-    assert ask(Q.real(sin(x)), Q.real(x)) is True
-    assert ask(Q.real(cos(x)), Q.real(x)) is True
-
-    # exponential function
-    assert ask(Q.real(exp(x))) is None
-    assert ask(Q.real(exp(x)), Q.real(x)) is True
-    assert ask(Q.real(x + exp(x)), Q.real(x)) is True
-    assert ask(Q.real(exp(2*pi*I, evaluate=False))) is True
-    assert ask(Q.real(exp(pi*I, evaluate=False))) is True
-    assert ask(Q.real(exp(pi*I/2, evaluate=False))) is False
-
-    # logarithm
-    assert ask(Q.real(log(I))) is False
-    assert ask(Q.real(log(2*I))) is False
-    assert ask(Q.real(log(I + 1))) is False
-    assert ask(Q.real(log(x)), Q.complex(x)) is None
-    assert ask(Q.real(log(x)), Q.imaginary(x)) is False
-    assert ask(Q.real(log(exp(x))), Q.imaginary(x)) is None  # exp(2*pi*I) is 1, log(exp(pi*I)) is pi*I (disregarding periodicity)
-    assert ask(Q.real(log(exp(x))), Q.complex(x)) is None
-    eq = Pow(exp(2*pi*I*x, evaluate=False), x, evaluate=False)
-    assert ask(Q.real(eq), Q.integer(x)) is True
-    assert ask(Q.real(exp(x)**x), Q.imaginary(x)) is True
-    assert ask(Q.real(exp(x)**x), Q.complex(x)) is None
-
-    # Q.complexes
-    assert ask(Q.real(re(x))) is True
-    assert ask(Q.real(im(x))) is True
-
-
 def test_matrix():
 
     # hermitian
@@ -2135,62 +2214,6 @@ def test_matrix():
     assert ask(Q.antihermitian(C)) is True
     _A = Matrix([[0, -2 - I, 0], [z, 0, -I], [0, -I, 0]])
     assert ask(Q.antihermitian(_A)) is None
-
-
-@_both_exp_pow
-def test_algebraic():
-    assert ask(Q.algebraic(x)) is None
-
-    assert ask(Q.algebraic(I)) is True
-    assert ask(Q.algebraic(2*I)) is True
-    assert ask(Q.algebraic(I/3)) is True
-
-    assert ask(Q.algebraic(sqrt(7))) is True
-    assert ask(Q.algebraic(2*sqrt(7))) is True
-    assert ask(Q.algebraic(sqrt(7)/3)) is True
-
-    assert ask(Q.algebraic(I*sqrt(3))) is True
-    assert ask(Q.algebraic(sqrt(1 + I*sqrt(3)))) is True
-
-    assert ask(Q.algebraic(1 + I*sqrt(3)**Rational(17, 31))) is True
-    assert ask(Q.algebraic(1 + I*sqrt(3)**(17/pi))) is None
-
-    assert ask(Q.algebraic(log(3, 2) ** 2)) is None
-
-    for f in [exp, sin, tan, asin, atan, cos]:
-        assert ask(Q.algebraic(f(7))) is False
-        assert ask(Q.algebraic(f(7, evaluate=False))) is False
-        assert ask(Q.algebraic(f(0, evaluate=False))) is True
-        assert ask(Q.algebraic(f(x)), Q.algebraic(x)) is None
-        assert ask(Q.algebraic(f(x)), Q.algebraic(x) & Q.nonzero(x)) is False
-
-    for g in [log, acos]:
-        assert ask(Q.algebraic(g(7))) is False
-        assert ask(Q.algebraic(g(7, evaluate=False))) is False
-        assert ask(Q.algebraic(g(1, evaluate=False))) is True
-        assert ask(Q.algebraic(g(x)), Q.algebraic(x)) is None
-        assert ask(Q.algebraic(g(x)), Q.algebraic(x) & Q.nonzero(x - 1)) is False
-
-    for h in [cot, acot]:
-        assert ask(Q.algebraic(h(7))) is False
-        assert ask(Q.algebraic(h(7, evaluate=False))) is False
-        assert ask(Q.algebraic(h(x)), Q.algebraic(x)) is False
-
-    assert ask(Q.algebraic(sqrt(sin(7)))) is None
-    assert ask(Q.algebraic(sqrt(y + I*sqrt(7)))) is None
-
-    assert ask(Q.algebraic(2.47)) is None
-
-    assert ask(Q.algebraic(x), Q.transcendental(x)) is False
-    assert ask(Q.transcendental(x), Q.algebraic(x)) is False
-
-    #https://github.com/sympy/sympy/issues/27445
-    assert ask(Q.algebraic(Pow(1, x, evaluate=False)), Q.algebraic(x)) is None
-    assert ask(Q.algebraic(Pow(x, y))) is None
-    assert ask(Q.algebraic(Pow(1, x, evaluate=False))) is None
-    assert ask(Q.algebraic(x**(pi*I))) is None
-    assert ask(Q.algebraic(pi**n),Q.integer(n) & Q.positive(n)) is False
-    assert ask(Q.algebraic(x**y),Q.algebraic(x) & Q.rational(y)) is True
 
 
 
@@ -2311,22 +2334,6 @@ def test_generate_known_facts_dict():
          Q.real: ({Q.complex, Q.real}, set())}
 
 
-@slow
-def test_known_facts_consistent():
-    """"Test that ask_generated.py is up-to-date"""
-    x = Symbol('x')
-    fact = get_known_facts(x)
-    # test cnf clauses of fact between unary predicates
-    cnf = CNF.to_CNF(fact)
-    clauses = set()
-    clauses.update(frozenset(Literal(lit.arg.function, lit.is_Not) for lit in sorted(cl, key=str)) for cl in cnf.clauses)
-    assert get_all_known_facts() == clauses
-    # test dictionary of fact between unary predicates
-    keys = [pred(x) for pred in get_known_facts_keys()]
-    mapping = generate_known_facts_dict(keys, fact)
-    assert get_known_facts_dict() == mapping
-
-
 def test_Add_queries():
     assert ask(Q.prime(12345678901234567890 + (cos(1)**2 + sin(1)**2))) is True
     assert ask(Q.even(Add(S(2), S(2), evaluate=False))) is True
@@ -2378,13 +2385,6 @@ def test_issue_7246():
     assert ask(Q.positive(acot(x)), Q.real(x)) is True
     assert ask(Q.positive(acot(x)), Q.imaginary(x)) is False
     assert ask(Q.positive(acot(x))) is None
-
-
-@XFAIL
-def test_issue_7246_failing():
-    #Move this test to test_issue_7246 once
-    #the new assumptions module is improved.
-    assert ask(Q.positive(acos(x)), Q.zero(x)) is True
 
 
 def test_check_old_assumption():
