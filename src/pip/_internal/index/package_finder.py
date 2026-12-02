@@ -751,19 +751,19 @@ class PackageFinder:
     def release_control(self) -> ReleaseControl | None:
         return self._candidate_prefs.release_control
 
-    def set_release_control(self, release_control: ReleaseControl) -> None:
-        self._candidate_prefs.release_control = release_control
-
     @property
     def prefer_binary(self) -> bool:
         return self._candidate_prefs.prefer_binary
 
-    def set_prefer_binary(self) -> None:
-        self._candidate_prefs.prefer_binary = True
-
     @property
     def uploaded_prior_to(self) -> datetime.datetime | None:
         return self._uploaded_prior_to
+
+    def set_release_control(self, release_control: ReleaseControl) -> None:
+        self._candidate_prefs.release_control = release_control
+
+    def set_prefer_binary(self) -> None:
+        self._candidate_prefs.prefer_binary = True
 
     def requires_python_skipped_reasons(self) -> list[str]:
         return sorted(self._requires_python_skipped)
