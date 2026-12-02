@@ -127,6 +127,317 @@ def get_registered_canvas_class(format):
         backend_class = importlib.import_module(backend_class).FigureCanvas
         _default_backends[format] = backend_class
     return backend_class
+def _key_handler(event):
+    # Dead reckoning of key.
+    if event.name == "key_press_event":
+        event.canvas._key = event.key
+    elif event.name == "key_release_event":
+        event.canvas._key = None
+def _mouse_handler(event):
+    # Dead-reckoning of button and key.
+    if event.name == "button_press_event":
+        event.canvas._button = event.button
+    elif event.name == "button_release_event":
+        event.canvas._button = None
+    elif event.name == "motion_notify_event" and event.button is None:
+        event.button = event.canvas._button
+    if event.key is None:
+        event.key = event.canvas._key
+    # Emit axes_enter/axes_leave.
+    if event.name == "motion_notify_event":
+        last_ref = LocationEvent._last_axes_ref
+        last_axes = last_ref() if last_ref else None
+        if last_axes != event.inaxes:
+            if last_axes is not None:
+                # Create a synthetic LocationEvent for the axes_leave_event.
+                # Its inaxes attribute needs to be manually set (because the
+                # cursor is actually *out* of that Axes at that point); this is
+                # done with the internal _set_inaxes method which ensures that
+                # the xdata and ydata attributes are also correct.
+                try:
+                    canvas = last_axes.get_figure(root=True).canvas
+                    leave_event = LocationEvent(
+                        "axes_leave_event", canvas,
+                        event.x, event.y, event.guiEvent,
+                        modifiers=event.modifiers)
+                    leave_event._set_inaxes(last_axes)
+                    canvas.callbacks.process("axes_leave_event", leave_event)
+                except Exception:
+                    pass  # The last canvas may already have been torn down.
+            if event.inaxes is not None:
+                event.canvas.callbacks.process("axes_enter_event", event)
+        LocationEvent._last_axes_ref = (
+            weakref.ref(event.inaxes) if event.inaxes else None)
+
+
+def _get_renderer(figure, print_method=None):
+    """
+    Get the renderer that would be used to save a `.Figure`.
+
+    If you need a renderer without any active draw methods use
+    renderer._draw_disabled to temporary patch them out at your call site.
+    """
+    # This is implemented by triggering a draw, then immediately jumping out of
+    # Figure.draw() by raising an exception.
+
+    class Done(Exception):
+        pass
+
+    def _draw(renderer): raise Done(renderer)
+
+    with cbook._setattr_cm(figure, draw=_draw), ExitStack() as stack:
+        if print_method is None:
+            fmt = figure.canvas.get_default_filetype()
+            # Even for a canvas' default output type, a canvas switch may be
+            # needed, e.g. for FigureCanvasBase.
+            print_method = stack.enter_context(
+                figure.canvas._switch_canvas_and_return_print_method(fmt))
+        try:
+            print_method(io.BytesIO())
+        except Done as exc:
+            renderer, = exc.args
+            return renderer
+        else:
+            raise RuntimeError(f"{print_method} did not call Figure.draw, so "
+                               f"no renderer is available")
+
+
+def _no_output_draw(figure):
+    # _no_output_draw was promoted to the figure level, but
+    # keep this here in case someone was calling it...
+    figure.draw_without_rendering()
+
+
+def _is_non_interactive_terminal_ipython(ip):
+    """
+    Return whether we are in a terminal IPython, but non interactive.
+
+    When in _terminal_ IPython, ip.parent will have and `interact` attribute,
+    if this attribute is False we do not setup eventloop integration as the
+    user will _not_ interact with IPython. In all other case (ZMQKernel, or is
+    interactive), we do.
+    """
+    return (hasattr(ip, 'parent')
+            and (ip.parent is not None)
+            and getattr(ip.parent, 'interact', None) is False)
+
+
+@contextmanager
+def _allow_interrupt(prepare_notifier, handle_sigint):
+    """
+    A context manager that allows terminating a plot by sending a SIGINT.  It
+    is necessary because the running backend prevents the Python interpreter
+    from running and processing signals (i.e., to raise a KeyboardInterrupt).
+    To solve this, one needs to somehow wake up the interpreter and make it
+    close the plot window.  We do this by using the signal.set_wakeup_fd()
+    function which organizes a write of the signal number into a socketpair.
+    A backend-specific function, *prepare_notifier*, arranges to listen to
+    the pair's read socket while the event loop is running.  (If it returns a
+    notifier object, that object is kept alive while the context manager runs.)
+
+    If SIGINT was indeed caught, after exiting the on_signal() function the
+    interpreter reacts to the signal according to the handler function which
+    had been set up by a signal.signal() call; here, we arrange to call the
+    backend-specific *handle_sigint* function.  Finally, we call the old SIGINT
+    handler with the same arguments that were given to our custom handler.
+
+    We do this only if the old handler for SIGINT was not None, which means
+    that a non-python handler was installed, i.e. in Julia, and not SIG_IGN
+    which means we should ignore the interrupts.
+
+    Parameters
+    ----------
+    prepare_notifier : Callable[[socket.socket], object]
+    handle_sigint : Callable[[], object]
+    """
+
+    old_sigint_handler = signal.getsignal(signal.SIGINT)
+    if old_sigint_handler in (None, signal.SIG_IGN, signal.SIG_DFL):
+        yield
+        return
+
+    handler_args = None
+    wsock, rsock = socket.socketpair()
+    wsock.setblocking(False)
+    rsock.setblocking(False)
+    old_wakeup_fd = signal.set_wakeup_fd(wsock.fileno())
+    notifier = prepare_notifier(rsock)
+
+    def save_args_and_handle_sigint(*args):
+        nonlocal handler_args
+        handler_args = args
+        handle_sigint()
+
+    signal.signal(signal.SIGINT, save_args_and_handle_sigint)
+    try:
+        yield
+    finally:
+        wsock.close()
+        rsock.close()
+        signal.set_wakeup_fd(old_wakeup_fd)
+        signal.signal(signal.SIGINT, old_sigint_handler)
+        if handler_args is not None:
+            old_sigint_handler(*handler_args)
+
+
+def key_press_handler(event, canvas=None, toolbar=None):
+    """
+    Implement the default Matplotlib key bindings for the canvas and toolbar
+    described at :ref:`key-event-handling`.
+
+    Parameters
+    ----------
+    event : `KeyEvent`
+        A key press/release event.
+    canvas : `FigureCanvasBase`, default: ``event.canvas``
+        The backend-specific canvas instance.  This parameter is kept for
+        back-compatibility, but, if set, should always be equal to
+        ``event.canvas``.
+    toolbar : `NavigationToolbar2`, default: ``event.canvas.toolbar``
+        The navigation cursor toolbar.  This parameter is kept for
+        back-compatibility, but, if set, should always be equal to
+        ``event.canvas.toolbar``.
+    """
+    if event.key is None:
+        return
+    if canvas is None:
+        canvas = event.canvas
+    if toolbar is None:
+        toolbar = canvas.toolbar
+
+    # toggle fullscreen mode (default key 'f', 'ctrl + f')
+    if event.key in rcParams['keymap.fullscreen']:
+        try:
+            canvas.manager.full_screen_toggle()
+        except AttributeError:
+            pass
+
+    # quit the figure (default key 'ctrl+w')
+    if event.key in rcParams['keymap.quit']:
+        Gcf.destroy_fig(canvas.figure)
+    if event.key in rcParams['keymap.quit_all']:
+        Gcf.destroy_all()
+
+    if toolbar is not None:
+        # home or reset mnemonic  (default key 'h', 'home' and 'r')
+        if event.key in rcParams['keymap.home']:
+            toolbar.home()
+        # forward / backward keys to enable left handed quick navigation
+        # (default key for backward: 'left', 'backspace' and 'c')
+        elif event.key in rcParams['keymap.back']:
+            toolbar.back()
+        # (default key for forward: 'right' and 'v')
+        elif event.key in rcParams['keymap.forward']:
+            toolbar.forward()
+        # pan mnemonic (default key 'p')
+        elif event.key in rcParams['keymap.pan']:
+            toolbar.pan()
+            toolbar._update_cursor(event)
+        # zoom mnemonic (default key 'o')
+        elif event.key in rcParams['keymap.zoom']:
+            toolbar.zoom()
+            toolbar._update_cursor(event)
+        # saving current figure (default key 's')
+        elif event.key in rcParams['keymap.save']:
+            toolbar.save_figure()
+
+    if event.inaxes is None:
+        return
+
+    # these bindings require the mouse to be over an Axes to trigger
+    def _get_uniform_gridstate(ticks):
+        # Return True/False if all grid lines are on or off, None if they are
+        # not all in the same state.
+        return (True if all(tick.gridline.get_visible() for tick in ticks) else
+                False if not any(tick.gridline.get_visible() for tick in ticks) else
+                None)
+
+    ax = event.inaxes
+    # toggle major grids in current Axes (default key 'g')
+    # Both here and below (for 'G'), we do nothing if *any* grid (major or
+    # minor, x or y) is not in a uniform state, to avoid messing up user
+    # customization.
+    if (event.key in rcParams['keymap.grid']
+            # Exclude minor grids not in a uniform state.
+            and None not in [_get_uniform_gridstate(ax.xaxis.minorTicks),
+                             _get_uniform_gridstate(ax.yaxis.minorTicks)]):
+        x_state = _get_uniform_gridstate(ax.xaxis.majorTicks)
+        y_state = _get_uniform_gridstate(ax.yaxis.majorTicks)
+        cycle = [(False, False), (True, False), (True, True), (False, True)]
+        try:
+            x_state, y_state = (
+                cycle[(cycle.index((x_state, y_state)) + 1) % len(cycle)])
+        except ValueError:
+            # Exclude major grids not in a uniform state.
+            pass
+        else:
+            # If turning major grids off, also turn minor grids off.
+            ax.grid(x_state, which="major" if x_state else "both", axis="x")
+            ax.grid(y_state, which="major" if y_state else "both", axis="y")
+            canvas.draw_idle()
+    # toggle major and minor grids in current Axes (default key 'G')
+    if (event.key in rcParams['keymap.grid_minor']
+            # Exclude major grids not in a uniform state.
+            and None not in [_get_uniform_gridstate(ax.xaxis.majorTicks),
+                             _get_uniform_gridstate(ax.yaxis.majorTicks)]):
+        x_state = _get_uniform_gridstate(ax.xaxis.minorTicks)
+        y_state = _get_uniform_gridstate(ax.yaxis.minorTicks)
+        cycle = [(False, False), (True, False), (True, True), (False, True)]
+        try:
+            x_state, y_state = (
+                cycle[(cycle.index((x_state, y_state)) + 1) % len(cycle)])
+        except ValueError:
+            # Exclude minor grids not in a uniform state.
+            pass
+        else:
+            ax.grid(x_state, which="both", axis="x")
+            ax.grid(y_state, which="both", axis="y")
+            canvas.draw_idle()
+    # toggle scaling of y-axes between 'log and 'linear' (default key 'l')
+    elif event.key in rcParams['keymap.yscale']:
+        scale = ax.get_yscale()
+        if scale == 'log':
+            ax.set_yscale('linear')
+            ax.get_figure(root=True).canvas.draw_idle()
+        elif scale == 'linear':
+            try:
+                ax.set_yscale('log')
+            except ValueError as exc:
+                _log.warning(str(exc))
+                ax.set_yscale('linear')
+            ax.get_figure(root=True).canvas.draw_idle()
+    # toggle scaling of x-axes between 'log and 'linear' (default key 'k')
+    elif event.key in rcParams['keymap.xscale']:
+        scalex = ax.get_xscale()
+        if scalex == 'log':
+            ax.set_xscale('linear')
+            ax.get_figure(root=True).canvas.draw_idle()
+        elif scalex == 'linear':
+            try:
+                ax.set_xscale('log')
+            except ValueError as exc:
+                _log.warning(str(exc))
+                ax.set_xscale('linear')
+            ax.get_figure(root=True).canvas.draw_idle()
+
+
+def button_press_handler(event, canvas=None, toolbar=None):
+    """
+    The default Matplotlib button actions for extra mouse buttons.
+
+    Parameters are as for `key_press_handler`, except that *event* is a
+    `MouseEvent`.
+    """
+    if canvas is None:
+        canvas = event.canvas
+    if toolbar is None:
+        toolbar = canvas.toolbar
+    if toolbar is not None:
+        button_name = str(MouseButton(event.button))
+        if button_name in rcParams['keymap.back']:
+            toolbar.back()
+        elif button_name in rcParams['keymap.forward']:
+            toolbar.forward()
 
 
 class RendererBase:
@@ -1299,12 +1610,6 @@ class LocationEvent(Event):
                          self.canvas.mouse_grabber,
                          (x, y))
 
-    # Splitting _set_inaxes out is useful for the axes_leave_event handler: it
-    # needs to generate synthetic LocationEvents with manually-set inaxes.  In
-    # that latter case, xy has already been cast to int so it can directly be
-    # read from self.x, self.y; in the normal case, however, it is more
-    # accurate to pass the untruncated float x, y values passed to the ctor.
-
     def _set_inaxes(self, inaxes, xy=None):
         self.inaxes = inaxes
         if inaxes is not None:
@@ -1313,6 +1618,12 @@ class LocationEvent(Event):
                     xy if xy is not None else (self.x, self.y))
             except ValueError:
                 pass
+
+    # Splitting _set_inaxes out is useful for the axes_leave_event handler: it
+    # needs to generate synthetic LocationEvents with manually-set inaxes.  In
+    # that latter case, xy has already been cast to int so it can directly be
+    # read from self.x, self.y; in the normal case, however, it is more
+    # accurate to pass the untruncated float x, y values passed to the ctor.
 
 
 class MouseButton(IntEnum):
@@ -1518,160 +1829,9 @@ class KeyEvent(LocationEvent):
 
 
 # Default callback for key events.
-def _key_handler(event):
-    # Dead reckoning of key.
-    if event.name == "key_press_event":
-        event.canvas._key = event.key
-    elif event.name == "key_release_event":
-        event.canvas._key = None
 
 
 # Default callback for mouse events.
-def _mouse_handler(event):
-    # Dead-reckoning of button and key.
-    if event.name == "button_press_event":
-        event.canvas._button = event.button
-    elif event.name == "button_release_event":
-        event.canvas._button = None
-    elif event.name == "motion_notify_event" and event.button is None:
-        event.button = event.canvas._button
-    if event.key is None:
-        event.key = event.canvas._key
-    # Emit axes_enter/axes_leave.
-    if event.name == "motion_notify_event":
-        last_ref = LocationEvent._last_axes_ref
-        last_axes = last_ref() if last_ref else None
-        if last_axes != event.inaxes:
-            if last_axes is not None:
-                # Create a synthetic LocationEvent for the axes_leave_event.
-                # Its inaxes attribute needs to be manually set (because the
-                # cursor is actually *out* of that Axes at that point); this is
-                # done with the internal _set_inaxes method which ensures that
-                # the xdata and ydata attributes are also correct.
-                try:
-                    canvas = last_axes.get_figure(root=True).canvas
-                    leave_event = LocationEvent(
-                        "axes_leave_event", canvas,
-                        event.x, event.y, event.guiEvent,
-                        modifiers=event.modifiers)
-                    leave_event._set_inaxes(last_axes)
-                    canvas.callbacks.process("axes_leave_event", leave_event)
-                except Exception:
-                    pass  # The last canvas may already have been torn down.
-            if event.inaxes is not None:
-                event.canvas.callbacks.process("axes_enter_event", event)
-        LocationEvent._last_axes_ref = (
-            weakref.ref(event.inaxes) if event.inaxes else None)
-
-
-def _get_renderer(figure, print_method=None):
-    """
-    Get the renderer that would be used to save a `.Figure`.
-
-    If you need a renderer without any active draw methods use
-    renderer._draw_disabled to temporary patch them out at your call site.
-    """
-    # This is implemented by triggering a draw, then immediately jumping out of
-    # Figure.draw() by raising an exception.
-
-    class Done(Exception):
-        pass
-
-    def _draw(renderer): raise Done(renderer)
-
-    with cbook._setattr_cm(figure, draw=_draw), ExitStack() as stack:
-        if print_method is None:
-            fmt = figure.canvas.get_default_filetype()
-            # Even for a canvas' default output type, a canvas switch may be
-            # needed, e.g. for FigureCanvasBase.
-            print_method = stack.enter_context(
-                figure.canvas._switch_canvas_and_return_print_method(fmt))
-        try:
-            print_method(io.BytesIO())
-        except Done as exc:
-            renderer, = exc.args
-            return renderer
-        else:
-            raise RuntimeError(f"{print_method} did not call Figure.draw, so "
-                               f"no renderer is available")
-
-
-def _no_output_draw(figure):
-    # _no_output_draw was promoted to the figure level, but
-    # keep this here in case someone was calling it...
-    figure.draw_without_rendering()
-
-
-def _is_non_interactive_terminal_ipython(ip):
-    """
-    Return whether we are in a terminal IPython, but non interactive.
-
-    When in _terminal_ IPython, ip.parent will have and `interact` attribute,
-    if this attribute is False we do not setup eventloop integration as the
-    user will _not_ interact with IPython. In all other case (ZMQKernel, or is
-    interactive), we do.
-    """
-    return (hasattr(ip, 'parent')
-            and (ip.parent is not None)
-            and getattr(ip.parent, 'interact', None) is False)
-
-
-@contextmanager
-def _allow_interrupt(prepare_notifier, handle_sigint):
-    """
-    A context manager that allows terminating a plot by sending a SIGINT.  It
-    is necessary because the running backend prevents the Python interpreter
-    from running and processing signals (i.e., to raise a KeyboardInterrupt).
-    To solve this, one needs to somehow wake up the interpreter and make it
-    close the plot window.  We do this by using the signal.set_wakeup_fd()
-    function which organizes a write of the signal number into a socketpair.
-    A backend-specific function, *prepare_notifier*, arranges to listen to
-    the pair's read socket while the event loop is running.  (If it returns a
-    notifier object, that object is kept alive while the context manager runs.)
-
-    If SIGINT was indeed caught, after exiting the on_signal() function the
-    interpreter reacts to the signal according to the handler function which
-    had been set up by a signal.signal() call; here, we arrange to call the
-    backend-specific *handle_sigint* function.  Finally, we call the old SIGINT
-    handler with the same arguments that were given to our custom handler.
-
-    We do this only if the old handler for SIGINT was not None, which means
-    that a non-python handler was installed, i.e. in Julia, and not SIG_IGN
-    which means we should ignore the interrupts.
-
-    Parameters
-    ----------
-    prepare_notifier : Callable[[socket.socket], object]
-    handle_sigint : Callable[[], object]
-    """
-
-    old_sigint_handler = signal.getsignal(signal.SIGINT)
-    if old_sigint_handler in (None, signal.SIG_IGN, signal.SIG_DFL):
-        yield
-        return
-
-    handler_args = None
-    wsock, rsock = socket.socketpair()
-    wsock.setblocking(False)
-    rsock.setblocking(False)
-    old_wakeup_fd = signal.set_wakeup_fd(wsock.fileno())
-    notifier = prepare_notifier(rsock)
-
-    def save_args_and_handle_sigint(*args):
-        nonlocal handler_args
-        handler_args = args
-        handle_sigint()
-
-    signal.signal(signal.SIGINT, save_args_and_handle_sigint)
-    try:
-        yield
-    finally:
-        wsock.close()
-        rsock.close()
-        signal.set_wakeup_fd(old_wakeup_fd)
-        signal.signal(signal.SIGINT, old_sigint_handler)
-        if handler_args is not None:
-            old_sigint_handler(*handler_args)
 
 
 class FigureCanvasBase:
@@ -2390,166 +2550,6 @@ class FigureCanvasBase:
         self._looping = False
 
 
-def key_press_handler(event, canvas=None, toolbar=None):
-    """
-    Implement the default Matplotlib key bindings for the canvas and toolbar
-    described at :ref:`key-event-handling`.
-
-    Parameters
-    ----------
-    event : `KeyEvent`
-        A key press/release event.
-    canvas : `FigureCanvasBase`, default: ``event.canvas``
-        The backend-specific canvas instance.  This parameter is kept for
-        back-compatibility, but, if set, should always be equal to
-        ``event.canvas``.
-    toolbar : `NavigationToolbar2`, default: ``event.canvas.toolbar``
-        The navigation cursor toolbar.  This parameter is kept for
-        back-compatibility, but, if set, should always be equal to
-        ``event.canvas.toolbar``.
-    """
-    if event.key is None:
-        return
-    if canvas is None:
-        canvas = event.canvas
-    if toolbar is None:
-        toolbar = canvas.toolbar
-
-    # toggle fullscreen mode (default key 'f', 'ctrl + f')
-    if event.key in rcParams['keymap.fullscreen']:
-        try:
-            canvas.manager.full_screen_toggle()
-        except AttributeError:
-            pass
-
-    # quit the figure (default key 'ctrl+w')
-    if event.key in rcParams['keymap.quit']:
-        Gcf.destroy_fig(canvas.figure)
-    if event.key in rcParams['keymap.quit_all']:
-        Gcf.destroy_all()
-
-    if toolbar is not None:
-        # home or reset mnemonic  (default key 'h', 'home' and 'r')
-        if event.key in rcParams['keymap.home']:
-            toolbar.home()
-        # forward / backward keys to enable left handed quick navigation
-        # (default key for backward: 'left', 'backspace' and 'c')
-        elif event.key in rcParams['keymap.back']:
-            toolbar.back()
-        # (default key for forward: 'right' and 'v')
-        elif event.key in rcParams['keymap.forward']:
-            toolbar.forward()
-        # pan mnemonic (default key 'p')
-        elif event.key in rcParams['keymap.pan']:
-            toolbar.pan()
-            toolbar._update_cursor(event)
-        # zoom mnemonic (default key 'o')
-        elif event.key in rcParams['keymap.zoom']:
-            toolbar.zoom()
-            toolbar._update_cursor(event)
-        # saving current figure (default key 's')
-        elif event.key in rcParams['keymap.save']:
-            toolbar.save_figure()
-
-    if event.inaxes is None:
-        return
-
-    # these bindings require the mouse to be over an Axes to trigger
-    def _get_uniform_gridstate(ticks):
-        # Return True/False if all grid lines are on or off, None if they are
-        # not all in the same state.
-        return (True if all(tick.gridline.get_visible() for tick in ticks) else
-                False if not any(tick.gridline.get_visible() for tick in ticks) else
-                None)
-
-    ax = event.inaxes
-    # toggle major grids in current Axes (default key 'g')
-    # Both here and below (for 'G'), we do nothing if *any* grid (major or
-    # minor, x or y) is not in a uniform state, to avoid messing up user
-    # customization.
-    if (event.key in rcParams['keymap.grid']
-            # Exclude minor grids not in a uniform state.
-            and None not in [_get_uniform_gridstate(ax.xaxis.minorTicks),
-                             _get_uniform_gridstate(ax.yaxis.minorTicks)]):
-        x_state = _get_uniform_gridstate(ax.xaxis.majorTicks)
-        y_state = _get_uniform_gridstate(ax.yaxis.majorTicks)
-        cycle = [(False, False), (True, False), (True, True), (False, True)]
-        try:
-            x_state, y_state = (
-                cycle[(cycle.index((x_state, y_state)) + 1) % len(cycle)])
-        except ValueError:
-            # Exclude major grids not in a uniform state.
-            pass
-        else:
-            # If turning major grids off, also turn minor grids off.
-            ax.grid(x_state, which="major" if x_state else "both", axis="x")
-            ax.grid(y_state, which="major" if y_state else "both", axis="y")
-            canvas.draw_idle()
-    # toggle major and minor grids in current Axes (default key 'G')
-    if (event.key in rcParams['keymap.grid_minor']
-            # Exclude major grids not in a uniform state.
-            and None not in [_get_uniform_gridstate(ax.xaxis.majorTicks),
-                             _get_uniform_gridstate(ax.yaxis.majorTicks)]):
-        x_state = _get_uniform_gridstate(ax.xaxis.minorTicks)
-        y_state = _get_uniform_gridstate(ax.yaxis.minorTicks)
-        cycle = [(False, False), (True, False), (True, True), (False, True)]
-        try:
-            x_state, y_state = (
-                cycle[(cycle.index((x_state, y_state)) + 1) % len(cycle)])
-        except ValueError:
-            # Exclude minor grids not in a uniform state.
-            pass
-        else:
-            ax.grid(x_state, which="both", axis="x")
-            ax.grid(y_state, which="both", axis="y")
-            canvas.draw_idle()
-    # toggle scaling of y-axes between 'log and 'linear' (default key 'l')
-    elif event.key in rcParams['keymap.yscale']:
-        scale = ax.get_yscale()
-        if scale == 'log':
-            ax.set_yscale('linear')
-            ax.get_figure(root=True).canvas.draw_idle()
-        elif scale == 'linear':
-            try:
-                ax.set_yscale('log')
-            except ValueError as exc:
-                _log.warning(str(exc))
-                ax.set_yscale('linear')
-            ax.get_figure(root=True).canvas.draw_idle()
-    # toggle scaling of x-axes between 'log and 'linear' (default key 'k')
-    elif event.key in rcParams['keymap.xscale']:
-        scalex = ax.get_xscale()
-        if scalex == 'log':
-            ax.set_xscale('linear')
-            ax.get_figure(root=True).canvas.draw_idle()
-        elif scalex == 'linear':
-            try:
-                ax.set_xscale('log')
-            except ValueError as exc:
-                _log.warning(str(exc))
-                ax.set_xscale('linear')
-            ax.get_figure(root=True).canvas.draw_idle()
-
-
-def button_press_handler(event, canvas=None, toolbar=None):
-    """
-    The default Matplotlib button actions for extra mouse buttons.
-
-    Parameters are as for `key_press_handler`, except that *event* is a
-    `MouseEvent`.
-    """
-    if canvas is None:
-        canvas = event.canvas
-    if toolbar is None:
-        toolbar = canvas.toolbar
-    if toolbar is not None:
-        button_name = str(MouseButton(event.button))
-        if button_name in rcParams['keymap.back']:
-            toolbar.back()
-        elif button_name in rcParams['keymap.forward']:
-            toolbar.forward()
-
-
 class NonGuiException(Exception):
     """Raised when trying show a figure in a non-GUI backend."""
     pass
@@ -2754,8 +2754,7 @@ class FigureManagerBase:
         --------
         >>> fig = plt.figure()
         >>> fig.canvas.manager.set_window_title('My figure')
-        """
-        # This attribute is not defined in __init__ (but __init__ calls this
+        """    # This attribute is not defined in __init__ (but __init__ calls this
         # setter), as derived classes (real GUI managers) will store this
         # information directly on the widget; only the base (non-GUI) manager
         # class needs a specific attribute for it (so that filename escaping
@@ -3051,8 +3050,6 @@ class NavigationToolbar2:
         for a in self.canvas.figure.get_axes():
             a.set_navigate_mode(self.mode._navigate_mode)
 
-    _PanInfo = namedtuple("_PanInfo", "button axes cid")
-
     def press_pan(self, event):
         """Callback for mouse button press in pan/zoom mode."""
         if (event.button not in [MouseButton.LEFT, MouseButton.RIGHT]
@@ -3112,8 +3109,6 @@ class NavigationToolbar2:
             self.canvas.widgetlock(self)
         for a in self.canvas.figure.get_axes():
             a.set_navigate_mode(self.mode._navigate_mode)
-
-    _ZoomInfo = namedtuple("_ZoomInfo", "button start_xy axes cid cbar")
 
     def press_zoom(self, event):
         """Callback for mouse button press in zoom to rect mode."""
@@ -3296,6 +3291,10 @@ class NavigationToolbar2:
 
     def set_history_buttons(self):
         """Enable or disable the back/forward button."""
+
+    _PanInfo = namedtuple("_PanInfo", "button axes cid")
+
+    _ZoomInfo = namedtuple("_ZoomInfo", "button start_xy axes cid cbar")
 
 
 class ToolContainerBase:
@@ -3580,8 +3579,6 @@ class _Backend:
         if block:
             cls.mainloop()
 
-    # This method is the one actually exporting the required methods.
-
     @staticmethod
     def export(cls):
         for name in [
@@ -3603,6 +3600,8 @@ class _Backend:
 
         setattr(sys.modules[cls.__module__], "Show", Show)
         return cls
+
+    # This method is the one actually exporting the required methods.
 
 
 class ShowBase(_Backend):
