@@ -99,11 +99,6 @@ def only_when_enabled(f, self, *a, **kw):  # type: ignore [no-untyped-def]
         return f(self, *a, **kw)
 
 
-# use 16kB as threshold for whether a corrupt history db should be saved
-# that should be at least 100 entries or so
-_SAVE_DB_SIZE = 16384
-
-
 @decorator
 def catch_corrupt_db(f, self, *a, **kw):  # type: ignore [no-untyped-def]
     """A decorator which wraps HistoryAccessor method calls to catch errors from
@@ -156,6 +151,22 @@ def catch_corrupt_db(f, self, *a, **kw):  # type: ignore [no-untyped-def]
         else:
             # Failed with :memory:, something serious is wrong
             raise
+
+
+@contextmanager
+def hold(ref: ReferenceType[HistoryManager]) -> Iterator[ReferenceType[HistoryManager]]:
+    """
+    Context manger that hold a reference to a weak ref to make sure it
+    is not GC'd during it's context.
+    """
+    r = ref()
+    yield ref
+    del r
+
+
+# use 16kB as threshold for whether a corrupt history db should be saved
+# that should be at least 100 entries or so
+_SAVE_DB_SIZE = 16384
 
 
 class HistoryAccessorBase(LoggingConfigurable):
@@ -1061,17 +1072,6 @@ class HistoryManager(HistoryAccessor):
 
 from collections.abc import Callable, Iterator
 from weakref import ReferenceType
-
-
-@contextmanager
-def hold(ref: ReferenceType[HistoryManager]) -> Iterator[ReferenceType[HistoryManager]]:
-    """
-    Context manger that hold a reference to a weak ref to make sure it
-    is not GC'd during it's context.
-    """
-    r = ref()
-    yield ref
-    del r
 
 
 class HistorySavingThread(threading.Thread):
