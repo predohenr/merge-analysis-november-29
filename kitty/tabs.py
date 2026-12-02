@@ -429,53 +429,6 @@ class Tab:  # {{{
     def effective_title(self) -> str:
         return self.name or self.title
 
-    def get_cwd_of_active_window(self, oldest: bool = False) -> str | None:
-        w = self.active_window
-        return w.get_cwd_of_child(oldest) if w else None
-
-    def get_exe_of_active_window(self, oldest: bool = False) -> str | None:
-        w = self.active_window
-        return w.get_exe_of_child(oldest) if w else None
-
-    def set_title(self, title: str) -> None:
-        self.name = title or ''
-        self.mark_tab_bar_dirty()
-
-    def title_changed(self, window: Window) -> None:
-        self.window_title_bar_manager.update(self.windows)
-        if window is self.active_window:
-            tm = self.tab_manager_ref()
-            if tm is not None:
-                tm.title_changed(self)
-
-    def on_bell(self, window: Window) -> None:
-        self.mark_tab_bar_dirty()
-
-    def relayout(self) -> None:
-        if self.allow_relayouts:
-            if self.windows:
-                self.current_layout(self.windows)
-            self.relayout_borders()
-
-    def relayout_borders(self) -> None:
-        tm = self.tab_manager_ref()
-        if tm is not None:
-            ly = self.current_layout
-            opts = get_options()
-            draw_borders = (
-                ly.must_draw_borders or opts.draw_window_borders_for_single_window or
-                (ly.needs_window_borders and self.windows.has_more_than_one_visible_group)
-            )
-            self.borders(
-                all_windows=self.windows,
-                current_layout=ly, tab_bar_rects=tm.tab_bar_rects,
-                draw_window_borders=draw_borders
-            )
-            self.window_title_bar_manager.update(self.windows)
-
-    def create_layout_object(self, name: str) -> Layout:
-        return create_layout_object_for(name, self.os_window_id, self.id)
-
     @ac('lay', 'Go to the next enabled layout. Can optionally supply an integer to jump by the specified number.')
     def next_layout(self, delta: int = 1) -> None:
         if len(self.enabled_layouts) > 1:
@@ -559,19 +512,6 @@ class Tab:  # {{{
         else:
             self.goto_layout(layout_name)
 
-    def resize_window_by(self, window_id: int, increment: float, is_horizontal: bool) -> str | None:
-        increment_as_percent = self.current_layout.bias_increment_for_cell(self.windows, is_horizontal) * increment
-        if self.current_layout.modify_size_of_window(self.windows, window_id, increment_as_percent, is_horizontal):
-            self.relayout()
-            return None
-        return 'Could not resize'
-
-    def drag_resize_window(self, object_id: int, increment: float, is_horizontal: bool) -> bool:
-        increment_as_percent = self.current_layout.bias_increment_for_cell(self.windows, is_horizontal) * increment
-        if resized := self.current_layout.drag_resize_window(self.windows, object_id, increment_as_percent, is_horizontal):
-            self.relayout()
-        return resized
-
     @ac('win', '''
         Resize the active window by the specified amount
 
@@ -604,6 +544,219 @@ class Tab:  # {{{
                 ring_bell(self.os_window_id)
             return
         self.relayout()
+
+    @ac('win', 'Close all windows in the tab other than the currently active window')
+    def close_other_windows_in_tab(self) -> None:
+        if len(self.windows) > 1:
+            active_window = self.active_window
+            for window in tuple(self.windows):
+                if window is not active_window:
+                    self.remove_window(window)
+
+    @ac('win', '''
+        Focus the nth window if positive or the previously active windows if negative. When the number is larger
+        than the number of windows focus the last window. For example::
+
+            # focus the previously active window
+            map ctrl+p nth_window -1
+            # focus the first window
+            map ctrl+1 nth_window 0
+        ''')
+    def nth_window(self, num: int = 0) -> None:
+        if self.windows:
+            if num < 0:
+                self.windows.make_previous_group_active(-num)
+            elif self.windows.num_groups:
+                self.current_layout.activate_nth_window(self.windows, min(num, self.windows.num_groups - 1))
+            self.relayout_borders()
+
+    @ac('win', 'Focus the first window')
+    def first_window(self) -> None:
+        self.nth_window(0)
+
+    @ac('win', 'Focus the second window')
+    def second_window(self) -> None:
+        self.nth_window(1)
+
+    @ac('win', 'Focus the third window')
+    def third_window(self) -> None:
+        self.nth_window(2)
+
+    @ac('win', 'Focus the fourth window')
+    def fourth_window(self) -> None:
+        self.nth_window(3)
+
+    @ac('win', 'Focus the fifth window')
+    def fifth_window(self) -> None:
+        self.nth_window(4)
+
+    @ac('win', 'Focus the sixth window')
+    def sixth_window(self) -> None:
+        self.nth_window(5)
+
+    @ac('win', 'Focus the seventh window')
+    def seventh_window(self) -> None:
+        self.nth_window(6)
+
+    @ac('win', 'Focus the eighth window')
+    def eighth_window(self) -> None:
+        self.nth_window(7)
+
+    @ac('win', 'Focus the ninth window')
+    def ninth_window(self) -> None:
+        self.nth_window(8)
+
+    @ac('win', 'Focus the tenth window')
+    def tenth_window(self) -> None:
+        self.nth_window(9)
+
+    @ac('win', 'Focus the next window in the current tab. Does not traverse overlay windows.')
+    def next_window(self) -> None:
+        self._next_window()
+
+    @ac('win', 'Focus the previous window in the current tab. Does not traverse overlay windows.')
+    def previous_window(self) -> None:
+        self._next_window(-1)
+
+    @ac('win', '''
+        Focus the neighboring window in the current tab
+
+        For example::
+
+            map ctrl+left neighboring_window left
+            map ctrl+down neighboring_window bottom
+        ''')
+    def neighboring_window(self, which: EdgeLiteral) -> None:
+        neighbor = self.neighboring_group_id(which)
+        if neighbor:
+            self.windows.set_active_group(neighbor)
+
+    @ac('win', '''
+        Move the window in the specified direction
+
+        For example::
+
+            map ctrl+left move_window left
+            map ctrl+down move_window bottom
+        ''')
+    def move_window(self, delta: EdgeLiteral | int = 1) -> None:
+        if isinstance(delta, int):
+            if self.current_layout.move_window(self.windows, delta):
+                self.relayout()
+        elif isinstance(delta, str):
+            neighbor = self.neighboring_group_id(delta)
+            if neighbor:
+                if self.current_layout.move_window_to_group(self.windows, neighbor):
+                    self.relayout()
+
+    @property
+    def all_window_ids_except_active_window(self) -> set[int]:
+        all_window_ids = {w.id for w in self}
+        aw = self.active_window
+        if aw is not None:
+            all_window_ids.discard(aw.id)
+        return all_window_ids
+
+    @ac('win', '''
+        Focus a visible window by pressing the number of the window. Window numbers are displayed
+        over the windows for easy selection in this mode. See :opt:`visual_window_select_characters`.
+        ''')
+    def focus_visible_window(self) -> None:
+        def callback(tab: Tab | None, window: Window | None) -> None:
+            if tab and window:
+                tab.set_active_window(window)
+
+        get_boss().visual_window_select_action(self, callback, 'Choose window to switch to', only_window_ids=self.all_window_ids_except_active_window)
+
+    @ac('win', 'Swap the current window with another window in the current tab, selected visually. See :opt:`visual_window_select_characters`')
+    def swap_with_window(self) -> None:
+        def callback(tab: Tab | None, window: Window | None) -> None:
+            if tab and window:
+                tab.swap_active_window_with(window.id)
+        get_boss().visual_window_select_action(self, callback, 'Choose window to swap with', only_window_ids=self.all_window_ids_except_active_window)
+
+    @ac('win', 'Move active window to the top (make it the first window)')
+    def move_window_to_top(self) -> None:
+        n = self.windows.active_group_idx
+        if n > 0:
+            self.move_window(-n)
+
+    @ac('win', 'Move active window forward (swap it with the next window)')
+    def move_window_forward(self) -> None:
+        self.move_window()
+
+    @ac('win', 'Move active window backward (swap it with the previous window)')
+    def move_window_backward(self) -> None:
+        self.move_window(-1)
+
+    @property
+    def num_window_groups(self) -> int:
+        return self.windows.num_groups
+
+    @property
+    def active_session_name(self) -> str:
+        w = self.active_window
+        return '' if w is None else w.created_in_session_name
+
+    def get_cwd_of_active_window(self, oldest: bool = False) -> str | None:
+        w = self.active_window
+        return w.get_cwd_of_child(oldest) if w else None
+
+    def get_exe_of_active_window(self, oldest: bool = False) -> str | None:
+        w = self.active_window
+        return w.get_exe_of_child(oldest) if w else None
+
+    def set_title(self, title: str) -> None:
+        self.name = title or ''
+        self.mark_tab_bar_dirty()
+
+    def title_changed(self, window: Window) -> None:
+        self.window_title_bar_manager.update(self.windows)
+        if window is self.active_window:
+            tm = self.tab_manager_ref()
+            if tm is not None:
+                tm.title_changed(self)
+
+    def on_bell(self, window: Window) -> None:
+        self.mark_tab_bar_dirty()
+
+    def relayout(self) -> None:
+        if self.allow_relayouts:
+            if self.windows:
+                self.current_layout(self.windows)
+            self.relayout_borders()
+
+    def relayout_borders(self) -> None:
+        tm = self.tab_manager_ref()
+        if tm is not None:
+            ly = self.current_layout
+            opts = get_options()
+            draw_borders = (
+                ly.must_draw_borders or opts.draw_window_borders_for_single_window or
+                (ly.needs_window_borders and self.windows.has_more_than_one_visible_group)
+            )
+            self.borders(
+                all_windows=self.windows,
+                current_layout=ly, tab_bar_rects=tm.tab_bar_rects,
+                draw_window_borders=draw_borders
+            )
+            self.window_title_bar_manager.update(self.windows)
+
+    def create_layout_object(self, name: str) -> Layout:
+        return create_layout_object_for(name, self.os_window_id, self.id)
+
+    def resize_window_by(self, window_id: int, increment: float, is_horizontal: bool) -> str | None:
+        increment_as_percent = self.current_layout.bias_increment_for_cell(self.windows, is_horizontal) * increment
+        if self.current_layout.modify_size_of_window(self.windows, window_id, increment_as_percent, is_horizontal):
+            self.relayout()
+            return None
+        return 'Could not resize'
+
+    def drag_resize_window(self, object_id: int, increment: float, is_horizontal: bool) -> bool:
+        increment_as_percent = self.current_layout.bias_increment_for_cell(self.windows, is_horizontal) * increment
+        if resized := self.current_layout.drag_resize_window(self.windows, object_id, increment_as_percent, is_horizontal):
+            self.relayout()
+        return resized
 
     def launch_child(
         self,
@@ -764,14 +917,6 @@ class Tab:  # {{{
             hold=special_window.hold, remote_control_passwords=remote_control_passwords, pass_fds=pass_fds, remote_control_fd=remote_control_fd,
         )
 
-    @ac('win', 'Close all windows in the tab other than the currently active window')
-    def close_other_windows_in_tab(self) -> None:
-        if len(self.windows) > 1:
-            active_window = self.active_window
-            for window in tuple(self.windows):
-                if window is not active_window:
-                    self.remove_window(window)
-
     def move_window_to_top_of_group(self, window: Window) -> bool:
         return self.windows.move_window_to_top_of_group(window)
 
@@ -828,75 +973,10 @@ class Tab:  # {{{
             return self.current_layout.nth_window(self.windows, n)
         return None
 
-    @ac('win', '''
-        Focus the nth window if positive or the previously active windows if negative. When the number is larger
-        than the number of windows focus the last window. For example::
-
-            # focus the previously active window
-            map ctrl+p nth_window -1
-            # focus the first window
-            map ctrl+1 nth_window 0
-        ''')
-    def nth_window(self, num: int = 0) -> None:
-        if self.windows:
-            if num < 0:
-                self.windows.make_previous_group_active(-num)
-            elif self.windows.num_groups:
-                self.current_layout.activate_nth_window(self.windows, min(num, self.windows.num_groups - 1))
-            self.relayout_borders()
-
-    @ac('win', 'Focus the first window')
-    def first_window(self) -> None:
-        self.nth_window(0)
-
-    @ac('win', 'Focus the second window')
-    def second_window(self) -> None:
-        self.nth_window(1)
-
-    @ac('win', 'Focus the third window')
-    def third_window(self) -> None:
-        self.nth_window(2)
-
-    @ac('win', 'Focus the fourth window')
-    def fourth_window(self) -> None:
-        self.nth_window(3)
-
-    @ac('win', 'Focus the fifth window')
-    def fifth_window(self) -> None:
-        self.nth_window(4)
-
-    @ac('win', 'Focus the sixth window')
-    def sixth_window(self) -> None:
-        self.nth_window(5)
-
-    @ac('win', 'Focus the seventh window')
-    def seventh_window(self) -> None:
-        self.nth_window(6)
-
-    @ac('win', 'Focus the eighth window')
-    def eighth_window(self) -> None:
-        self.nth_window(7)
-
-    @ac('win', 'Focus the ninth window')
-    def ninth_window(self) -> None:
-        self.nth_window(8)
-
-    @ac('win', 'Focus the tenth window')
-    def tenth_window(self) -> None:
-        self.nth_window(9)
-
     def _next_window(self, delta: int = 1) -> None:
         if len(self.windows) > 1:
             self.current_layout.next_window(self.windows, delta)
             self.relayout_borders()
-
-    @ac('win', 'Focus the next window in the current tab. Does not traverse overlay windows.')
-    def next_window(self) -> None:
-        self._next_window()
-
-    @ac('win', 'Focus the previous window in the current tab. Does not traverse overlay windows.')
-    def previous_window(self) -> None:
-        self._next_window(-1)
 
     prev_window = previous_window
 
@@ -925,37 +1005,6 @@ class Tab:  # {{{
             return self.most_recent_group(candidates)
         return None
 
-    @ac('win', '''
-        Focus the neighboring window in the current tab
-
-        For example::
-
-            map ctrl+left neighboring_window left
-            map ctrl+down neighboring_window bottom
-        ''')
-    def neighboring_window(self, which: EdgeLiteral) -> None:
-        neighbor = self.neighboring_group_id(which)
-        if neighbor:
-            self.windows.set_active_group(neighbor)
-
-    @ac('win', '''
-        Move the window in the specified direction
-
-        For example::
-
-            map ctrl+left move_window left
-            map ctrl+down move_window bottom
-        ''')
-    def move_window(self, delta: EdgeLiteral | int = 1) -> None:
-        if isinstance(delta, int):
-            if self.current_layout.move_window(self.windows, delta):
-                self.relayout()
-        elif isinstance(delta, str):
-            neighbor = self.neighboring_group_id(delta)
-            if neighbor:
-                if self.current_layout.move_window_to_group(self.windows, neighbor):
-                    self.relayout()
-
     def swap_active_window_with(self, window_id: int) -> None:
         group = self.windows.group_for_window(window_id)
         if group is not None:
@@ -963,46 +1012,6 @@ class Tab:  # {{{
             if w is not None and w.id != window_id:
                 if self.current_layout.move_window_to_group(self.windows, group.id):
                     self.relayout()
-
-    @property
-    def all_window_ids_except_active_window(self) -> set[int]:
-        all_window_ids = {w.id for w in self}
-        aw = self.active_window
-        if aw is not None:
-            all_window_ids.discard(aw.id)
-        return all_window_ids
-
-    @ac('win', '''
-        Focus a visible window by pressing the number of the window. Window numbers are displayed
-        over the windows for easy selection in this mode. See :opt:`visual_window_select_characters`.
-        ''')
-    def focus_visible_window(self) -> None:
-        def callback(tab: Tab | None, window: Window | None) -> None:
-            if tab and window:
-                tab.set_active_window(window)
-
-        get_boss().visual_window_select_action(self, callback, 'Choose window to switch to', only_window_ids=self.all_window_ids_except_active_window)
-
-    @ac('win', 'Swap the current window with another window in the current tab, selected visually. See :opt:`visual_window_select_characters`')
-    def swap_with_window(self) -> None:
-        def callback(tab: Tab | None, window: Window | None) -> None:
-            if tab and window:
-                tab.swap_active_window_with(window.id)
-        get_boss().visual_window_select_action(self, callback, 'Choose window to swap with', only_window_ids=self.all_window_ids_except_active_window)
-
-    @ac('win', 'Move active window to the top (make it the first window)')
-    def move_window_to_top(self) -> None:
-        n = self.windows.active_group_idx
-        if n > 0:
-            self.move_window(-n)
-
-    @ac('win', 'Move active window forward (swap it with the next window)')
-    def move_window_forward(self) -> None:
-        self.move_window()
-
-    @ac('win', 'Move active window backward (swap it with the previous window)')
-    def move_window_backward(self) -> None:
-        self.move_window(-1)
 
     def list_windows(self, self_window: Window | None = None, window_filter: Callable[[Window], bool] | None = None) -> Generator[WindowDict, None, None]:
         active_window = self.active_window
@@ -1073,15 +1082,6 @@ class Tab:  # {{{
 
     def __len__(self) -> int:
         return len(self.windows)
-
-    @property
-    def num_window_groups(self) -> int:
-        return self.windows.num_groups
-
-    @property
-    def active_session_name(self) -> str:
-        w = self.active_window
-        return '' if w is None else w.created_in_session_name
 
     def __contains__(self, window: Window) -> bool:
         return window in self.windows
