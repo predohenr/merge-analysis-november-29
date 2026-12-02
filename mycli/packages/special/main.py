@@ -161,6 +161,19 @@ def show_help(*_args) -> list[tuple]:
     return [(None, result, headers, None)]
 
 
+@special_command("exit", "\\q", "Exit.", arg_type=ArgType.NO_QUERY, aliases=["\\q"])
+@special_command("quit", "\\q", "Quit.", arg_type=ArgType.NO_QUERY)
+def quit_(*_args):
+    raise EOFError
+
+
+@special_command("\\e", "\\e", "Edit command with editor (uses $EDITOR).", arg_type=ArgType.NO_QUERY, case_sensitive=True)
+@special_command("\\clip", "\\clip", "Copy query to the system clipboard.", arg_type=ArgType.NO_QUERY, case_sensitive=True)
+@special_command("\\G", "\\G", "Display current query results vertically.", arg_type=ArgType.NO_QUERY, case_sensitive=True)
+def stub():
+    raise NotImplementedError
+
+
 def show_keyword_help(cur: Cursor, arg: str) -> list[tuple]:
     """
     Call the built-in "show <command>", to display help for an SQL keyword.
@@ -177,19 +190,6 @@ def show_keyword_help(cur: Cursor, arg: str) -> list[tuple]:
         return [(None, cur, headers, "")]
     else:
         return [(None, None, None, f'No help found for {keyword}.')]
-
-
-@special_command("exit", "\\q", "Exit.", arg_type=ArgType.NO_QUERY, aliases=["\\q"])
-@special_command("quit", "\\q", "Quit.", arg_type=ArgType.NO_QUERY)
-def quit_(*_args):
-    raise EOFError
-
-
-@special_command("\\e", "\\e", "Edit command with editor (uses $EDITOR).", arg_type=ArgType.NO_QUERY, case_sensitive=True)
-@special_command("\\clip", "\\clip", "Copy query to the system clipboard.", arg_type=ArgType.NO_QUERY, case_sensitive=True)
-@special_command("\\G", "\\G", "Display current query results vertically.", arg_type=ArgType.NO_QUERY, case_sensitive=True)
-def stub():
-    raise NotImplementedError
 
 
 if LLM_IMPORTED:
