@@ -67,6 +67,129 @@ def _stale_figure_callback(self, val):
         fig.stale = val
 
 
+def figaspect(arg):
+    """
+    Calculate the width and height for a figure with a specified aspect ratio.
+
+    While the height is taken from :rc:`figure.figsize`, the width is
+    adjusted to match the desired aspect ratio. Additionally, it is ensured
+    that the width is in the range [4., 16.] and the height is in the range
+    [2., 16.]. If necessary, the default height is adjusted to ensure this.
+
+    Parameters
+    ----------
+    arg : float or 2D array
+        If a float, this defines the aspect ratio (i.e. the ratio height /
+        width).
+        In case of an array the aspect ratio is number of rows / number of
+        columns, so that the array could be fitted in the figure undistorted.
+
+    Returns
+    -------
+    size : (2,) array
+        The width and height of the figure in inches.
+
+    Notes
+    -----
+    If you want to create an Axes within the figure, that still preserves the
+    aspect ratio, be sure to create it with equal width and height. See
+    examples below.
+
+    Thanks to Fernando Perez for this function.
+
+    Examples
+    --------
+    Make a figure twice as tall as it is wide::
+
+        w, h = figaspect(2.)
+        fig = Figure(figsize=(w, h))
+        ax = fig.add_axes((0.1, 0.1, 0.8, 0.8))
+        ax.imshow(A, **kwargs)
+
+    Make a figure with the proper aspect for an array::
+
+        A = rand(5, 3)
+        w, h = figaspect(A)
+        fig = Figure(figsize=(w, h))
+        ax = fig.add_axes((0.1, 0.1, 0.8, 0.8))
+        ax.imshow(A, **kwargs)
+    """
+
+    isarray = hasattr(arg, 'shape') and not np.isscalar(arg)
+
+    # min/max sizes to respect when autoscaling.  If John likes the idea, they
+    # could become rc parameters, for now they're hardwired.
+    figsize_min = np.array((4.0, 2.0))  # min length for width/height
+    figsize_max = np.array((16.0, 16.0))  # max length for width/height
+
+    # Extract the aspect ratio of the array
+    if isarray:
+        nr, nc = arg.shape[:2]
+        arr_ratio = nr / nc
+    else:
+        arr_ratio = arg
+
+    # Height of user figure defaults
+    fig_height = mpl.rcParams['figure.figsize'][1]
+
+    # New size for the figure, keeping the aspect ratio of the caller
+    newsize = np.array((fig_height / arr_ratio, fig_height))
+
+    # Sanity checks, don't drop either dimension below figsize_min
+    newsize /= min(1.0, *(newsize / figsize_min))
+
+    # Avoid humongous windows as well
+    newsize /= max(1.0, *(newsize / figsize_max))
+
+    # Finally, if we have a really funky aspect ratio, break it but respect
+    # the min/max dimensions (we don't want figures 10 feet tall!)
+    newsize = np.clip(newsize, figsize_min, figsize_max)
+    return newsize
+
+
+def _parse_figsize(figsize, dpi):
+    """
+    Convert a figsize expression to (width, height) in inches.
+
+    Parameters
+    ----------
+    figsize : (float, float) or (float, float, str)
+        This can be
+
+        - a tuple ``(width, height, unit)``, where *unit* is one of "in" (inch),
+          "cm" (centimenter), "px" (pixel).
+        - a tuple ``(width, height)``, which is interpreted in inches, i.e. as
+          ``(width, height, "in")``.
+
+    dpi : float
+        The dots-per-inch; used for converting 'px' to 'in'.
+    """
+    num_parts = len(figsize)
+    if num_parts == 2:
+        return figsize
+    elif num_parts == 3:
+        x, y, unit = figsize
+        if unit == 'in':
+            pass
+        elif unit == 'cm':
+            x /= 2.54
+            y /= 2.54
+        elif unit == 'px':
+            x /= dpi
+            y /= dpi
+        else:
+            raise ValueError(
+                f"Invalid unit {unit!r} in 'figsize'; "
+                "supported units are 'in', 'cm', 'px'"
+            )
+        return x, y
+    else:
+        raise ValueError(
+            "Invalid figsize format, expected (x, y) or (x, y, unit) but got "
+            f"{figsize!r}"
+        )
+
+
 class _AxesStack:
     """
     Helper class to track Axes in a figure.
@@ -322,7 +445,7 @@ class FigureBase(Artist):
         horizontalalignment, ha : {'center', 'left', 'right'}, default: %(ha)s
             The horizontal alignment of the text relative to (*x*, *y*).
         verticalalignment, va : {'top', 'center', 'bottom', 'baseline'}, \
-default: %(va)s
+    default: %(va)s
             The vertical alignment of the text relative to (*x*, *y*).
         fontsize, size : default: :rc:`figure.%(rc)ssize`
             The font size of the text. See `.Text.set_size` for possible
@@ -553,7 +676,7 @@ default: %(va)s
             height.
 
         projection : {None, 'aitoff', 'hammer', 'lambert', 'mollweide', \
-'polar', 'rectilinear', str}, optional
+    'polar', 'rectilinear', str}, optional
             The projection type of the `~.axes.Axes`. *str* is the name of
             a custom projection, see `~matplotlib.projections`. The default
             None results in a 'rectilinear' projection.
@@ -684,7 +807,7 @@ default: %(va)s
             present figure but not in the figure's list of Axes.
 
         projection : {None, 'aitoff', 'hammer', 'lambert', 'mollweide', \
-'polar', 'rectilinear', str}, optional
+    'polar', 'rectilinear', str}, optional
             The projection type of the subplot (`~.axes.Axes`). *str* is the
             name of a custom projection, see `~matplotlib.projections`. The
             default None results in a 'rectilinear' projection.
@@ -2405,8 +2528,6 @@ class SubFigure(FigureBase):
         """
         return self._localaxes[:]
 
-    get_axes = axes.fget
-
     def draw(self, renderer):
         # docstring inherited
 
@@ -2425,6 +2546,8 @@ class SubFigure(FigureBase):
 
         finally:
             self.stale = False
+
+    get_axes = axes.fget
 
 
 @_docstring.interpd
@@ -2530,7 +2653,7 @@ class Figure(FigureBase):
                 ``layout='constrained'`` instead.
 
         layout : {'constrained', 'compressed', 'tight', 'none', `.LayoutEngine`, \
-None}, default: None
+    None}, default: None
             The layout mechanism for positioning of plot elements to avoid
             overlapping Axes decorations (labels, ticks, etc). Note that
             layout managers can have significant performance penalties.
@@ -3662,126 +3785,3 @@ None}, default: None
                 _api.warn_external('The figure layout has changed to tight')
         finally:
             self.set_layout_engine('none')
-
-
-def figaspect(arg):
-    """
-    Calculate the width and height for a figure with a specified aspect ratio.
-
-    While the height is taken from :rc:`figure.figsize`, the width is
-    adjusted to match the desired aspect ratio. Additionally, it is ensured
-    that the width is in the range [4., 16.] and the height is in the range
-    [2., 16.]. If necessary, the default height is adjusted to ensure this.
-
-    Parameters
-    ----------
-    arg : float or 2D array
-        If a float, this defines the aspect ratio (i.e. the ratio height /
-        width).
-        In case of an array the aspect ratio is number of rows / number of
-        columns, so that the array could be fitted in the figure undistorted.
-
-    Returns
-    -------
-    size : (2,) array
-        The width and height of the figure in inches.
-
-    Notes
-    -----
-    If you want to create an Axes within the figure, that still preserves the
-    aspect ratio, be sure to create it with equal width and height. See
-    examples below.
-
-    Thanks to Fernando Perez for this function.
-
-    Examples
-    --------
-    Make a figure twice as tall as it is wide::
-
-        w, h = figaspect(2.)
-        fig = Figure(figsize=(w, h))
-        ax = fig.add_axes((0.1, 0.1, 0.8, 0.8))
-        ax.imshow(A, **kwargs)
-
-    Make a figure with the proper aspect for an array::
-
-        A = rand(5, 3)
-        w, h = figaspect(A)
-        fig = Figure(figsize=(w, h))
-        ax = fig.add_axes((0.1, 0.1, 0.8, 0.8))
-        ax.imshow(A, **kwargs)
-    """
-
-    isarray = hasattr(arg, 'shape') and not np.isscalar(arg)
-
-    # min/max sizes to respect when autoscaling.  If John likes the idea, they
-    # could become rc parameters, for now they're hardwired.
-    figsize_min = np.array((4.0, 2.0))  # min length for width/height
-    figsize_max = np.array((16.0, 16.0))  # max length for width/height
-
-    # Extract the aspect ratio of the array
-    if isarray:
-        nr, nc = arg.shape[:2]
-        arr_ratio = nr / nc
-    else:
-        arr_ratio = arg
-
-    # Height of user figure defaults
-    fig_height = mpl.rcParams['figure.figsize'][1]
-
-    # New size for the figure, keeping the aspect ratio of the caller
-    newsize = np.array((fig_height / arr_ratio, fig_height))
-
-    # Sanity checks, don't drop either dimension below figsize_min
-    newsize /= min(1.0, *(newsize / figsize_min))
-
-    # Avoid humongous windows as well
-    newsize /= max(1.0, *(newsize / figsize_max))
-
-    # Finally, if we have a really funky aspect ratio, break it but respect
-    # the min/max dimensions (we don't want figures 10 feet tall!)
-    newsize = np.clip(newsize, figsize_min, figsize_max)
-    return newsize
-
-
-def _parse_figsize(figsize, dpi):
-    """
-    Convert a figsize expression to (width, height) in inches.
-
-    Parameters
-    ----------
-    figsize : (float, float) or (float, float, str)
-        This can be
-
-        - a tuple ``(width, height, unit)``, where *unit* is one of "in" (inch),
-          "cm" (centimenter), "px" (pixel).
-        - a tuple ``(width, height)``, which is interpreted in inches, i.e. as
-          ``(width, height, "in")``.
-
-    dpi : float
-        The dots-per-inch; used for converting 'px' to 'in'.
-    """
-    num_parts = len(figsize)
-    if num_parts == 2:
-        return figsize
-    elif num_parts == 3:
-        x, y, unit = figsize
-        if unit == 'in':
-            pass
-        elif unit == 'cm':
-            x /= 2.54
-            y /= 2.54
-        elif unit == 'px':
-            x /= dpi
-            y /= dpi
-        else:
-            raise ValueError(
-                f"Invalid unit {unit!r} in 'figsize'; "
-                "supported units are 'in', 'cm', 'px'"
-            )
-        return x, y
-    else:
-        raise ValueError(
-            "Invalid figsize format, expected (x, y) or (x, y, unit) but got "
-            f"{figsize!r}"
-        )
