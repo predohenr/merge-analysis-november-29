@@ -167,6 +167,18 @@ class TestFileWebp:
             == "encoding error 5: Image size exceeds WebP limit of 16383 pixels"
         )
 
+    @pytest.mark.parametrize(
+        "background",
+        (0, (0,), (-1, 0, 1, 2), (253, 254, 255, 256)),
+    )
+    def test_invalid_background(
+        self, background: int | tuple[int, ...], tmp_path: Path
+    ) -> None:
+        temp_file = tmp_path / "temp.webp"
+        im = hopper()
+        with pytest.raises(OSError):
+            im.save(temp_file, save_all=True, append_images=[im], background=background)
+
     def test_WebPEncode_with_invalid_args(self) -> None:
         """
         Calling encoder functions with no arguments should result in an error.
@@ -196,18 +208,6 @@ class TestFileWebp:
         with open(file_path, "rb") as blob:
             Image.open(blob).load()
             Image.open(blob).load()
-
-    @pytest.mark.parametrize(
-        "background",
-        (0, (0,), (-1, 0, 1, 2), (253, 254, 255, 256)),
-    )
-    def test_invalid_background(
-        self, background: int | tuple[int, ...], tmp_path: Path
-    ) -> None:
-        temp_file = tmp_path / "temp.webp"
-        im = hopper()
-        with pytest.raises(OSError):
-            im.save(temp_file, save_all=True, append_images=[im], background=background)
 
     def test_background_from_gif(self, tmp_path: Path) -> None:
         out_webp = tmp_path / "temp.webp"
