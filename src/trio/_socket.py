@@ -321,26 +321,6 @@ def fromfd(
     return from_stdlib_socket(_stdlib_socket.fromfd(fd, family, type_, proto))
 
 
-if sys.platform == "win32" or (
-    not TYPE_CHECKING and hasattr(_stdlib_socket, "fromshare")
-):
-
-    @_wraps(_stdlib_socket.fromshare, assigned=(), updated=())
-    def fromshare(info: bytes) -> SocketType:
-        """Like :func:`socket.fromshare`, but returns a Trio socket object."""
-        return from_stdlib_socket(_stdlib_socket.fromshare(info))
-
-
-if sys.platform == "win32":
-    FamilyT: TypeAlias = int
-    TypeT: TypeAlias = int
-    FamilyDefault = _stdlib_socket.AF_INET
-else:
-    FamilyDefault: Literal[None] = None
-    FamilyT: TypeAlias = Union[int, AddressFamily, None]
-    TypeT: TypeAlias = Union[_stdlib_socket.socket, int]
-
-
 @_wraps(_stdlib_socket.socketpair, assigned=(), updated=())
 def socketpair(
     family: FamilyT = FamilyDefault,
@@ -381,6 +361,26 @@ def socket(
         )
     stdlib_socket = _stdlib_socket.socket(family, type, proto, fileno)
     return from_stdlib_socket(stdlib_socket)
+
+
+if sys.platform == "win32" or (
+    not TYPE_CHECKING and hasattr(_stdlib_socket, "fromshare")
+):
+
+    @_wraps(_stdlib_socket.fromshare, assigned=(), updated=())
+    def fromshare(info: bytes) -> SocketType:
+        """Like :func:`socket.fromshare`, but returns a Trio socket object."""
+        return from_stdlib_socket(_stdlib_socket.fromshare(info))
+
+
+if sys.platform == "win32":
+    FamilyT: TypeAlias = int
+    TypeT: TypeAlias = int
+    FamilyDefault = _stdlib_socket.AF_INET
+else:
+    FamilyDefault: Literal[None] = None
+    FamilyT: TypeAlias = Union[int, AddressFamily, None]
+    TypeT: TypeAlias = Union[_stdlib_socket.socket, int]
 
 
 def _sniff_sockopts_for_fileno(
