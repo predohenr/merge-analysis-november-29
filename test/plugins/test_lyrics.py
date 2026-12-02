@@ -56,6 +56,11 @@ def helper(module_helper):
     return module_helper
 
 
+@pytest.fixture(scope="module")
+def lyrics_root_dir(pytestconfig: pytest.Config):
+    return pytestconfig.rootpath / "test" / "rsrc" / "lyrics"
+
+
 class TestLyricsUtils:
     @pytest.mark.parametrize(
         "artist, title",
@@ -208,11 +213,6 @@ class TestSearchBackend:
         result = lyrics.SearchResult(artist, "", "")
 
         assert backend.check_match(target_artist, "", result) == should_match
-
-
-@pytest.fixture(scope="module")
-def lyrics_root_dir(pytestconfig: pytest.Config):
-    return pytestconfig.rootpath / "test" / "rsrc" / "lyrics"
 
 
 class LyricsPluginMixin(PluginMixin):
