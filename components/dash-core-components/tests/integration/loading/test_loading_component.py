@@ -482,9 +482,6 @@ def test_ldcp011_loading_component_target_components(dash_dcc):
     dash_dcc.wait_for_class_to_equal(btn1id, "new-class")
 
     assert dash_dcc.get_logs() == []
-
-
-# update multiple props of same component, only targeted id/prop triggers spinner
 def test_ldcp011_loading_component_target_components(dash_dcc):
     lock = Lock()
 
@@ -540,6 +537,9 @@ def test_ldcp011_loading_component_target_components(dash_dcc):
     dash_dcc.wait_for_class_to_equal("#btn-1", "new-class")
 
     assert dash_dcc.get_logs() == []
+
+
+# update multiple props of same component, only targeted id/prop triggers spinner
 
 
 def test_ldcp012_loading_component_custom_spinner(dash_dcc):
