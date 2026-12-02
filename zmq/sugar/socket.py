@@ -125,6 +125,90 @@ class Socket(SocketBase, AttributeSetter, Generic[SocketReturnType]):
         ctx_or_socket: Socket,
     ): ...
 
+    @classmethod
+    def shadow(cls: type[_SocketType], address: int | zmq.Socket) -> _SocketType:
+        """Shadow an existing libzmq socket
+
+        address is a zmq.Socket or an integer (or FFI pointer)
+        representing the address of the libzmq socket.
+
+        .. versionadded:: 14.1
+
+        .. versionadded:: 25
+            Support for shadowing `zmq.Socket` objects,
+            instead of just integer addresses.
+        """
+        return cls(shadow=address)
+
+    @property
+    def socket_type(self) -> int:
+        warn("Socket.socket_type is deprecated, use Socket.type", DeprecationWarning)
+        return cast(int, self.type)
+
+    @overload
+    def send(
+        self,
+        data: Any,
+        flags: int = ...,
+        copy: bool = ...,
+        *,
+        track: Literal[True],
+        routing_id: int | None = ...,
+        group: str | None = ...,
+    ) -> zmq.MessageTracker: ...
+
+    @overload
+    def send(
+        self,
+        data: Any,
+        flags: int = ...,
+        copy: bool = ...,
+        *,
+        track: Literal[False],
+        routing_id: int | None = ...,
+        group: str | None = ...,
+    ) -> None: ...
+
+    @overload
+    def send(
+        self,
+        data: Any,
+        flags: int = ...,
+        *,
+        copy: bool = ...,
+        routing_id: int | None = ...,
+        group: str | None = ...,
+    ) -> None: ...
+
+    @overload
+    def send(
+        self,
+        data: Any,
+        flags: int = ...,
+        copy: bool = ...,
+        track: bool = ...,
+        routing_id: int | None = ...,
+        group: str | None = ...,
+    ) -> zmq.MessageTracker | None: ...
+
+    @overload
+    def recv_multipart(
+        self, flags: int = ..., *, copy: Literal[True], track: bool = ...
+    ) -> list[bytes]: ...
+
+    @overload
+    def recv_multipart(
+        self, flags: int = ..., *, copy: Literal[False], track: bool = ...
+    ) -> list[zmq.Frame]: ...
+
+    @overload
+    def recv_multipart(self, flags: int = ..., *, track: bool = ...) -> list[bytes]: ...
+
+    @overload
+    def recv_multipart(
+        self, flags: int = 0, copy: bool = True, track: bool = False
+    ) -> list[zmq.Frame] | list[bytes]: ...
+
     def __init__(
         self: Socket[bytes],
         ctx_or_socket: zmq.Context | Socket | None = None,
@@ -223,21 +307,6 @@ class Socket(SocketBase, AttributeSetter, Generic[SocketReturnType]):
         return self.__class__.shadow(self.underlying)
 
     __deepcopy__ = __copy__
-
-    @classmethod
-    def shadow(cls: type[_SocketType], address: int | zmq.Socket) -> _SocketType:
-        """Shadow an existing libzmq socket
-
-        address is a zmq.Socket or an integer (or FFI pointer)
-        representing the address of the libzmq socket.
-
-        .. versionadded:: 14.1
-
-        .. versionadded:: 25
-            Support for shadowing `zmq.Socket` objects,
-            instead of just integer addresses.
-        """
-        return cls(shadow=address)
 
     def close(self, linger=None) -> None:
         """
@@ -349,11 +418,6 @@ class Socket(SocketBase, AttributeSetter, Generic[SocketReturnType]):
     # -------------------------------------------------------------------------
     # Deprecated aliases
     # -------------------------------------------------------------------------
-
-    @property
-    def socket_type(self) -> int:
-        warn("Socket.socket_type is deprecated, use Socket.type", DeprecationWarning)
-        return cast(int, self.type)
 
     # -------------------------------------------------------------------------
     # Hooks for sockopt completion
@@ -583,52 +647,6 @@ class Socket(SocketBase, AttributeSetter, Generic[SocketReturnType]):
     # Sending and receiving messages
     # -------------------------------------------------------------------------
 
-    @overload
-    def send(
-        self,
-        data: Any,
-        flags: int = ...,
-        copy: bool = ...,
-        *,
-        track: Literal[True],
-        routing_id: int | None = ...,
-        group: str | None = ...,
-    ) -> zmq.MessageTracker: ...
-
-    @overload
-    def send(
-        self,
-        data: Any,
-        flags: int = ...,
-        copy: bool = ...,
-        *,
-        track: Literal[False],
-        routing_id: int | None = ...,
-        group: str | None = ...,
-    ) -> None: ...
-
-    @overload
-    def send(
-        self,
-        data: Any,
-        flags: int = ...,
-        *,
-        copy: bool = ...,
-        routing_id: int | None = ...,
-        group: str | None = ...,
-    ) -> None: ...
-
-    @overload
-    def send(
-        self,
-        data: Any,
-        flags: int = ...,
-        copy: bool = ...,
-        track: bool = ...,
-        routing_id: int | None = ...,
-        group: str | None = ...,
-    ) -> zmq.MessageTracker | None: ...
-
     def send(
         self,
         data: Any,
@@ -758,24 +776,6 @@ class Socket(SocketBase, AttributeSetter, Generic[SocketReturnType]):
             self.send(msg, zmq.SNDMORE | flags, copy=copy, track=track)
         # Send the last part without the extra SNDMORE flag.
         return self.send(msg_parts[-1], flags, copy=copy, track=track)
-
-    @overload
-    def recv_multipart(
-        self, flags: int = ..., *, copy: Literal[True], track: bool = ...
-    ) -> list[bytes]: ...
-
-    @overload
-    def recv_multipart(
-        self, flags: int = ..., *, copy: Literal[False], track: bool = ...
-    ) -> list[zmq.Frame]: ...
-
-    @overload
-    def recv_multipart(self, flags: int = ..., *, track: bool = ...) -> list[bytes]: ...
-
-    @overload
-    def recv_multipart(
-        self, flags: int = 0, copy: bool = True, track: bool = False
-    ) -> list[zmq.Frame] | list[bytes]: ...
 
     def recv_multipart(
         self, flags: int = 0, copy: bool = True, track: bool = False
