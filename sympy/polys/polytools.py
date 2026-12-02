@@ -4752,155 +4752,11 @@ def poly_from_expr(expr, *gens, **args):
     return _poly_from_expr(expr, opt)
 
 
-def _poly_from_expr(expr, opt):
-    """Construct a polynomial from an expression. """
-    orig, expr = expr, sympify(expr)
-
-    if not isinstance(expr, Basic):
-        raise PolificationFailed(opt, orig, expr)
-    elif expr.is_Poly:
-        poly = expr.__class__._from_poly(expr, opt)
-
-        opt.gens = poly.gens
-        opt.domain = poly.domain
-
-        if opt.polys is None:
-            opt.polys = True
-
-        return poly, opt
-    elif opt.expand:
-        expr = expr.expand()
-
-    rep, opt = _dict_from_expr(expr, opt)
-    if not opt.gens:
-        raise PolificationFailed(opt, orig, expr)
-
-    monoms, coeffs = list(zip(*list(rep.items())))
-    domain = opt.domain
-
-    if domain is None:
-        opt.domain, coeffs = construct_domain(coeffs, opt=opt)
-    else:
-        coeffs = list(map(domain.from_sympy, coeffs))
-
-    rep = dict(list(zip(monoms, coeffs)))
-    poly = Poly._from_dict(rep, opt)
-
-    if opt.polys is None:
-        opt.polys = False
-
-    return poly, opt
-
-
 @public
 def parallel_poly_from_expr(exprs, *gens, **args):
     """Construct polynomials from expressions. """
     opt = options.build_options(gens, args)
     return _parallel_poly_from_expr(exprs, opt)
-
-
-def _parallel_poly_from_expr(exprs, opt):
-    """Construct polynomials from expressions. """
-    if len(exprs) == 2:
-        f, g = exprs
-
-        if isinstance(f, Poly) and isinstance(g, Poly):
-            f = f.__class__._from_poly(f, opt)
-            g = g.__class__._from_poly(g, opt)
-
-            f, g = f.unify(g)
-
-            opt.gens = f.gens
-            opt.domain = f.domain
-
-            if opt.polys is None:
-                opt.polys = True
-
-            return [f, g], opt
-
-    origs, exprs = list(exprs), []
-    _exprs, _polys = [], []
-
-    failed = False
-
-    for i, expr in enumerate(origs):
-        expr = sympify(expr)
-
-        if isinstance(expr, Basic):
-            if expr.is_Poly:
-                _polys.append(i)
-            else:
-                _exprs.append(i)
-
-                if opt.expand:
-                    expr = expr.expand()
-        else:
-            failed = True
-
-        exprs.append(expr)
-
-    if failed:
-        raise PolificationFailed(opt, origs, exprs, True)
-
-    if _polys:
-        # XXX: this is a temporary solution
-        for i in _polys:
-            exprs[i] = exprs[i].as_expr()
-
-    reps, opt = _parallel_dict_from_expr(exprs, opt)
-    if not opt.gens:
-        raise PolificationFailed(opt, origs, exprs, True)
-
-    from sympy.functions.elementary.piecewise import Piecewise
-    for k in opt.gens:
-        if isinstance(k, Piecewise):
-            raise PolynomialError("Piecewise generators do not make sense")
-
-    coeffs_list, lengths = [], []
-
-    all_monoms = []
-    all_coeffs = []
-
-    for rep in reps:
-        monoms, coeffs = list(zip(*list(rep.items())))
-
-        coeffs_list.extend(coeffs)
-        all_monoms.append(monoms)
-
-        lengths.append(len(coeffs))
-
-    domain = opt.domain
-
-    if domain is None:
-        opt.domain, coeffs_list = construct_domain(coeffs_list, opt=opt)
-    else:
-        coeffs_list = list(map(domain.from_sympy, coeffs_list))
-
-    for k in lengths:
-        all_coeffs.append(coeffs_list[:k])
-        coeffs_list = coeffs_list[k:]
-
-    polys = []
-
-    for monoms, coeffs in zip(all_monoms, all_coeffs):
-        rep = dict(list(zip(monoms, coeffs)))
-        poly = Poly._from_dict(rep, opt)
-        polys.append(poly)
-
-    if opt.polys is None:
-        opt.polys = bool(_polys)
-
-    return polys, opt
-
-
-def _update_args(args, key, value):
-    """Add a new ``(key, value)`` pair to arguments ``dict``. """
-    args = dict(args)
-
-    if key not in args:
-        args[key] = value
-
-    return args
 
 
 @public
@@ -5446,62 +5302,6 @@ def half_gcdex(f, g, *gens, **args):
         return s.as_expr(), h.as_expr()
     else:
         return s, h
-
-
-def _gcdex_steps_domain(a, b, K):
-    """
-    Generator for intermediate steps in the extended euclidean algorithm
-    on domain elements. Helper function for `gcdex_steps`.
-    """
-    if not K.is_PID:
-        raise DomainError("gcdex_steps is only for Euclidean domains")
-
-    s1, s2 = K.one, K.zero
-    t1, t2 = K.zero, K.one
-
-    while b:
-        yield s2, t2, b
-
-        quotient, remainder = K.div(a, b)
-
-        a, b = b, remainder
-        s1, s2 = s2, s1 - quotient * s2
-        t1, t2 = t2, t1 - quotient * t2
-
-
-def _gcdex_steps_polynomial(f, g, auto):
-    """
-    Generator for intermediate steps of the extended euclidean algorithm
-    on polynomials. Helper function for `gcdex_steps`.
-    """
-    if auto and f.domain.is_Ring:
-        f, g = f.to_field(), g.to_field()
-
-    if not f.domain.is_Field:
-        raise DomainError("gcdex_steps is only for Euclidean domains")
-
-    if not f.is_univariate:
-        raise ValueError('univariate polynomial expected')
-
-    s1, s2 = f.one, f.zero
-    t1, t2 = f.zero, f.one
-    r1, r2 = f, g
-
-    if f.degree() < g.degree():
-        s1, t1 = t1, s1
-        s2, t2 = t2, s2
-        r1, r2 = r2, r1
-
-    for _ in range(max(f.degree(), g.degree()) + 1):
-        yield s2, t2, r2
-
-        quotient, remainder = divmod(r1, r2)
-        if remainder == 0:
-            break
-
-        r1, r2 = r2, remainder
-        s1, s2 = s2, s1 - quotient * s2
-        t1, t2 = t2, t1 - quotient * t2
 
 
 @overload
@@ -6604,333 +6404,6 @@ def sqf_part(f, *gens, **args):
         return result
 
 
-def _poly_sort_key(poly):
-    """Sort a list of polys."""
-    rep = poly.rep.to_list()
-    return (len(rep), len(poly.gens), str(poly.domain), rep)
-
-
-def _sorted_factors(factors, method):
-    """Sort a list of ``(expr, exp)`` pairs. """
-    if method == 'sqf':
-        def key(obj):
-            poly, exp = obj
-            rep = poly.rep.to_list()
-            return (exp, len(rep), len(poly.gens), str(poly.domain), rep)
-    else:
-        def key(obj):
-            poly, exp = obj
-            rep = poly.rep.to_list()
-            return (len(rep), len(poly.gens), exp, str(poly.domain), rep)
-
-    return sorted(factors, key=key)
-
-
-def _factors_product(factors):
-    """Multiply a list of ``(expr, exp)`` pairs. """
-    return Mul(*[f.as_expr()**k for f, k in factors])
-
-
-def _symbolic_factor_list(expr, opt, method):
-    """Helper function for :func:`_symbolic_factor`. """
-    coeff, factors = S.One, []
-
-    args = [i._eval_factor() if hasattr(i, '_eval_factor') else i
-        for i in Mul.make_args(expr)]
-    for arg in args:
-        if arg.is_Number or (isinstance(arg, Expr) and pure_complex(arg)):
-            coeff *= arg
-            continue
-        elif arg.is_Pow and arg.base != S.Exp1:
-            base, exp = arg.args
-            if base.is_Number and exp.is_Number:
-                coeff *= arg
-                continue
-            if base.is_Number:
-                factors.append((base, exp))
-                continue
-        else:
-            base, exp = arg, S.One
-
-        try:
-            poly, _ = _poly_from_expr(base, opt)
-        except PolificationFailed as exc:
-            factors.append((exc.expr, exp))
-        else:
-            func = getattr(poly, method + '_list')
-
-            _coeff, _factors = func()
-            if _coeff is not S.One:
-                if exp.is_Integer:
-                    coeff *= _coeff**exp
-                elif _coeff.is_positive:
-                    factors.append((_coeff, exp))
-                else:
-                    _factors.append((_coeff, S.One))
-
-            if exp is S.One:
-                factors.extend(_factors)
-            elif exp.is_integer:
-                factors.extend([(f, k*exp) for f, k in _factors])
-            else:
-                other = []
-
-                for f, k in _factors:
-                    if f.as_expr().is_positive:
-                        factors.append((f, k*exp))
-                    else:
-                        other.append((f, k))
-
-                factors.append((_factors_product(other), exp))
-    if method == 'sqf':
-        factors = [(reduce(mul, (f for f, _ in factors if _ == k)), k)
-                   for k in {i for _, i in factors}]
-    #collect duplicates
-    rv = defaultdict(int)
-    for k, v in factors:
-        rv[k] += v
-    return coeff, list(rv.items())
-
-
-def _symbolic_factor(expr, opt, method):
-    """Helper function for :func:`_factor`. """
-    if isinstance(expr, Expr):
-        if hasattr(expr,'_eval_factor'):
-            return expr._eval_factor()
-        coeff, factors = _symbolic_factor_list(together(expr, fraction=opt['fraction']), opt, method)
-        return _keep_coeff(coeff, _factors_product(factors))
-    elif hasattr(expr, 'args'):
-        return expr.func(*[_symbolic_factor(arg, opt, method) for arg in expr.args])
-    elif hasattr(expr, '__iter__'):
-        return expr.__class__([_symbolic_factor(arg, opt, method) for arg in expr])
-    else:
-        return expr
-
-
-def _generic_factor_list(expr, gens, args, method):
-    """Helper function for :func:`sqf_list` and :func:`factor_list`. """
-    options.allowed_flags(args, ['frac', 'polys'])
-    opt = options.build_options(gens, args)
-
-    expr = sympify(expr)
-
-    if isinstance(expr, (Expr, Poly)):
-        if isinstance(expr, Poly):
-            numer, denom = expr, 1
-        else:
-            numer, denom = together(expr).as_numer_denom()
-
-        cp, fp = _symbolic_factor_list(numer, opt, method)
-        cq, fq = _symbolic_factor_list(denom, opt, method)
-
-        if fq and not opt.frac:
-            raise PolynomialError("a polynomial expected, got %s" % expr)
-
-        _opt = opt.clone({"expand": True})
-
-        for factors in (fp, fq):
-            for i, (f, k) in enumerate(factors):
-                if not f.is_Poly:
-                    f, _ = _poly_from_expr(f, _opt)
-                    factors[i] = (f, k)
-
-        fp = _sorted_factors(fp, method)
-        fq = _sorted_factors(fq, method)
-
-        if not opt.polys:
-            fp = [(f.as_expr(), k) for f, k in fp]
-            fq = [(f.as_expr(), k) for f, k in fq]
-
-        coeff = cp/cq
-
-        if not opt.frac:
-            return coeff, fp
-        else:
-            return coeff, fp, fq
-    else:
-        raise PolynomialError("a polynomial expected, got %s" % expr)
-
-
-def _generic_factor(expr, gens, args, method):
-    """Helper function for :func:`sqf` and :func:`factor`. """
-    fraction = args.pop('fraction', True)
-    options.allowed_flags(args, [])
-    opt = options.build_options(gens, args)
-    opt['fraction'] = fraction
-    return _symbolic_factor(sympify(expr), opt, method)
-
-
-def to_rational_coeffs(f):
-    """
-    try to transform a polynomial to have rational coefficients
-
-    try to find a transformation ``x = alpha*y``
-
-    ``f(x) = lc*alpha**n * g(y)`` where ``g`` is a polynomial with
-    rational coefficients, ``lc`` the leading coefficient.
-
-    If this fails, try ``x = y + beta``
-    ``f(x) = g(y)``
-
-    Returns ``None`` if ``g`` not found;
-    ``(lc, alpha, None, g)`` in case of rescaling
-    ``(None, None, beta, g)`` in case of translation
-
-    Notes
-    =====
-
-    Currently it transforms only polynomials without roots larger than 2.
-
-    Examples
-    ========
-
-    >>> from sympy import sqrt, Poly, simplify
-    >>> from sympy.polys.polytools import to_rational_coeffs
-    >>> from sympy.abc import x
-    >>> p = Poly(((x**2-1)*(x-2)).subs({x:x*(1 + sqrt(2))}), x, domain='EX')
-    >>> lc, r, _, g = to_rational_coeffs(p)
-    >>> lc, r
-    (7 + 5*sqrt(2), 2 - 2*sqrt(2))
-    >>> g
-    Poly(x**3 + x**2 - 1/4*x - 1/4, x, domain='QQ')
-    >>> r1 = simplify(1/r)
-    >>> Poly(lc*r**3*(g.as_expr()).subs({x:x*r1}), x, domain='EX') == p
-    True
-
-    """
-    from sympy.simplify.simplify import simplify
-
-    def _try_rescale(f, f1=None):
-        """
-        try rescaling ``x -> alpha*x`` to convert f to a polynomial
-        with rational coefficients.
-        Returns ``alpha, f``; if the rescaling is successful,
-        ``alpha`` is the rescaling factor, and ``f`` is the rescaled
-        polynomial; else ``alpha`` is ``None``.
-        """
-        if not len(f.gens) == 1 or not (f.gens[0]).is_Atom:
-            return None, f
-        n = f.degree()
-        lc = f.LC()
-        f1 = f1 or f1.monic()
-        coeffs = f1.all_coeffs()[1:]
-        coeffs = [simplify(coeffx) for coeffx in coeffs]
-        if len(coeffs) > 1 and coeffs[-2]:
-            rescale1_x = simplify(coeffs[-2]/coeffs[-1])
-            coeffs1 = []
-            for i in range(len(coeffs)):
-                coeffx = simplify(coeffs[i]*rescale1_x**(i + 1))
-                if not coeffx.is_rational:
-                    break
-                coeffs1.append(coeffx)
-            else:
-                rescale_x = simplify(1/rescale1_x)
-                x = f.gens[0]
-                v = [x**n]
-                for i in range(1, n + 1):
-                    v.append(coeffs1[i - 1]*x**(n - i))
-                f = Add(*v)
-                f = Poly(f)
-                return lc, rescale_x, f
-        return None
-
-    def _try_translate(f, f1=None):
-        """
-        try translating ``x -> x + alpha`` to convert f to a polynomial
-        with rational coefficients.
-        Returns ``alpha, f``; if the translating is successful,
-        ``alpha`` is the translating factor, and ``f`` is the shifted
-        polynomial; else ``alpha`` is ``None``.
-        """
-        if not len(f.gens) == 1 or not (f.gens[0]).is_Atom:
-            return None, f
-        n = f.degree()
-        f1 = f1 or f1.monic()
-        coeffs = f1.all_coeffs()[1:]
-        c = simplify(coeffs[0])
-        if c.is_Add and not c.is_rational:
-            rat, nonrat = sift(c.args,
-                lambda z: z.is_rational is True, binary=True)
-            alpha = -c.func(*nonrat)/n
-            f2 = f1.shift(alpha)
-            return alpha, f2
-        return None
-
-    def _has_square_roots(p):
-        """
-        Return True if ``f`` is a sum with square roots but no other root
-        """
-        coeffs = p.coeffs()
-        has_sq = False
-        for y in coeffs:
-            for x in Add.make_args(y):
-                f = Factors(x).factors
-                r = [wx.q for b, wx in f.items() if
-                    b.is_number and wx.is_Rational and wx.q >= 2]
-                if not r:
-                    continue
-                if min(r) == 2:
-                    has_sq = True
-                if max(r) > 2:
-                    return False
-        return has_sq
-
-    if f.get_domain().is_EX and _has_square_roots(f):
-        f1 = f.monic()
-        r = _try_rescale(f, f1)
-        if r:
-            return r[0], r[1], None, r[2]
-        else:
-            r = _try_translate(f, f1)
-            if r:
-                return None, None, r[0], r[1]
-    return None
-
-
-def _torational_factor_list(p, x):
-    """
-    helper function to factor polynomial using to_rational_coeffs
-
-    Examples
-    ========
-
-    >>> from sympy.polys.polytools import _torational_factor_list
-    >>> from sympy.abc import x
-    >>> from sympy import sqrt, expand, Mul
-    >>> p = expand(((x**2-1)*(x-2)).subs({x:x*(1 + sqrt(2))}))
-    >>> factors = _torational_factor_list(p, x); factors
-    (-2, [(-x*(1 + sqrt(2))/2 + 1, 1), (-x*(1 + sqrt(2)) - 1, 1), (-x*(1 + sqrt(2)) + 1, 1)])
-    >>> expand(factors[0]*Mul(*[z[0] for z in factors[1]])) == p
-    True
-    >>> p = expand(((x**2-1)*(x-2)).subs({x:x + sqrt(2)}))
-    >>> factors = _torational_factor_list(p, x); factors
-    (1, [(x - 2 + sqrt(2), 1), (x - 1 + sqrt(2), 1), (x + 1 + sqrt(2), 1)])
-    >>> expand(factors[0]*Mul(*[z[0] for z in factors[1]])) == p
-    True
-
-    """
-    from sympy.simplify.simplify import simplify
-    p1 = Poly(p, x, domain='EX')
-    n = p1.degree()
-    res = to_rational_coeffs(p1)
-    if not res:
-        return None
-    lc, r, t, g = res
-    factors = factor_list(g.as_expr())
-    if lc:
-        c = simplify(factors[0]*lc*r**n)
-        r1 = simplify(1/r)
-        a = []
-        for z in factors[1:][0]:
-            a.append((simplify(z[0].subs({x: x*r1})), z[1]))
-    else:
-        c = factors[0]
-        a = []
-        for z in factors[1:][0]:
-            a.append((z[0].subs({x: x - t}), z[1]))
-    return (c, a)
-
-
 @public
 def sqf_list(f, *gens, **args):
     """
@@ -7930,6 +7403,615 @@ def schur_conditions(f, *gens, **args):
 
 
 @public
+def poly(expr, *gens, **args):
+    """
+    Efficiently transform an expression into a polynomial.
+
+    Examples
+    ========
+
+    >>> from sympy import poly
+    >>> from sympy.abc import x
+
+    >>> poly(x*(x**2 + x - 1)**2)
+    Poly(x**5 + 2*x**4 - x**3 - 2*x**2 + x, x, domain='ZZ')
+
+    """
+    options.allowed_flags(args, [])
+
+    def _poly(expr, opt):
+        terms, poly_terms = [], []
+
+        for term in Add.make_args(expr):
+            factors, poly_factors = [], []
+
+            for factor in Mul.make_args(term):
+                if factor.is_Add:
+                    poly_factors.append(_poly(factor, opt))
+                elif factor.is_Pow and factor.base.is_Add and \
+                        factor.exp.is_Integer and factor.exp >= 0:
+                    poly_factors.append(
+                        _poly(factor.base, opt).pow(factor.exp))
+                else:
+                    factors.append(factor)
+
+            if not poly_factors:
+                terms.append(term)
+            else:
+                product = poly_factors[0]
+
+                for factor in poly_factors[1:]:
+                    product = product.mul(factor)
+
+                if factors:
+                    factor = Mul(*factors)
+
+                    if factor.is_Number:
+                        product *= factor
+                    else:
+                        product = product.mul(Poly._from_expr(factor, opt))
+
+                poly_terms.append(product)
+
+        if not poly_terms:
+            result = Poly._from_expr(expr, opt)
+        else:
+            result = poly_terms[0]
+
+            for term in poly_terms[1:]:
+                result = result.add(term)
+
+            if terms:
+                term = Add(*terms)
+
+                if term.is_Number:
+                    result += term
+                else:
+                    result = result.add(Poly._from_expr(term, opt))
+
+        return result.reorder(*opt.get('gens', ()), **args)
+
+    expr = sympify(expr)
+
+    if expr.is_Poly:
+        return Poly(expr, *gens, **args)
+
+    if 'expand' not in args:
+        args['expand'] = False
+
+    opt = options.build_options(gens, args)
+
+    return _poly(expr, opt)
+
+
+def _poly_from_expr(expr, opt):
+    """Construct a polynomial from an expression. """
+    orig, expr = expr, sympify(expr)
+
+    if not isinstance(expr, Basic):
+        raise PolificationFailed(opt, orig, expr)
+    elif expr.is_Poly:
+        poly = expr.__class__._from_poly(expr, opt)
+
+        opt.gens = poly.gens
+        opt.domain = poly.domain
+
+        if opt.polys is None:
+            opt.polys = True
+
+        return poly, opt
+    elif opt.expand:
+        expr = expr.expand()
+
+    rep, opt = _dict_from_expr(expr, opt)
+    if not opt.gens:
+        raise PolificationFailed(opt, orig, expr)
+
+    monoms, coeffs = list(zip(*list(rep.items())))
+    domain = opt.domain
+
+    if domain is None:
+        opt.domain, coeffs = construct_domain(coeffs, opt=opt)
+    else:
+        coeffs = list(map(domain.from_sympy, coeffs))
+
+    rep = dict(list(zip(monoms, coeffs)))
+    poly = Poly._from_dict(rep, opt)
+
+    if opt.polys is None:
+        opt.polys = False
+
+    return poly, opt
+
+
+def _parallel_poly_from_expr(exprs, opt):
+    """Construct polynomials from expressions. """
+    if len(exprs) == 2:
+        f, g = exprs
+
+        if isinstance(f, Poly) and isinstance(g, Poly):
+            f = f.__class__._from_poly(f, opt)
+            g = g.__class__._from_poly(g, opt)
+
+            f, g = f.unify(g)
+
+            opt.gens = f.gens
+            opt.domain = f.domain
+
+            if opt.polys is None:
+                opt.polys = True
+
+            return [f, g], opt
+
+    origs, exprs = list(exprs), []
+    _exprs, _polys = [], []
+
+    failed = False
+
+    for i, expr in enumerate(origs):
+        expr = sympify(expr)
+
+        if isinstance(expr, Basic):
+            if expr.is_Poly:
+                _polys.append(i)
+            else:
+                _exprs.append(i)
+
+                if opt.expand:
+                    expr = expr.expand()
+        else:
+            failed = True
+
+        exprs.append(expr)
+
+    if failed:
+        raise PolificationFailed(opt, origs, exprs, True)
+
+    if _polys:
+        # XXX: this is a temporary solution
+        for i in _polys:
+            exprs[i] = exprs[i].as_expr()
+
+    reps, opt = _parallel_dict_from_expr(exprs, opt)
+    if not opt.gens:
+        raise PolificationFailed(opt, origs, exprs, True)
+
+    from sympy.functions.elementary.piecewise import Piecewise
+    for k in opt.gens:
+        if isinstance(k, Piecewise):
+            raise PolynomialError("Piecewise generators do not make sense")
+
+    coeffs_list, lengths = [], []
+
+    all_monoms = []
+    all_coeffs = []
+
+    for rep in reps:
+        monoms, coeffs = list(zip(*list(rep.items())))
+
+        coeffs_list.extend(coeffs)
+        all_monoms.append(monoms)
+
+        lengths.append(len(coeffs))
+
+    domain = opt.domain
+
+    if domain is None:
+        opt.domain, coeffs_list = construct_domain(coeffs_list, opt=opt)
+    else:
+        coeffs_list = list(map(domain.from_sympy, coeffs_list))
+
+    for k in lengths:
+        all_coeffs.append(coeffs_list[:k])
+        coeffs_list = coeffs_list[k:]
+
+    polys = []
+
+    for monoms, coeffs in zip(all_monoms, all_coeffs):
+        rep = dict(list(zip(monoms, coeffs)))
+        poly = Poly._from_dict(rep, opt)
+        polys.append(poly)
+
+    if opt.polys is None:
+        opt.polys = bool(_polys)
+
+    return polys, opt
+
+
+def _update_args(args, key, value):
+    """Add a new ``(key, value)`` pair to arguments ``dict``. """
+    args = dict(args)
+
+    if key not in args:
+        args[key] = value
+
+    return args
+
+
+def _gcdex_steps_domain(a, b, K):
+    """
+    Generator for intermediate steps in the extended euclidean algorithm
+    on domain elements. Helper function for `gcdex_steps`.
+    """
+    if not K.is_PID:
+        raise DomainError("gcdex_steps is only for Euclidean domains")
+
+    s1, s2 = K.one, K.zero
+    t1, t2 = K.zero, K.one
+
+    while b:
+        yield s2, t2, b
+
+        quotient, remainder = K.div(a, b)
+
+        a, b = b, remainder
+        s1, s2 = s2, s1 - quotient * s2
+        t1, t2 = t2, t1 - quotient * t2
+
+
+def _gcdex_steps_polynomial(f, g, auto):
+    """
+    Generator for intermediate steps of the extended euclidean algorithm
+    on polynomials. Helper function for `gcdex_steps`.
+    """
+    if auto and f.domain.is_Ring:
+        f, g = f.to_field(), g.to_field()
+
+    if not f.domain.is_Field:
+        raise DomainError("gcdex_steps is only for Euclidean domains")
+
+    if not f.is_univariate:
+        raise ValueError('univariate polynomial expected')
+
+    s1, s2 = f.one, f.zero
+    t1, t2 = f.zero, f.one
+    r1, r2 = f, g
+
+    if f.degree() < g.degree():
+        s1, t1 = t1, s1
+        s2, t2 = t2, s2
+        r1, r2 = r2, r1
+
+    for _ in range(max(f.degree(), g.degree()) + 1):
+        yield s2, t2, r2
+
+        quotient, remainder = divmod(r1, r2)
+        if remainder == 0:
+            break
+
+        r1, r2 = r2, remainder
+        s1, s2 = s2, s1 - quotient * s2
+        t1, t2 = t2, t1 - quotient * t2
+
+
+def _poly_sort_key(poly):
+    """Sort a list of polys."""
+    rep = poly.rep.to_list()
+    return (len(rep), len(poly.gens), str(poly.domain), rep)
+
+
+def _sorted_factors(factors, method):
+    """Sort a list of ``(expr, exp)`` pairs. """
+    if method == 'sqf':
+        def key(obj):
+            poly, exp = obj
+            rep = poly.rep.to_list()
+            return (exp, len(rep), len(poly.gens), str(poly.domain), rep)
+    else:
+        def key(obj):
+            poly, exp = obj
+            rep = poly.rep.to_list()
+            return (len(rep), len(poly.gens), exp, str(poly.domain), rep)
+
+    return sorted(factors, key=key)
+
+
+def _factors_product(factors):
+    """Multiply a list of ``(expr, exp)`` pairs. """
+    return Mul(*[f.as_expr()**k for f, k in factors])
+
+
+def _symbolic_factor_list(expr, opt, method):
+    """Helper function for :func:`_symbolic_factor`. """
+    coeff, factors = S.One, []
+
+    args = [i._eval_factor() if hasattr(i, '_eval_factor') else i
+        for i in Mul.make_args(expr)]
+    for arg in args:
+        if arg.is_Number or (isinstance(arg, Expr) and pure_complex(arg)):
+            coeff *= arg
+            continue
+        elif arg.is_Pow and arg.base != S.Exp1:
+            base, exp = arg.args
+            if base.is_Number and exp.is_Number:
+                coeff *= arg
+                continue
+            if base.is_Number:
+                factors.append((base, exp))
+                continue
+        else:
+            base, exp = arg, S.One
+
+        try:
+            poly, _ = _poly_from_expr(base, opt)
+        except PolificationFailed as exc:
+            factors.append((exc.expr, exp))
+        else:
+            func = getattr(poly, method + '_list')
+
+            _coeff, _factors = func()
+            if _coeff is not S.One:
+                if exp.is_Integer:
+                    coeff *= _coeff**exp
+                elif _coeff.is_positive:
+                    factors.append((_coeff, exp))
+                else:
+                    _factors.append((_coeff, S.One))
+
+            if exp is S.One:
+                factors.extend(_factors)
+            elif exp.is_integer:
+                factors.extend([(f, k*exp) for f, k in _factors])
+            else:
+                other = []
+
+                for f, k in _factors:
+                    if f.as_expr().is_positive:
+                        factors.append((f, k*exp))
+                    else:
+                        other.append((f, k))
+
+                factors.append((_factors_product(other), exp))
+    if method == 'sqf':
+        factors = [(reduce(mul, (f for f, _ in factors if _ == k)), k)
+                   for k in {i for _, i in factors}]
+    #collect duplicates
+    rv = defaultdict(int)
+    for k, v in factors:
+        rv[k] += v
+    return coeff, list(rv.items())
+
+
+def _symbolic_factor(expr, opt, method):
+    """Helper function for :func:`_factor`. """
+    if isinstance(expr, Expr):
+        if hasattr(expr,'_eval_factor'):
+            return expr._eval_factor()
+        coeff, factors = _symbolic_factor_list(together(expr, fraction=opt['fraction']), opt, method)
+        return _keep_coeff(coeff, _factors_product(factors))
+    elif hasattr(expr, 'args'):
+        return expr.func(*[_symbolic_factor(arg, opt, method) for arg in expr.args])
+    elif hasattr(expr, '__iter__'):
+        return expr.__class__([_symbolic_factor(arg, opt, method) for arg in expr])
+    else:
+        return expr
+
+
+def _generic_factor_list(expr, gens, args, method):
+    """Helper function for :func:`sqf_list` and :func:`factor_list`. """
+    options.allowed_flags(args, ['frac', 'polys'])
+    opt = options.build_options(gens, args)
+
+    expr = sympify(expr)
+
+    if isinstance(expr, (Expr, Poly)):
+        if isinstance(expr, Poly):
+            numer, denom = expr, 1
+        else:
+            numer, denom = together(expr).as_numer_denom()
+
+        cp, fp = _symbolic_factor_list(numer, opt, method)
+        cq, fq = _symbolic_factor_list(denom, opt, method)
+
+        if fq and not opt.frac:
+            raise PolynomialError("a polynomial expected, got %s" % expr)
+
+        _opt = opt.clone({"expand": True})
+
+        for factors in (fp, fq):
+            for i, (f, k) in enumerate(factors):
+                if not f.is_Poly:
+                    f, _ = _poly_from_expr(f, _opt)
+                    factors[i] = (f, k)
+
+        fp = _sorted_factors(fp, method)
+        fq = _sorted_factors(fq, method)
+
+        if not opt.polys:
+            fp = [(f.as_expr(), k) for f, k in fp]
+            fq = [(f.as_expr(), k) for f, k in fq]
+
+        coeff = cp/cq
+
+        if not opt.frac:
+            return coeff, fp
+        else:
+            return coeff, fp, fq
+    else:
+        raise PolynomialError("a polynomial expected, got %s" % expr)
+
+
+def _generic_factor(expr, gens, args, method):
+    """Helper function for :func:`sqf` and :func:`factor`. """
+    fraction = args.pop('fraction', True)
+    options.allowed_flags(args, [])
+    opt = options.build_options(gens, args)
+    opt['fraction'] = fraction
+    return _symbolic_factor(sympify(expr), opt, method)
+
+
+def to_rational_coeffs(f):
+    """
+    try to transform a polynomial to have rational coefficients
+
+    try to find a transformation ``x = alpha*y``
+
+    ``f(x) = lc*alpha**n * g(y)`` where ``g`` is a polynomial with
+    rational coefficients, ``lc`` the leading coefficient.
+
+    If this fails, try ``x = y + beta``
+    ``f(x) = g(y)``
+
+    Returns ``None`` if ``g`` not found;
+    ``(lc, alpha, None, g)`` in case of rescaling
+    ``(None, None, beta, g)`` in case of translation
+
+    Notes
+    =====
+
+    Currently it transforms only polynomials without roots larger than 2.
+
+    Examples
+    ========
+
+    >>> from sympy import sqrt, Poly, simplify
+    >>> from sympy.polys.polytools import to_rational_coeffs
+    >>> from sympy.abc import x
+    >>> p = Poly(((x**2-1)*(x-2)).subs({x:x*(1 + sqrt(2))}), x, domain='EX')
+    >>> lc, r, _, g = to_rational_coeffs(p)
+    >>> lc, r
+    (7 + 5*sqrt(2), 2 - 2*sqrt(2))
+    >>> g
+    Poly(x**3 + x**2 - 1/4*x - 1/4, x, domain='QQ')
+    >>> r1 = simplify(1/r)
+    >>> Poly(lc*r**3*(g.as_expr()).subs({x:x*r1}), x, domain='EX') == p
+    True
+
+    """
+    from sympy.simplify.simplify import simplify
+
+    def _try_rescale(f, f1=None):
+        """
+        try rescaling ``x -> alpha*x`` to convert f to a polynomial
+        with rational coefficients.
+        Returns ``alpha, f``; if the rescaling is successful,
+        ``alpha`` is the rescaling factor, and ``f`` is the rescaled
+        polynomial; else ``alpha`` is ``None``.
+        """
+        if not len(f.gens) == 1 or not (f.gens[0]).is_Atom:
+            return None, f
+        n = f.degree()
+        lc = f.LC()
+        f1 = f1 or f1.monic()
+        coeffs = f1.all_coeffs()[1:]
+        coeffs = [simplify(coeffx) for coeffx in coeffs]
+        if len(coeffs) > 1 and coeffs[-2]:
+            rescale1_x = simplify(coeffs[-2]/coeffs[-1])
+            coeffs1 = []
+            for i in range(len(coeffs)):
+                coeffx = simplify(coeffs[i]*rescale1_x**(i + 1))
+                if not coeffx.is_rational:
+                    break
+                coeffs1.append(coeffx)
+            else:
+                rescale_x = simplify(1/rescale1_x)
+                x = f.gens[0]
+                v = [x**n]
+                for i in range(1, n + 1):
+                    v.append(coeffs1[i - 1]*x**(n - i))
+                f = Add(*v)
+                f = Poly(f)
+                return lc, rescale_x, f
+        return None
+
+    def _try_translate(f, f1=None):
+        """
+        try translating ``x -> x + alpha`` to convert f to a polynomial
+        with rational coefficients.
+        Returns ``alpha, f``; if the translating is successful,
+        ``alpha`` is the translating factor, and ``f`` is the shifted
+        polynomial; else ``alpha`` is ``None``.
+        """
+        if not len(f.gens) == 1 or not (f.gens[0]).is_Atom:
+            return None, f
+        n = f.degree()
+        f1 = f1 or f1.monic()
+        coeffs = f1.all_coeffs()[1:]
+        c = simplify(coeffs[0])
+        if c.is_Add and not c.is_rational:
+            rat, nonrat = sift(c.args,
+                lambda z: z.is_rational is True, binary=True)
+            alpha = -c.func(*nonrat)/n
+            f2 = f1.shift(alpha)
+            return alpha, f2
+        return None
+
+    def _has_square_roots(p):
+        """
+        Return True if ``f`` is a sum with square roots but no other root
+        """
+        coeffs = p.coeffs()
+        has_sq = False
+        for y in coeffs:
+            for x in Add.make_args(y):
+                f = Factors(x).factors
+                r = [wx.q for b, wx in f.items() if
+                    b.is_number and wx.is_Rational and wx.q >= 2]
+                if not r:
+                    continue
+                if min(r) == 2:
+                    has_sq = True
+                if max(r) > 2:
+                    return False
+        return has_sq
+
+    if f.get_domain().is_EX and _has_square_roots(f):
+        f1 = f.monic()
+        r = _try_rescale(f, f1)
+        if r:
+            return r[0], r[1], None, r[2]
+        else:
+            r = _try_translate(f, f1)
+            if r:
+                return None, None, r[0], r[1]
+    return None
+
+
+def _torational_factor_list(p, x):
+    """
+    helper function to factor polynomial using to_rational_coeffs
+
+    Examples
+    ========
+
+    >>> from sympy.polys.polytools import _torational_factor_list
+    >>> from sympy.abc import x
+    >>> from sympy import sqrt, expand, Mul
+    >>> p = expand(((x**2-1)*(x-2)).subs({x:x*(1 + sqrt(2))}))
+    >>> factors = _torational_factor_list(p, x); factors
+    (-2, [(-x*(1 + sqrt(2))/2 + 1, 1), (-x*(1 + sqrt(2)) - 1, 1), (-x*(1 + sqrt(2)) + 1, 1)])
+    >>> expand(factors[0]*Mul(*[z[0] for z in factors[1]])) == p
+    True
+    >>> p = expand(((x**2-1)*(x-2)).subs({x:x + sqrt(2)}))
+    >>> factors = _torational_factor_list(p, x); factors
+    (1, [(x - 2 + sqrt(2), 1), (x - 1 + sqrt(2), 1), (x + 1 + sqrt(2), 1)])
+    >>> expand(factors[0]*Mul(*[z[0] for z in factors[1]])) == p
+    True
+
+    """
+    from sympy.simplify.simplify import simplify
+    p1 = Poly(p, x, domain='EX')
+    n = p1.degree()
+    res = to_rational_coeffs(p1)
+    if not res:
+        return None
+    lc, r, t, g = res
+    factors = factor_list(g.as_expr())
+    if lc:
+        c = simplify(factors[0]*lc*r**n)
+        r1 = simplify(1/r)
+        a = []
+        for z in factors[1:][0]:
+            a.append((simplify(z[0].subs({x: x*r1})), z[1]))
+    else:
+        c = factors[0]
+        a = []
+        for z in factors[1:][0]:
+            a.append((z[0].subs({x: x - t}), z[1]))
+    return (c, a)
+
+
+@public
 class GroebnerBasis(Basic):
     """Represents a reduced Groebner basis. """
 
@@ -8215,88 +8297,6 @@ class GroebnerBasis(Basic):
 
         """
         return self.reduce(poly)[1] == 0
-
-
-@public
-def poly(expr, *gens, **args):
-    """
-    Efficiently transform an expression into a polynomial.
-
-    Examples
-    ========
-
-    >>> from sympy import poly
-    >>> from sympy.abc import x
-
-    >>> poly(x*(x**2 + x - 1)**2)
-    Poly(x**5 + 2*x**4 - x**3 - 2*x**2 + x, x, domain='ZZ')
-
-    """
-    options.allowed_flags(args, [])
-
-    def _poly(expr, opt):
-        terms, poly_terms = [], []
-
-        for term in Add.make_args(expr):
-            factors, poly_factors = [], []
-
-            for factor in Mul.make_args(term):
-                if factor.is_Add:
-                    poly_factors.append(_poly(factor, opt))
-                elif factor.is_Pow and factor.base.is_Add and \
-                        factor.exp.is_Integer and factor.exp >= 0:
-                    poly_factors.append(
-                        _poly(factor.base, opt).pow(factor.exp))
-                else:
-                    factors.append(factor)
-
-            if not poly_factors:
-                terms.append(term)
-            else:
-                product = poly_factors[0]
-
-                for factor in poly_factors[1:]:
-                    product = product.mul(factor)
-
-                if factors:
-                    factor = Mul(*factors)
-
-                    if factor.is_Number:
-                        product *= factor
-                    else:
-                        product = product.mul(Poly._from_expr(factor, opt))
-
-                poly_terms.append(product)
-
-        if not poly_terms:
-            result = Poly._from_expr(expr, opt)
-        else:
-            result = poly_terms[0]
-
-            for term in poly_terms[1:]:
-                result = result.add(term)
-
-            if terms:
-                term = Add(*terms)
-
-                if term.is_Number:
-                    result += term
-                else:
-                    result = result.add(Poly._from_expr(term, opt))
-
-        return result.reorder(*opt.get('gens', ()), **args)
-
-    expr = sympify(expr)
-
-    if expr.is_Poly:
-        return Poly(expr, *gens, **args)
-
-    if 'expand' not in args:
-        args['expand'] = False
-
-    opt = options.build_options(gens, args)
-
-    return _poly(expr, opt)
 
 
 def named_poly(n, f, K, name, x, polys):
