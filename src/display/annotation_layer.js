@@ -2557,8 +2557,8 @@ class PopupElement {
   }
 
   get parentBoundingClientRect() {
-    return this.#firstElement.layer.getBoundingClientRect();
-  }
+  return this.#firstElement.layer.getBoundingClientRect();
+}
 
   setCommentButtonStates({ selected, hasPopup }) {
     if (!this.#commentButton) {
