@@ -208,14 +208,14 @@ class AudioManager {
       this.fullAudioBridge.inputDeviceId = this._inputDeviceId.value();
     }
   }
+  get inputDeviceId() {
+    return this._inputDeviceId.value();
+  }
 
   // inputDeviceId is a string that represents a MediaDeviceInfo.deviceId OR a static
   // 'listen-only' string that represents our "virtual" listen-only device.
   // i.e.: the user has a bidirectional audio channel, but did not specify any
   // input device to it.
-  get inputDeviceId() {
-    return this._inputDeviceId.value();
-  }
 
   set outputDeviceId(value) {
     if (this._outputDeviceId.value() !== value) {
@@ -1123,10 +1123,6 @@ class AudioManager {
     return this._inputStream();
   }
 
-  get bridge() {
-    return this.isListenOnly ? this.listenOnlyBridge : this.fullAudioBridge;
-  }
-
   set inputStream(stream) {
     const previousStream = this.inputStream;
 
@@ -1147,6 +1143,10 @@ class AudioManager {
 
     this.trackStreamTermination(stream);
   }
+
+  get bridge() {
+  return this.isListenOnly ? this.listenOnlyBridge : this.fullAudioBridge;
+}
 
   /**
    * Sets the current status for breakout audio transfer
