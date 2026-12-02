@@ -204,6 +204,109 @@ class File(MetadataItem):
     def parent_item(self, value: 'Cluster | Track | None'):
         self._parent_item = weakref.ref(value) if value is not None else None
 
+    @staticmethod
+    def _compile_move_additional_files_pattern(patterns_string):
+        return {
+            (re.compile(fnmatch.translate(pattern), re.IGNORECASE), pattern.startswith('.'))
+            for pattern in set(patterns_string.lower().split())
+        }
+
+    @classmethod
+    def supports_tag(cls, name: str) -> bool:
+        """Returns whether tag ``name`` can be saved to the file."""
+        return True
+
+    @property
+    def can_save(self) -> bool:
+        """Return if this object can be saved."""
+        return True
+
+    @property
+    def can_remove(self) -> bool:
+        """Return if this object can be removed."""
+        return True
+
+    @property
+    def can_edit_tags(self) -> bool:
+        """Return if this object supports tag editing."""
+        return True
+
+    @property
+    def can_analyze(self) -> bool:
+        """Return if this object can be fingerprinted."""
+        return True
+
+    @property
+    def can_autotag(self) -> bool:
+        return True
+
+    @property
+    def can_refresh(self) -> bool:
+        return False
+
+    @property
+    def can_view_info(self) -> bool:
+        return True
+
+    @classmethod
+    def score(cls, filename: str, fileobj: IO[bytes], header_data: bytes) -> int:
+        """Used to guess if the provided file matches this file format.
+
+        If Picard needs to choose between multiple file formats it uses the returned
+        score to select one. The score is an integer, and typically implementations
+        check if the file extension matches and whether there are some expected
+        magic bytes in the header data.
+
+        When implementing a new file format by sub-classing `File`:
+
+        1. If the new format is based on the mutagen library, set the class `_File`
+           attribute to the mutagen file type class being used. You don't need to
+           override this score method then. The default implementation will use the
+           `score` method in the mutagen file type class.
+        2. If you are implementing a file format without using mutagen, the default
+           implementation of `score` will only check whether the file extension of the
+           passed `filename` matches any extension in the class `EXTENSION` attribute.
+           For better matching you can override `score`. A typical implementation will
+           check for matching file extension and some magic bytes in the provided
+           header_data.
+
+        Example:
+
+            @classmethod
+            def score(cls, filename: str, fileobj: FileIO, header_data: bytes) -> int:
+                filename = filename.lower()
+                return return header.startswith(b"qoaf") + filename.lower().endswith(".qoa")
+
+        Args:
+            filename: Path to the file to check.
+            fileobj: An open file handle for reading from the file.
+            header_data: This will be passed some bytes form the file header. By
+              default Picard passed in the first 128 bytes of data.
+        """
+        mutagen_file = getattr(cls, '_File', None)
+        if mutagen_file and hasattr(mutagen_file, 'score'):
+            return mutagen_file.score(str(filename), fileobj, header_data)
+        else:
+            _name, ext = os.path.splitext(filename)
+            return ext.lower() in cls.EXTENSIONS
+
+    @property
+    def state(self):
+        """Current state of the File object"""
+        return self._state
+
+    @state.setter
+    def state(self, state):
+        if state == self._state:
+            return
+        if state == File.State.PENDING:
+            File.num_pending_files += 1
+            self.tagger.tagger_stats_changed.emit()
+        elif self._state == File.State.PENDING:
+            File.num_pending_files -= 1
+            self.tagger.tagger_stats_changed.emit()
+        self._state = state
+
     def __repr__(self):
         return '<%s %r>' % (type(self).__name__, self.base_filename)
 
@@ -631,13 +734,6 @@ class File(MetadataItem):
                 except OSError as why:
                     log.error("Failed to scan %r: %s", old_path, why)
 
-    @staticmethod
-    def _compile_move_additional_files_pattern(patterns_string):
-        return {
-            (re.compile(fnmatch.translate(pattern), re.IGNORECASE), pattern.startswith('.'))
-            for pattern in set(patterns_string.lower().split())
-        }
-
     def _get_additional_files_moves(self, old_path, new_path, patterns):
         if patterns:
             with os.scandir(old_path) as scan:
@@ -720,11 +816,6 @@ class File(MetadataItem):
         self.tagger.acoustidmanager.update(self, recording_id)
         self.update_item()
 
-    @classmethod
-    def supports_tag(cls, name: str) -> bool:
-        """Returns whether tag ``name`` can be saved to the file."""
-        return True
-
     def is_saved(self) -> bool:
         return self.similarity == 1.0 and self.state == File.State.NORMAL
 
@@ -765,38 +856,6 @@ class File(MetadataItem):
             log.debug("Updating file %r", self)
             self.update_item()
 
-    @property
-    def can_save(self) -> bool:
-        """Return if this object can be saved."""
-        return True
-
-    @property
-    def can_remove(self) -> bool:
-        """Return if this object can be removed."""
-        return True
-
-    @property
-    def can_edit_tags(self) -> bool:
-        """Return if this object supports tag editing."""
-        return True
-
-    @property
-    def can_analyze(self) -> bool:
-        """Return if this object can be fingerprinted."""
-        return True
-
-    @property
-    def can_autotag(self) -> bool:
-        return True
-
-    @property
-    def can_refresh(self) -> bool:
-        return False
-
-    @property
-    def can_view_info(self) -> bool:
-        return True
-
     def _info(self, metadata: Metadata, file: FileType):
         if hasattr(file.info, 'length'):
             metadata.length = int(file.info.length * 1000)
@@ -813,48 +872,6 @@ class File(MetadataItem):
         else:
             metadata['~format'] = self.__class__.__name__.replace('File', '')
         self._update_filesystem_metadata(metadata)
-
-    @classmethod
-    def score(cls, filename: str, fileobj: IO[bytes], header_data: bytes) -> int:
-        """Used to guess if the provided file matches this file format.
-
-        If Picard needs to choose between multiple file formats it uses the returned
-        score to select one. The score is an integer, and typically implementations
-        check if the file extension matches and whether there are some expected
-        magic bytes in the header data.
-
-        When implementing a new file format by sub-classing `File`:
-
-        1. If the new format is based on the mutagen library, set the class `_File`
-           attribute to the mutagen file type class being used. You don't need to
-           override this score method then. The default implementation will use the
-           `score` method in the mutagen file type class.
-        2. If you are implementing a file format without using mutagen, the default
-           implementation of `score` will only check whether the file extension of the
-           passed `filename` matches any extension in the class `EXTENSION` attribute.
-           For better matching you can override `score`. A typical implementation will
-           check for matching file extension and some magic bytes in the provided
-           header_data.
-
-        Example:
-
-            @classmethod
-            def score(cls, filename: str, fileobj: FileIO, header_data: bytes) -> int:
-                filename = filename.lower()
-                return return header.startswith(b"qoaf") + filename.lower().endswith(".qoa")
-
-        Args:
-            filename: Path to the file to check.
-            fileobj: An open file handle for reading from the file.
-            header_data: This will be passed some bytes form the file header. By
-              default Picard passed in the first 128 bytes of data.
-        """
-        mutagen_file = getattr(cls, '_File', None)
-        if mutagen_file and hasattr(mutagen_file, 'score'):
-            return mutagen_file.score(str(filename), fileobj, header_data)
-        else:
-            _name, ext = os.path.splitext(filename)
-            return ext.lower() in cls.EXTENSIONS
 
     def _update_filesystem_metadata(self, metadata):
         metadata['~dirname'] = os.path.dirname(self.filename)
@@ -875,23 +892,6 @@ class File(MetadataItem):
             metadata['~file_modified_timestamp'] = modified_timestamp
         except OSError as ex:
             log.error(f"File access error: {ex}")
-
-    @property
-    def state(self):
-        """Current state of the File object"""
-        return self._state
-
-    @state.setter
-    def state(self, state):
-        if state == self._state:
-            return
-        if state == File.State.PENDING:
-            File.num_pending_files += 1
-            self.tagger.tagger_stats_changed.emit()
-        elif self._state == File.State.PENDING:
-            File.num_pending_files -= 1
-            self.tagger.tagger_stats_changed.emit()
-        self._state = state
 
     def column(self, column: str) -> str:
         m = self.metadata
