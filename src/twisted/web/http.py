@@ -1002,6 +1002,21 @@ class Request:
         """
         pass
 
+    @deprecated(Version("Twisted", 18, 4, 0), replacement="getClientAddress")
+    def getClientIP(self):
+        """
+        Return the IP address of the client who submitted this request.
+
+        This method is B{deprecated}.  Use L{getClientAddress} instead.
+
+        @returns: the client IP address
+        @rtype: C{str}
+        """
+        if isinstance(self.client, (address.IPv4Address, address.IPv6Address)):
+            return self.client.host
+        else:
+            return None
+
     def gotLength(self, length):
         """
         Called when HTTP channel got length of content in this request.
@@ -1627,21 +1642,6 @@ class Request:
             hostHeader = b"%b:%d" % (host, port)
         self.requestHeaders.setRawHeaders(b"Host", [hostHeader])
         self.host = address.IPv4Address("TCP", host, port)
-
-    @deprecated(Version("Twisted", 18, 4, 0), replacement="getClientAddress")
-    def getClientIP(self):
-        """
-        Return the IP address of the client who submitted this request.
-
-        This method is B{deprecated}.  Use L{getClientAddress} instead.
-
-        @returns: the client IP address
-        @rtype: C{str}
-        """
-        if isinstance(self.client, (address.IPv4Address, address.IPv6Address)):
-            return self.client.host
-        else:
-            return None
 
     def getClientAddress(self):
         """
@@ -3008,6 +3008,18 @@ def combinedLogFormatter(timestamp, request):
     return line
 
 
+@provider(IAccessLogFormatter)
+def proxiedLogFormatter(timestamp, request):
+    """
+    @return: A combined log formatted log line for the given request but use
+        the value of the I{X-Forwarded-For} header as the value for the client
+        IP address.
+
+    @see: L{IAccessLogFormatter}
+    """
+    return combinedLogFormatter(timestamp, _XForwardedForRequest(request))
+
+
 @implementer(interfaces.IAddress)
 class _XForwardedForAddress:
     """
@@ -3070,18 +3082,6 @@ class _XForwardedForRequest(proxyForInterface(IRequest, "_request")):  # type: i
         @rtype: L{int}
         """
         return self._request.sentLength
-
-
-@provider(IAccessLogFormatter)
-def proxiedLogFormatter(timestamp, request):
-    """
-    @return: A combined log formatted log line for the given request but use
-        the value of the I{X-Forwarded-For} header as the value for the client
-        IP address.
-
-    @see: L{IAccessLogFormatter}
-    """
-    return combinedLogFormatter(timestamp, _XForwardedForRequest(request))
 
 
 class _GenericHTTPChannelProtocol(proxyForInterface(IProtocol, "_channel")):  # type: ignore[misc]
