@@ -771,22 +771,18 @@ function computeLegendDimensions(gd, groups, traces, legendObj) {
 
     const { orientation, yref } = legendObj;
     let { maxheight } = legendObj;
-
-    if (yref === 'paper') {
-        isBelowPlotArea = legendObj.y < 0 || (legendObj.y === 0 && yanchor === 'top');
-        isAbovePlotArea = legendObj.y > 1 || (legendObj.y === 1 && yanchor === 'bottom');
-    } else {
-        isBelowPlotArea = legendObj.y * fullLayout.height < gs.b || (legendObj.y * fullLayout.height === gs.b && yanchor === 'top');
-        isAbovePlotArea = legendObj.y * fullLayout.height > gs.b + gs.h || (legendObj.y * fullLayout.height === gs.b + gs.h && yanchor === 'bottom');
-    }
-
-    const useFullLayoutHeight = isBelowPlotArea || isAbovePlotArea || orientation !== "v" || yref !== "paper";
+    const useFullLayoutHeight = isBelowPlotArea || isAbovePlotArea || orientation !== "v" || yref !== "paper"
     // Set default maxheight here since it depends on values passed in by user
     maxheight ||= useFullLayoutHeight ? 0.5 : 1;
     const heightToBeScaled = useFullLayoutHeight ? fullLayout.height : gs.h;
     legendObj._maxHeight = maxheight > 1 ? maxheight : maxheight * heightToBeScaled;
 
-    if (yref === 'container') {
+    if (legendObj.yref === 'paper') {
+        isBelowPlotArea = legendObj.y < 0 || (legendObj.y === 0 && yanchor === 'top');
+        isAbovePlotArea = legendObj.y > 1 || (legendObj.y === 1 && yanchor === 'bottom');
+    } else {
+        isBelowPlotArea = legendObj.y * fullLayout.height < gs.b || (legendObj.y * fullLayout.height === gs.b && yanchor === 'top');
+        isAbovePlotArea = legendObj.y * fullLayout.height > gs.b + gs.h || (legendObj.y * fullLayout.height === gs.b + gs.h && yanchor === 'bottom');
         var maxAvailableHeight;
         if (yanchor === 'top') {
             maxAvailableHeight = legendObj.y * fullLayout.height;
@@ -796,9 +792,8 @@ function computeLegendDimensions(gd, groups, traces, legendObj) {
             // yanchor is 'middle' or 'auto'
             maxAvailableHeight = 2 * Math.min(1 - legendObj.y, legendObj.y) * fullLayout.height;
         }
-        legendObj._maxHeight = Math.min(legendObj._maxHeight, maxAvailableHeight);
+        legendObj._maxHeight = Math.min(legendObj._maxHeight, maxAvailableHeight)
     }
-
     legendObj._maxHeight = Math.max(legendObj._maxHeight, 30);
 
     var toggleRectWidth = 0;
