@@ -303,6 +303,27 @@ class RDBStorage(BaseStorage, BaseHeartbeat):
 
         return study_name
 
+    @staticmethod
+    def _set_default_engine_kwargs_for_mysql(url: str, engine_kwargs: Dict[str, Any]) -> None:
+        # Skip if RDB is not MySQL.
+        if not url.startswith("mysql"):
+            return
+
+        # Do not overwrite value.
+        if "pool_pre_ping" in engine_kwargs:
+            return
+
+        # If True, the connection pool checks liveness of connections at every checkout.
+        # Without this option, trials that take longer than `wait_timeout` may cause connection
+        # errors. For further details, please refer to the following document:
+        # https://docs.sqlalchemy.org/en/13/core/pooling.html#pool-disconnects-pessimistic
+        engine_kwargs["pool_pre_ping"] = True
+        _logger.debug("pool_pre_ping=True was set to engine_kwargs to prevent connection timeout.")
+
+    @staticmethod
+    def _fill_storage_url_template(template: str) -> str:
+        return template.format(SCHEMA_VERSION=models.SCHEMA_VERSION)
+
     def set_study_user_attr(self, study_id: int, key: str, value: Any) -> None:
         with _create_scoped_session(self.scoped_session, True) as session:
             study = models.StudyModel.find_or_raise_by_id(study_id, session)
@@ -902,27 +923,6 @@ class RDBStorage(BaseStorage, BaseHeartbeat):
                 trial_id = models.TrialModel.find_min_value_trial_id(study_id, 0, session)
 
         return self.get_trial(trial_id)
-
-    @staticmethod
-    def _set_default_engine_kwargs_for_mysql(url: str, engine_kwargs: Dict[str, Any]) -> None:
-        # Skip if RDB is not MySQL.
-        if not url.startswith("mysql"):
-            return
-
-        # Do not overwrite value.
-        if "pool_pre_ping" in engine_kwargs:
-            return
-
-        # If True, the connection pool checks liveness of connections at every checkout.
-        # Without this option, trials that take longer than `wait_timeout` may cause connection
-        # errors. For further details, please refer to the following document:
-        # https://docs.sqlalchemy.org/en/13/core/pooling.html#pool-disconnects-pessimistic
-        engine_kwargs["pool_pre_ping"] = True
-        _logger.debug("pool_pre_ping=True was set to engine_kwargs to prevent connection timeout.")
-
-    @staticmethod
-    def _fill_storage_url_template(template: str) -> str:
-        return template.format(SCHEMA_VERSION=models.SCHEMA_VERSION)
 
     def remove_session(self) -> None:
         """Removes the current session.
