@@ -250,6 +250,36 @@ class SearchStrategy(Generic[Ex]):
         # can be drawn - this is not intended to be perfect, and is primarily
         # intended to be an optimisation for some cases.
         return recursive_property(self, "is_empty", True)
+    @property
+    def has_reusable_values(self) -> Any:
+        return recursive_property(self, "has_reusable_values", True)
+    @property
+    def is_cacheable(self) -> Any:
+        return recursive_property(self, "is_cacheable", True)
+
+    @property
+    def branches(self) -> Sequence["SearchStrategy[Ex]"]:
+        return [self]
+
+    @property
+    def class_label(self) -> int:
+        cls = self.__class__
+        try:
+            return cls.LABELS[cls]
+        except KeyError:
+            pass
+        result = calc_label_from_cls(cls)
+        cls.LABELS[cls] = result
+        return result
+
+    @property
+    def label(self) -> int:
+        if self.__label is calculating:
+            return 0
+        if self.__label is None:
+            self.__label = calculating
+            self.__label = self.calc_label()
+        return cast(int, self.__label)
 
     # Returns True if values from this strategy can safely be reused without
     # this causing unexpected behaviour.
@@ -259,14 +289,8 @@ class SearchStrategy(Generic[Ex]):
     # user-visible behaviour. Should be false for built-in strategies that
     # produce mutable values, and for strategies that have been mapped/filtered
     # by arbitrary user-provided functions.
-    @property
-    def has_reusable_values(self) -> Any:
-        return recursive_property(self, "has_reusable_values", True)
 
     # Whether this strategy is suitable for holding onto in a cache.
-    @property
-    def is_cacheable(self) -> Any:
-        return recursive_property(self, "is_cacheable", True)
 
     def calc_is_cacheable(self, recur: RecurT) -> bool:
         return True
@@ -411,10 +435,6 @@ class SearchStrategy(Generic[Ex]):
         # `do_filtered_draw` method.
         return FilteredStrategy(conditions=(condition,), strategy=self)
 
-    @property
-    def branches(self) -> Sequence["SearchStrategy[Ex]"]:
-        return [self]
-
     def __or__(self, other: "SearchStrategy[T]") -> "SearchStrategy[Union[Ex, T]]":
         """Return a strategy which produces values by randomly drawing from one
         of this strategy or the other strategy.
@@ -470,26 +490,6 @@ class SearchStrategy(Generic[Ex]):
             raise
 
     LABELS: ClassVar[dict[type, int]] = {}
-
-    @property
-    def class_label(self) -> int:
-        cls = self.__class__
-        try:
-            return cls.LABELS[cls]
-        except KeyError:
-            pass
-        result = calc_label_from_cls(cls)
-        cls.LABELS[cls] = result
-        return result
-
-    @property
-    def label(self) -> int:
-        if self.__label is calculating:
-            return 0
-        if self.__label is None:
-            self.__label = calculating
-            self.__label = self.calc_label()
-        return cast(int, self.__label)
 
     def calc_label(self) -> int:
         return self.class_label
@@ -719,6 +719,17 @@ class OneOfStrategy(SearchStrategy[Ex]):
             self.__element_strategies = strategies
         return self.__element_strategies
 
+    @property
+    def branches(self) -> Sequence[SearchStrategy[Ex]]:
+        if not self.__in_branches:
+            try:
+                self.__in_branches = True
+                return self.element_strategies
+            finally:
+                self.__in_branches = False
+        else:
+            return [self]
+
     def calc_label(self) -> int:
         return combine_labels(
             self.class_label, *(p.label for p in self.original_strategies)
@@ -738,17 +749,6 @@ class OneOfStrategy(SearchStrategy[Ex]):
     def do_validate(self) -> None:
         for e in self.element_strategies:
             e.validate()
-
-    @property
-    def branches(self) -> Sequence[SearchStrategy[Ex]]:
-        if not self.__in_branches:
-            try:
-                self.__in_branches = True
-                return self.element_strategies
-            finally:
-                self.__in_branches = False
-        else:
-            return [self]
 
     def filter(self, condition: Callable[[Ex], Any]) -> SearchStrategy[Ex]:
         return FilteredStrategy(
@@ -859,6 +859,28 @@ def one_of(
     return OneOfStrategy(args)
 
 
+@lru_cache
+def _list_strategy_type() -> Any:
+    from hypothesis.strategies._internal.collections import ListStrategy
+
+    return ListStrategy
+
+
+@check_function
+def check_strategy(arg: object, name: str = "") -> None:
+    assert isinstance(name, str)
+    if not isinstance(arg, SearchStrategy):
+        hint = ""
+        if isinstance(arg, (list, tuple)):
+            hint = ", such as st.sampled_from({}),".format(name or "...")
+        if name:
+            name += "="
+        raise InvalidArgument(
+            "Expected a SearchStrategy%s but got %s%r (type=%s)"
+            % (hint, name, arg, type(arg).__name__)
+        )
+
+
 class MappedStrategy(SearchStrategy[MappedTo], Generic[MappedFrom, MappedTo]):
     """A strategy which is defined purely by conversion to and from another
     strategy.
@@ -935,13 +957,6 @@ class MappedStrategy(SearchStrategy[MappedTo], Generic[MappedFrom, MappedTo]):
         # Apply a new outer filter even though we rewrote the inner strategy,
         # because some collections can change the list length (dict, set, etc).
         return FilteredStrategy(type(self)(new, self.pack), conditions=(condition,))
-
-
-@lru_cache
-def _list_strategy_type() -> Any:
-    from hypothesis.strategies._internal.collections import ListStrategy
-
-    return ListStrategy
 
 
 def _collection_ish_functions() -> Sequence[Any]:
@@ -1093,18 +1108,3 @@ class FilteredStrategy(SearchStrategy[Ex]):
             FilteredStrategy(strategy=strategy, conditions=self.flat_conditions)
             for strategy in self.filtered_strategy.branches
         ]
-
-
-@check_function
-def check_strategy(arg: object, name: str = "") -> None:
-    assert isinstance(name, str)
-    if not isinstance(arg, SearchStrategy):
-        hint = ""
-        if isinstance(arg, (list, tuple)):
-            hint = ", such as st.sampled_from({}),".format(name or "...")
-        if name:
-            name += "="
-        raise InvalidArgument(
-            "Expected a SearchStrategy%s but got %s%r (type=%s)"
-            % (hint, name, arg, type(arg).__name__)
-        )
