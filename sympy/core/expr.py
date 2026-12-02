@@ -43,6 +43,66 @@ def _corem(eq, c):  # helper for extract_additively
     return Add(*co), Add(*non)
 
 
+def _mag(x):
+    r"""Return integer $i$ such that $0.1 \le x/10^i < 1$
+
+    Examples
+    ========
+
+    >>> from sympy.core.expr import _mag
+    >>> from sympy import Float
+    >>> _mag(Float(.1))
+    0
+    >>> _mag(Float(.01))
+    -1
+    >>> _mag(Float(1234))
+    4
+    """
+    from math import log10, ceil, log
+    xpos = abs(x.n())
+    if not xpos:
+        return S.Zero
+    try:
+        mag_first_dig = int(ceil(log10(xpos)))
+    except (ValueError, OverflowError):
+        mag_first_dig = int(ceil(Float(mpf_log(xpos._mpf_, 53))/log(10)))
+    # check that we aren't off by 1
+    if (xpos/S(10)**mag_first_dig) >= 1:
+        assert 1 <= (xpos/S(10)**mag_first_dig) < 10
+        mag_first_dig += 1
+    return mag_first_dig
+
+
+
+def unchanged(func, *args):
+    """Return True if `func` applied to the `args` is unchanged.
+    Can be used instead of `assert foo == foo`.
+
+    Examples
+    ========
+
+    >>> from sympy import Piecewise, cos, pi
+    >>> from sympy.core.expr import unchanged
+    >>> from sympy.abc import x
+
+    >>> unchanged(cos, 1)  # instead of assert cos(1) == cos(1)
+    True
+
+    >>> unchanged(cos, pi)
+    False
+
+    Comparison of args uses the builtin capabilities of the object's
+    arguments to test for equality so args can be defined loosely. Here,
+    the ExprCondPair arguments of Piecewise compare as equal to the
+    tuples that can be used to create the Piecewise:
+
+    >>> unchanged(Piecewise, (x, x > 1), (0, True))
+    True
+    """
+    f = func(*args)
+    return f.func == func and f.args == args
+
+
 @sympify_method_args
 class Expr(Basic, EvalfMixin):
     """
@@ -358,6 +418,8 @@ class Expr(Basic, EvalfMixin):
     def __int__(self) -> int:
         if not self.is_number:
             raise TypeError("Cannot convert symbols to int")
+        if not self.is_comparable:
+            raise TypeError("Cannot convert non-comparable expression to int")
         r = self.round(2)
         if not r.is_Number:
             raise TypeError("Cannot convert complex to int")
@@ -4059,36 +4121,6 @@ class AtomicExpr(Atom, Expr):
         return {self}
 
 
-def _mag(x):
-    r"""Return integer $i$ such that $0.1 \le x/10^i < 1$
-
-    Examples
-    ========
-
-    >>> from sympy.core.expr import _mag
-    >>> from sympy import Float
-    >>> _mag(Float(.1))
-    0
-    >>> _mag(Float(.01))
-    -1
-    >>> _mag(Float(1234))
-    4
-    """
-    from math import log10, ceil, log
-    xpos = abs(x.n())
-    if not xpos:
-        return S.Zero
-    try:
-        mag_first_dig = int(ceil(log10(xpos)))
-    except (ValueError, OverflowError):
-        mag_first_dig = int(ceil(Float(mpf_log(xpos._mpf_, 53))/log(10)))
-    # check that we aren't off by 1
-    if (xpos/S(10)**mag_first_dig) >= 1:
-        assert 1 <= (xpos/S(10)**mag_first_dig) < 10
-        mag_first_dig += 1
-    return mag_first_dig
-
-
 class UnevaluatedExpr(Expr):
     """
     Expression that is not evaluated unless released.
@@ -4115,36 +4147,6 @@ class UnevaluatedExpr(Expr):
             return self.args[0].doit(**hints)
         else:
             return self.args[0]
-
-
-
-def unchanged(func, *args):
-    """Return True if `func` applied to the `args` is unchanged.
-    Can be used instead of `assert foo == foo`.
-
-    Examples
-    ========
-
-    >>> from sympy import Piecewise, cos, pi
-    >>> from sympy.core.expr import unchanged
-    >>> from sympy.abc import x
-
-    >>> unchanged(cos, 1)  # instead of assert cos(1) == cos(1)
-    True
-
-    >>> unchanged(cos, pi)
-    False
-
-    Comparison of args uses the builtin capabilities of the object's
-    arguments to test for equality so args can be defined loosely. Here,
-    the ExprCondPair arguments of Piecewise compare as equal to the
-    tuples that can be used to create the Piecewise:
-
-    >>> unchanged(Piecewise, (x, x > 1), (0, True))
-    True
-    """
-    f = func(*args)
-    return f.func == func and f.args == args
 
 
 class ExprBuilder:
