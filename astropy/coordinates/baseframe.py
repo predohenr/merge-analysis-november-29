@@ -938,9 +938,6 @@ class BaseCoordinateFrame(MaskableShapedLikeNDArray):
     def shape(self):
         return self._shape
 
-    def __bool__(self):
-        return self.has_data and self.size > 0
-
     @property
     def size(self):
         return self.data.size
@@ -956,103 +953,10 @@ class BaseCoordinateFrame(MaskableShapedLikeNDArray):
         """
         return self.data.masked
 
-    def get_mask(self, *attrs):
-        """Get the mask associated with these coordinates.
-
-        Parameters
-        ----------
-        *attrs : str
-            Attributes from which to get the masks to combine. Items can be
-            dotted, like ``"data.lon", "data.lat"``. By default, get the
-            combined mask of all components (including from differentials),
-            ignoring possible masks of attributes.
-
-        Returns
-        -------
-        mask : ~numpy.ndarray of bool
-            The combined, read-only mask. If the instance is not masked, it
-            is an array of `False` with the correct shape.
-
-        Raises
-        ------
-        ValueError
-            If the coordinate frame has no associated data.
-
-        """
-        if attrs:
-            values = operator.attrgetter(*attrs)(self)
-            if not isinstance(values, tuple):
-                values = (values,)
-            masks = [getattr(v, "mask", None) for v in values]
-        elif self.data.masked:
-            masks = [diff.mask for diff in self.data.differentials.values()]
-            masks.append(self.data.mask)
-        else:
-            # Short-cut if the data is not masked.
-            masks = []
-
-        # Broadcast makes it readonly too.
-        return np.broadcast_to(combine_masks(masks), self.shape)
-
-    mask = property(
-        get_mask,
-        doc="""The mask associated with these coordinates.
-
-    Combines the masks of all components of the underlying representation,
-    including possible differentials.
-    """,
-    )
-
     @classmethod
     def get_frame_attr_defaults(cls):
         """Return a dict with the defaults for each frame attribute."""
         return {name: getattr(cls, name).default for name in cls.frame_attributes}
-
-    def get_representation_cls(self, which="base"):
-        """The class used for part of this frame's data.
-
-        Parameters
-        ----------
-        which : ('base', 's', `None`)
-            The class of which part to return.  'base' means the class used to
-            represent the coordinates; 's' the first derivative to time, i.e.,
-            the class representing the proper motion and/or radial velocity.
-            If `None`, return a dict with both.
-
-        Returns
-        -------
-        representation : `~astropy.coordinates.BaseRepresentation` or `~astropy.coordinates.BaseDifferential`.
-        """
-        return self._representation if which is None else self._representation[which]
-
-    def set_representation_cls(self, base=None, s="base"):
-        """Set representation and/or differential class for this frame's data.
-
-        Parameters
-        ----------
-        base : str, `~astropy.coordinates.BaseRepresentation` subclass, optional
-            The name or subclass to use to represent the coordinate data.
-        s : `~astropy.coordinates.BaseDifferential` subclass, optional
-            The differential subclass to use to represent any velocities,
-            such as proper motion and radial velocity.  If equal to 'base',
-            which is the default, it will be inferred from the representation.
-            If `None`, the representation will drop any differentials.
-        """
-        if base is None:
-            base = self._representation["base"]
-        self._representation = _get_repr_classes(base=base, s=s)
-
-    representation_type = property(
-        fget=get_representation_cls,
-        fset=set_representation_cls,
-        doc="""The representation class used for this frame's data.
-
-        This will be a subclass from `~astropy.coordinates.BaseRepresentation`.
-        Can also be *set* using the string name of the representation. If you
-        wish to set an explicit differential class (rather than have it be
-        inferred), use the ``set_representation_cls`` method.
-        """,
-    )
 
     @property
     def differential_type(self):
@@ -1121,6 +1025,247 @@ class BaseCoordinateFrame(MaskableShapedLikeNDArray):
             cls._frame_class_cache["representation_info"] = repr_attrs
             cls._frame_class_cache["last_reprdiff_hash"] = r.get_reprdiff_cls_hash()
         return cls._frame_class_cache["representation_info"]
+
+    @staticmethod
+    def _frameattr_equiv(left_fattr, right_fattr):  # noqa: PLR0911
+        """
+        Determine if two frame attributes are equivalent.  Implemented as a
+        staticmethod mainly as a convenient location, although conceivable it
+        might be desirable for subclasses to override this behavior.
+
+        Primary purpose is to check for equality of representations.
+        Secondary purpose is to check for equality of coordinate attributes,
+        which first checks whether they themselves are in equivalent frames
+        before checking for equality in the normal fashion.  This is because
+        checking for equality with non-equivalent frames raises an error.
+        """
+        if left_fattr is right_fattr:
+            # shortcut if it's exactly the same object
+            return True
+        elif left_fattr is None or right_fattr is None:
+            # shortcut if one attribute is unspecified and the other isn't
+            return False
+
+        left_is_repr = isinstance(left_fattr, r.BaseRepresentationOrDifferential)
+        if left_is_repr ^ isinstance(right_fattr, r.BaseRepresentationOrDifferential):
+            return False
+        if left_is_repr:
+            # both are representations.
+            if getattr(left_fattr, "differentials", False) or getattr(
+                right_fattr, "differentials", False
+            ):
+                warnings.warn(
+                    "Two representation frame attributes were checked for equivalence"
+                    " when at least one of them has differentials.  This yields False"
+                    " even if the underlying representations are equivalent (although"
+                    " this may change in future versions of Astropy)",
+                    AstropyWarning,
+                )
+                return False
+            return np.all(
+                left_fattr == right_fattr
+                if type(left_fattr) is type(right_fattr)
+                else left_fattr.to_cartesian() == right_fattr.to_cartesian()
+            )
+
+        left_is_coord = isinstance(left_fattr, BaseCoordinateFrame)
+        if left_is_coord ^ isinstance(right_fattr, BaseCoordinateFrame):
+            return False
+        if left_is_coord:
+            # both are coordinates
+            return left_fattr.is_equivalent_frame(right_fattr) and np.all(
+                left_fattr == right_fattr
+            )
+
+        return np.all(left_fattr == right_fattr)
+
+    @property
+    def cartesian(self):
+        """
+        Shorthand for a cartesian representation of the coordinates in this
+        object.
+        """
+        # TODO: if representations are updated to use a full transform graph,
+        #       the representation aliases should not be hard-coded like this
+        return self.represent_as("cartesian", in_frame_units=True)
+
+    @property
+    def cylindrical(self):
+        """
+        Shorthand for a cylindrical representation of the coordinates in this
+        object.
+        """
+        # TODO: if representations are updated to use a full transform graph,
+        #       the representation aliases should not be hard-coded like this
+        return self.represent_as("cylindrical", in_frame_units=True)
+
+    @property
+    def spherical(self):
+        """
+        Shorthand for a spherical representation of the coordinates in this
+        object.
+        """
+        # TODO: if representations are updated to use a full transform graph,
+        #       the representation aliases should not be hard-coded like this
+        return self.represent_as("spherical", in_frame_units=True)
+
+    @property
+    def sphericalcoslat(self):
+        """
+        Shorthand for a spherical representation of the positional data and a
+        `~astropy.coordinates.SphericalCosLatDifferential` for the velocity
+        data in this object.
+        """
+        # TODO: if representations are updated to use a full transform graph,
+        #       the representation aliases should not be hard-coded like this
+        return self.represent_as("spherical", "sphericalcoslat", in_frame_units=True)
+
+    @property
+    def velocity(self):
+        """
+        Shorthand for retrieving the Cartesian space-motion as a
+        `~astropy.coordinates.CartesianDifferential` object.
+
+        This is equivalent to calling ``self.cartesian.differentials['s']``.
+        """
+        if "s" not in self.data.differentials:
+            raise ValueError(
+                "Frame has no associated velocity (Differential) data information."
+            )
+
+        return self.cartesian.differentials["s"]
+
+    @property
+    def proper_motion(self):
+        """
+        Shorthand for the two-dimensional proper motion as a
+        `~astropy.units.Quantity` object with angular velocity units. In the
+        returned `~astropy.units.Quantity`, ``axis=0`` is the longitude/latitude
+        dimension so that ``.proper_motion[0]`` is the longitudinal proper
+        motion and ``.proper_motion[1]`` is latitudinal. The longitudinal proper
+        motion already includes the cos(latitude) term.
+        """
+        if "s" not in self.data.differentials:
+            raise ValueError(
+                "Frame has no associated velocity (Differential) data information."
+            )
+
+        sph = self.represent_as("spherical", "sphericalcoslat", in_frame_units=True)
+        pm_lon = sph.differentials["s"].d_lon_coslat
+        pm_lat = sph.differentials["s"].d_lat
+        return (
+            np.stack((pm_lon.value, pm_lat.to(pm_lon.unit).value), axis=0) * pm_lon.unit
+        )
+
+    @property
+    def radial_velocity(self):
+        """
+        Shorthand for the radial or line-of-sight velocity as a
+        `~astropy.units.Quantity` object.
+        """
+        if "s" not in self.data.differentials:
+            raise ValueError(
+                "Frame has no associated velocity (Differential) data information."
+            )
+
+        sph = self.represent_as("spherical", in_frame_units=True)
+        return sph.differentials["s"].d_distance
+
+    def __bool__(self):
+        return self.has_data and self.size > 0
+
+    def get_mask(self, *attrs):
+        """Get the mask associated with these coordinates.
+
+        Parameters
+        ----------
+        *attrs : str
+            Attributes from which to get the masks to combine. Items can be
+            dotted, like ``"data.lon", "data.lat"``. By default, get the
+            combined mask of all components (including from differentials),
+            ignoring possible masks of attributes.
+
+        Returns
+        -------
+        mask : ~numpy.ndarray of bool
+            The combined, read-only mask. If the instance is not masked, it
+            is an array of `False` with the correct shape.
+
+        Raises
+        ------
+        ValueError
+            If the coordinate frame has no associated data.
+
+        """
+        if attrs:
+            values = operator.attrgetter(*attrs)(self)
+            if not isinstance(values, tuple):
+                values = (values,)
+            masks = [getattr(v, "mask", None) for v in values]
+        elif self.data.masked:
+            masks = [diff.mask for diff in self.data.differentials.values()]
+            masks.append(self.data.mask)
+        else:
+            # Short-cut if the data is not masked.
+            masks = []
+
+        # Broadcast makes it readonly too.
+        return np.broadcast_to(combine_masks(masks), self.shape)
+
+    mask = property(
+        get_mask,
+        doc="""The mask associated with these coordinates.
+
+    Combines the masks of all components of the underlying representation,
+    including possible differentials.
+    """,
+    )
+
+    def get_representation_cls(self, which="base"):
+        """The class used for part of this frame's data.
+
+        Parameters
+        ----------
+        which : ('base', 's', `None`)
+            The class of which part to return.  'base' means the class used to
+            represent the coordinates; 's' the first derivative to time, i.e.,
+            the class representing the proper motion and/or radial velocity.
+            If `None`, return a dict with both.
+
+        Returns
+        -------
+        representation : `~astropy.coordinates.BaseRepresentation` or `~astropy.coordinates.BaseDifferential`.
+        """
+        return self._representation if which is None else self._representation[which]
+
+    def set_representation_cls(self, base=None, s="base"):
+        """Set representation and/or differential class for this frame's data.
+
+        Parameters
+        ----------
+        base : str, `~astropy.coordinates.BaseRepresentation` subclass, optional
+            The name or subclass to use to represent the coordinate data.
+        s : `~astropy.coordinates.BaseDifferential` subclass, optional
+            The differential subclass to use to represent any velocities,
+            such as proper motion and radial velocity.  If equal to 'base',
+            which is the default, it will be inferred from the representation.
+            If `None`, the representation will drop any differentials.
+        """
+        if base is None:
+            base = self._representation["base"]
+        self._representation = _get_repr_classes(base=base, s=s)
+
+    representation_type = property(
+        fget=get_representation_cls,
+        fset=set_representation_cls,
+        doc="""The representation class used for this frame's data.
+
+        This will be a subclass from `~astropy.coordinates.BaseRepresentation`.
+        Can also be *set* using the string name of the representation. If you
+        wish to set an explicit differential class (rather than have it be
+        inferred), use the ``set_representation_cls`` method.
+        """,
+    )
 
     def get_representation_component_names(self, which="base"):
         cls = self.get_representation_cls(which)
@@ -1543,59 +1688,6 @@ class BaseCoordinateFrame(MaskableShapedLikeNDArray):
             it was specified at creation of this frame.
         """
         return attrnm in self._attr_names_with_defaults
-
-    @staticmethod
-    def _frameattr_equiv(left_fattr, right_fattr):  # noqa: PLR0911
-        """
-        Determine if two frame attributes are equivalent.  Implemented as a
-        staticmethod mainly as a convenient location, although conceivable it
-        might be desirable for subclasses to override this behavior.
-
-        Primary purpose is to check for equality of representations.
-        Secondary purpose is to check for equality of coordinate attributes,
-        which first checks whether they themselves are in equivalent frames
-        before checking for equality in the normal fashion.  This is because
-        checking for equality with non-equivalent frames raises an error.
-        """
-        if left_fattr is right_fattr:
-            # shortcut if it's exactly the same object
-            return True
-        elif left_fattr is None or right_fattr is None:
-            # shortcut if one attribute is unspecified and the other isn't
-            return False
-
-        left_is_repr = isinstance(left_fattr, r.BaseRepresentationOrDifferential)
-        if left_is_repr ^ isinstance(right_fattr, r.BaseRepresentationOrDifferential):
-            return False
-        if left_is_repr:
-            # both are representations.
-            if getattr(left_fattr, "differentials", False) or getattr(
-                right_fattr, "differentials", False
-            ):
-                warnings.warn(
-                    "Two representation frame attributes were checked for equivalence"
-                    " when at least one of them has differentials.  This yields False"
-                    " even if the underlying representations are equivalent (although"
-                    " this may change in future versions of Astropy)",
-                    AstropyWarning,
-                )
-                return False
-            return np.all(
-                left_fattr == right_fattr
-                if type(left_fattr) is type(right_fattr)
-                else left_fattr.to_cartesian() == right_fattr.to_cartesian()
-            )
-
-        left_is_coord = isinstance(left_fattr, BaseCoordinateFrame)
-        if left_is_coord ^ isinstance(right_fattr, BaseCoordinateFrame):
-            return False
-        if left_is_coord:
-            # both are coordinates
-            return left_fattr.is_equivalent_frame(right_fattr) and np.all(
-                left_fattr == right_fattr
-            )
-
-        return np.all(left_fattr == right_fattr)
 
     def is_equivalent_frame(self, other):
         """
@@ -2109,98 +2201,6 @@ class BaseCoordinateFrame(MaskableShapedLikeNDArray):
             - other.data.without_differentials().represent_as(r.CartesianRepresentation)
         ).norm()
         return dist if dist.unit == u.one else Distance(dist)
-
-    @property
-    def cartesian(self):
-        """
-        Shorthand for a cartesian representation of the coordinates in this
-        object.
-        """
-        # TODO: if representations are updated to use a full transform graph,
-        #       the representation aliases should not be hard-coded like this
-        return self.represent_as("cartesian", in_frame_units=True)
-
-    @property
-    def cylindrical(self):
-        """
-        Shorthand for a cylindrical representation of the coordinates in this
-        object.
-        """
-        # TODO: if representations are updated to use a full transform graph,
-        #       the representation aliases should not be hard-coded like this
-        return self.represent_as("cylindrical", in_frame_units=True)
-
-    @property
-    def spherical(self):
-        """
-        Shorthand for a spherical representation of the coordinates in this
-        object.
-        """
-        # TODO: if representations are updated to use a full transform graph,
-        #       the representation aliases should not be hard-coded like this
-        return self.represent_as("spherical", in_frame_units=True)
-
-    @property
-    def sphericalcoslat(self):
-        """
-        Shorthand for a spherical representation of the positional data and a
-        `~astropy.coordinates.SphericalCosLatDifferential` for the velocity
-        data in this object.
-        """
-        # TODO: if representations are updated to use a full transform graph,
-        #       the representation aliases should not be hard-coded like this
-        return self.represent_as("spherical", "sphericalcoslat", in_frame_units=True)
-
-    @property
-    def velocity(self):
-        """
-        Shorthand for retrieving the Cartesian space-motion as a
-        `~astropy.coordinates.CartesianDifferential` object.
-
-        This is equivalent to calling ``self.cartesian.differentials['s']``.
-        """
-        if "s" not in self.data.differentials:
-            raise ValueError(
-                "Frame has no associated velocity (Differential) data information."
-            )
-
-        return self.cartesian.differentials["s"]
-
-    @property
-    def proper_motion(self):
-        """
-        Shorthand for the two-dimensional proper motion as a
-        `~astropy.units.Quantity` object with angular velocity units. In the
-        returned `~astropy.units.Quantity`, ``axis=0`` is the longitude/latitude
-        dimension so that ``.proper_motion[0]`` is the longitudinal proper
-        motion and ``.proper_motion[1]`` is latitudinal. The longitudinal proper
-        motion already includes the cos(latitude) term.
-        """
-        if "s" not in self.data.differentials:
-            raise ValueError(
-                "Frame has no associated velocity (Differential) data information."
-            )
-
-        sph = self.represent_as("spherical", "sphericalcoslat", in_frame_units=True)
-        pm_lon = sph.differentials["s"].d_lon_coslat
-        pm_lat = sph.differentials["s"].d_lat
-        return (
-            np.stack((pm_lon.value, pm_lat.to(pm_lon.unit).value), axis=0) * pm_lon.unit
-        )
-
-    @property
-    def radial_velocity(self):
-        """
-        Shorthand for the radial or line-of-sight velocity as a
-        `~astropy.units.Quantity` object.
-        """
-        if "s" not in self.data.differentials:
-            raise ValueError(
-                "Frame has no associated velocity (Differential) data information."
-            )
-
-        sph = self.represent_as("spherical", in_frame_units=True)
-        return sph.differentials["s"].d_distance
 
     def to_table(self) -> QTable:
         """
