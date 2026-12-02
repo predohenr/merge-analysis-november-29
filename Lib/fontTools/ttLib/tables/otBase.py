@@ -531,7 +531,8 @@ class OTTableWriter(object):
             internedTables = {}
 
         items = self.items
-        for i, item in enumerate(items):
+        for i in range(len(items)):
+            item = items[i]
             if isinstance(item, CountReference):
                 items[i] = item.getCountData()
             elif isinstance(item, OffsetToWriter):
