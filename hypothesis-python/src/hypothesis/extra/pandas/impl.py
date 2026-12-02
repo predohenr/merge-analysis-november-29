@@ -140,48 +140,6 @@ def elements_and_dtype(elements, dtype, source=None):
     return elements, dtype
 
 
-class ValueIndexStrategy(st.SearchStrategy):
-    def __init__(self, elements, dtype, min_size, max_size, unique, name):
-        super().__init__()
-        self.elements = elements
-        self.dtype = dtype
-        self.min_size = min_size
-        self.max_size = max_size
-        self.unique = unique
-        self.name = name
-
-    def do_draw(self, data):
-        result = []
-        seen = set()
-
-        iterator = cu.many(
-            data,
-            min_size=self.min_size,
-            max_size=self.max_size,
-            average_size=(self.min_size + self.max_size) / 2,
-        )
-
-        while iterator.more():
-            elt = data.draw(self.elements)
-
-            if self.unique:
-                if elt in seen:
-                    iterator.reject()
-                    continue
-                seen.add(elt)
-            result.append(elt)
-
-        dtype = infer_dtype_if_necessary(
-            dtype=self.dtype, values=result, elements=self.elements, draw=data.draw
-        )
-        return pandas.Index(
-            result, dtype=dtype, tupleize_cols=False, name=data.draw(self.name)
-        )
-
-
-DEFAULT_MAX_SIZE = 10
-
-
 @cacheable
 @defines_strategy()
 def range_indexes(
@@ -361,58 +319,6 @@ def series(
             )
 
     return result()
-
-
-@dataclass(slots=True, frozen=False)
-class column(Generic[Ex]):
-    """Data object for describing a column in a DataFrame.
-
-    Arguments:
-
-    * name: the column name, or None to default to the column position. Must
-      be hashable, but can otherwise be any value supported as a pandas column
-      name.
-    * elements: the strategy for generating values in this column, or None
-      to infer it from the dtype.
-    * dtype: the dtype of the column, or None to infer it from the element
-      strategy. At least one of dtype or elements must be provided.
-    * fill: A default value for elements of the column. See
-      :func:`~hypothesis.extra.numpy.arrays` for a full explanation.
-    * unique: If all values in this column should be distinct.
-    """
-
-    name: str | int | None = None
-    elements: st.SearchStrategy[Ex] | None = None
-    dtype: Any = None
-    fill: st.SearchStrategy[Ex] | None = None
-    unique: bool = False
-
-
-def columns(
-    names_or_number: int | Sequence[str],
-    *,
-    dtype: Any = None,
-    elements: st.SearchStrategy[Ex] | None = None,
-    fill: st.SearchStrategy[Ex] | None = None,
-    unique: bool = False,
-) -> list[column[Ex]]:
-    """A convenience function for producing a list of :class:`column` objects
-    of the same general shape.
-
-    The names_or_number argument is either a sequence of values, the
-    elements of which will be used as the name for individual column
-    objects, or a number, in which case that many unnamed columns will
-    be created. All other arguments are passed through verbatim to
-    create the columns.
-    """
-    if isinstance(names_or_number, (int, float)):
-        names: list[int | str | None] = [None] * names_or_number
-    else:
-        names = list(names_or_number)
-    return [
-        column(name=n, dtype=dtype, elements=elements, fill=fill, unique=unique)
-        for n in names
-    ]
 
 
 @defines_strategy()
@@ -759,3 +665,97 @@ def data_frames(
             return result
 
         return assign_rows()
+
+
+class ValueIndexStrategy(st.SearchStrategy):
+    def __init__(self, elements, dtype, min_size, max_size, unique, name):
+        super().__init__()
+        self.elements = elements
+        self.dtype = dtype
+        self.min_size = min_size
+        self.max_size = max_size
+        self.unique = unique
+        self.name = name
+
+    def do_draw(self, data):
+        result = []
+        seen = set()
+
+        iterator = cu.many(
+            data,
+            min_size=self.min_size,
+            max_size=self.max_size,
+            average_size=(self.min_size + self.max_size) / 2,
+        )
+
+        while iterator.more():
+            elt = data.draw(self.elements)
+
+            if self.unique:
+                if elt in seen:
+                    iterator.reject()
+                    continue
+                seen.add(elt)
+            result.append(elt)
+
+        dtype = infer_dtype_if_necessary(
+            dtype=self.dtype, values=result, elements=self.elements, draw=data.draw
+        )
+        return pandas.Index(
+            result, dtype=dtype, tupleize_cols=False, name=data.draw(self.name)
+        )
+
+
+DEFAULT_MAX_SIZE = 10
+
+
+@dataclass(slots=True, frozen=False)
+class column(Generic[Ex]):
+    """Data object for describing a column in a DataFrame.
+
+    Arguments:
+
+    * name: the column name, or None to default to the column position. Must
+      be hashable, but can otherwise be any value supported as a pandas column
+      name.
+    * elements: the strategy for generating values in this column, or None
+      to infer it from the dtype.
+    * dtype: the dtype of the column, or None to infer it from the element
+      strategy. At least one of dtype or elements must be provided.
+    * fill: A default value for elements of the column. See
+      :func:`~hypothesis.extra.numpy.arrays` for a full explanation.
+    * unique: If all values in this column should be distinct.
+    """
+
+    name: str | int | None = None
+    elements: st.SearchStrategy[Ex] | None = None
+    dtype: Any = None
+    fill: st.SearchStrategy[Ex] | None = None
+    unique: bool = False
+
+
+def columns(
+    names_or_number: int | Sequence[str],
+    *,
+    dtype: Any = None,
+    elements: st.SearchStrategy[Ex] | None = None,
+    fill: st.SearchStrategy[Ex] | None = None,
+    unique: bool = False,
+) -> list[column[Ex]]:
+    """A convenience function for producing a list of :class:`column` objects
+    of the same general shape.
+
+    The names_or_number argument is either a sequence of values, the
+    elements of which will be used as the name for individual column
+    objects, or a number, in which case that many unnamed columns will
+    be created. All other arguments are passed through verbatim to
+    create the columns.
+    """
+    if isinstance(names_or_number, (int, float)):
+        names: list[int | str | None] = [None] * names_or_number
+    else:
+        names = list(names_or_number)
+    return [
+        column(name=n, dtype=dtype, elements=elements, fill=fill, unique=unique)
+        for n in names
+    ]
