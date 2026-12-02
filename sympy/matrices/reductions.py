@@ -184,6 +184,35 @@ def _echelon_form(M: Tmat,
         with_pivots: bool = False,
     ) -> Tmat | tuple[Tmat, tuple[int]]: ...
 
+
+@overload
+def _rref(
+        M: Tmat,
+        iszerofunc: Callable[[Expr], bool | None] = _iszero,
+        simplify: bool | Callable[[Expr], Expr] = False,
+        *,
+        pivots: Literal[False],
+        normalize_last: bool = True,
+        ) -> Tmat: ...
+@overload
+def _rref(
+        M: Tmat,
+        iszerofunc: Callable[[Expr], bool | None] = _iszero,
+        simplify: bool | Callable[[Expr], Expr] = False,
+        *,
+        pivots: Literal[True] = True,
+        normalize_last: bool = True,
+    ) -> tuple[Tmat, tuple[int]]: ...
+@overload
+def _rref(
+        M: Tmat,
+        iszerofunc: Callable[[Expr], bool | None] = _iszero,
+        simplify: bool | Callable[[Expr], Expr] = False,
+        *,
+        pivots: bool = True,
+        normalize_last: bool = True,
+    ) -> Tmat | tuple[Tmat, tuple[int]]: ...
+
 def _echelon_form(M: Tmat,
         iszerofunc: Callable[[Expr], bool | None] = _iszero,
         simplify: bool | Callable[[Expr], Expr] = False,
@@ -332,35 +361,6 @@ def _rref_dm(dM):
     M_rref = dM_rref.to_Matrix()
 
     return M_rref, pivots
-
-
-@overload
-def _rref(
-        M: Tmat,
-        iszerofunc: Callable[[Expr], bool | None] = _iszero,
-        simplify: bool | Callable[[Expr], Expr] = False,
-        *,
-        pivots: Literal[False],
-        normalize_last: bool = True,
-        ) -> Tmat: ...
-@overload
-def _rref(
-        M: Tmat,
-        iszerofunc: Callable[[Expr], bool | None] = _iszero,
-        simplify: bool | Callable[[Expr], Expr] = False,
-        *,
-        pivots: Literal[True] = True,
-        normalize_last: bool = True,
-    ) -> tuple[Tmat, tuple[int]]: ...
-@overload
-def _rref(
-        M: Tmat,
-        iszerofunc: Callable[[Expr], bool | None] = _iszero,
-        simplify: bool | Callable[[Expr], Expr] = False,
-        *,
-        pivots: bool = True,
-        normalize_last: bool = True,
-    ) -> Tmat | tuple[Tmat, tuple[int]]: ...
 
 def _rref(
         M: Tmat,
