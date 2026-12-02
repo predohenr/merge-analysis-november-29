@@ -101,7 +101,7 @@ async function buildPackageJson({ packageConfig, file }) {
         "node -e \"assert.equal(require('.').version, require('..').version)\"",
     },
     dependencies: {
-      // Add `^` here, so we don't need release Prettier user can still update CLI
+      // Add `^` here, so we don't need release Prettier user can still update CLI,
       "@prettier/cli": `^${packageJson.dependencies["@prettier/cli"]}`,
     },
   };
