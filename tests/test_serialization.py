@@ -35,6 +35,107 @@ class TestFieldSerialization:
     def user(self):
         return User("Foo", email="foo@bar.com", age=42)
 
+    @pytest.mark.parametrize("fmt", ["rfc", "rfc822"])
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (dt.datetime(2013, 11, 10, 1, 23, 45), "Sun, 10 Nov 2013 01:23:45 -0000"),
+            (
+                dt.datetime(2013, 11, 10, 1, 23, 45, tzinfo=dt.timezone.utc),
+                "Sun, 10 Nov 2013 01:23:45 +0000",
+            ),
+            (
+                dt.datetime(2013, 11, 10, 1, 23, 45, tzinfo=central),
+                "Sun, 10 Nov 2013 01:23:45 -0600",
+            ),
+        ],
+    )
+    def test_datetime_field_rfc822(self, fmt, value, expected):
+        field = fields.DateTime(format=fmt)
+        assert field.serialize("d", {"d": value}) == expected
+
+    @pytest.mark.parametrize(
+        ("fmt", "value", "expected"),
+        [
+            ("timestamp", dt.datetime(1970, 1, 1), 0),
+            ("timestamp", dt.datetime(2013, 11, 10, 0, 23, 45), 1384043025),
+            (
+                "timestamp",
+                dt.datetime(2013, 11, 10, 0, 23, 45, tzinfo=dt.timezone.utc),
+                1384043025,
+            ),
+            (
+                "timestamp",
+                dt.datetime(2013, 11, 10, 0, 23, 45, tzinfo=central),
+                1384064625,
+            ),
+            ("timestamp_ms", dt.datetime(2013, 11, 10, 0, 23, 45), 1384043025000),
+            (
+                "timestamp_ms",
+                dt.datetime(2013, 11, 10, 0, 23, 45, tzinfo=dt.timezone.utc),
+                1384043025000,
+            ),
+            (
+                "timestamp_ms",
+                dt.datetime(2013, 11, 10, 0, 23, 45, tzinfo=central),
+                1384064625000,
+            ),
+        ],
+    )
+    def test_datetime_field_timestamp(self, fmt, value, expected):
+        field = fields.DateTime(format=fmt)
+        assert field.serialize("d", {"d": value}) == expected
+
+    @pytest.mark.parametrize("fmt", ["iso", "iso8601", None])
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (dt.datetime(2013, 11, 10, 1, 23, 45), "2013-11-10T01:23:45"),
+            (
+                dt.datetime(2013, 11, 10, 1, 23, 45, 123456, tzinfo=dt.timezone.utc),
+                "2013-11-10T01:23:45.123456+00:00",
+            ),
+            (
+                dt.datetime(2013, 11, 10, 1, 23, 45, tzinfo=dt.timezone.utc),
+                "2013-11-10T01:23:45+00:00",
+            ),
+            (
+                dt.datetime(2013, 11, 10, 1, 23, 45, tzinfo=central),
+                "2013-11-10T01:23:45-06:00",
+            ),
+        ],
+    )
+    def test_datetime_field_iso8601(self, fmt, value, expected):
+        if fmt is None:
+            # Test default is ISO
+            field = fields.DateTime()
+        else:
+            field = fields.DateTime(format=fmt)
+        assert field.serialize("d", {"d": value}) == expected
+
+    @pytest.mark.parametrize("fmt", ["iso", "iso8601", None])
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (dt.time(1, 23, 45), "01:23:45"),
+            (dt.time(1, 23, 45, 123000), "01:23:45.123000"),
+            (dt.time(1, 23, 45, 123456), "01:23:45.123456"),
+        ],
+    )
+    def test_time_field_iso8601(self, fmt, value, expected):
+        if fmt is None:
+            # Test default is ISO
+            field = fields.Time()
+        else:
+            field = fields.Time(format=fmt)
+        assert field.serialize("d", {"d": value}) == expected
+
+    @pytest.mark.parametrize("FieldClass", ALL_FIELDS)
+    def test_all_fields_serialize_none_to_none(self, FieldClass):
+        field = FieldClass(allow_none=True)
+        res = field.serialize("foo", {"foo": None})
+        assert res is None
+
     def test_function_field_passed_func(self, user):
         field = fields.Function(lambda obj: obj.name.upper())
         assert "FOO" == field.serialize("key", user)
@@ -516,84 +617,6 @@ class TestFieldSerialization:
             "Years": 999,
         }
 
-    @pytest.mark.parametrize("fmt", ["rfc", "rfc822"])
-    @pytest.mark.parametrize(
-        ("value", "expected"),
-        [
-            (dt.datetime(2013, 11, 10, 1, 23, 45), "Sun, 10 Nov 2013 01:23:45 -0000"),
-            (
-                dt.datetime(2013, 11, 10, 1, 23, 45, tzinfo=dt.timezone.utc),
-                "Sun, 10 Nov 2013 01:23:45 +0000",
-            ),
-            (
-                dt.datetime(2013, 11, 10, 1, 23, 45, tzinfo=central),
-                "Sun, 10 Nov 2013 01:23:45 -0600",
-            ),
-        ],
-    )
-    def test_datetime_field_rfc822(self, fmt, value, expected):
-        field = fields.DateTime(format=fmt)
-        assert field.serialize("d", {"d": value}) == expected
-
-    @pytest.mark.parametrize(
-        ("fmt", "value", "expected"),
-        [
-            ("timestamp", dt.datetime(1970, 1, 1), 0),
-            ("timestamp", dt.datetime(2013, 11, 10, 0, 23, 45), 1384043025),
-            (
-                "timestamp",
-                dt.datetime(2013, 11, 10, 0, 23, 45, tzinfo=dt.timezone.utc),
-                1384043025,
-            ),
-            (
-                "timestamp",
-                dt.datetime(2013, 11, 10, 0, 23, 45, tzinfo=central),
-                1384064625,
-            ),
-            ("timestamp_ms", dt.datetime(2013, 11, 10, 0, 23, 45), 1384043025000),
-            (
-                "timestamp_ms",
-                dt.datetime(2013, 11, 10, 0, 23, 45, tzinfo=dt.timezone.utc),
-                1384043025000,
-            ),
-            (
-                "timestamp_ms",
-                dt.datetime(2013, 11, 10, 0, 23, 45, tzinfo=central),
-                1384064625000,
-            ),
-        ],
-    )
-    def test_datetime_field_timestamp(self, fmt, value, expected):
-        field = fields.DateTime(format=fmt)
-        assert field.serialize("d", {"d": value}) == expected
-
-    @pytest.mark.parametrize("fmt", ["iso", "iso8601", None])
-    @pytest.mark.parametrize(
-        ("value", "expected"),
-        [
-            (dt.datetime(2013, 11, 10, 1, 23, 45), "2013-11-10T01:23:45"),
-            (
-                dt.datetime(2013, 11, 10, 1, 23, 45, 123456, tzinfo=dt.timezone.utc),
-                "2013-11-10T01:23:45.123456+00:00",
-            ),
-            (
-                dt.datetime(2013, 11, 10, 1, 23, 45, tzinfo=dt.timezone.utc),
-                "2013-11-10T01:23:45+00:00",
-            ),
-            (
-                dt.datetime(2013, 11, 10, 1, 23, 45, tzinfo=central),
-                "2013-11-10T01:23:45-06:00",
-            ),
-        ],
-    )
-    def test_datetime_field_iso8601(self, fmt, value, expected):
-        if fmt is None:
-            # Test default is ISO
-            field = fields.DateTime()
-        else:
-            field = fields.DateTime(format=fmt)
-        assert field.serialize("d", {"d": value}) == expected
-
     def test_datetime_field_format(self, user):
         format = "%Y-%m-%d"
         field = fields.DateTime(format=format)
@@ -618,23 +641,6 @@ class TestFieldSerialization:
 
         user.time_registered = None
         assert field.serialize("time_registered", user) is None
-
-    @pytest.mark.parametrize("fmt", ["iso", "iso8601", None])
-    @pytest.mark.parametrize(
-        ("value", "expected"),
-        [
-            (dt.time(1, 23, 45), "01:23:45"),
-            (dt.time(1, 23, 45, 123000), "01:23:45.123000"),
-            (dt.time(1, 23, 45, 123456), "01:23:45.123456"),
-        ],
-    )
-    def test_time_field_iso8601(self, fmt, value, expected):
-        if fmt is None:
-            # Test default is ISO
-            field = fields.Time()
-        else:
-            field = fields.Time(format=fmt)
-        assert field.serialize("d", {"d": value}) == expected
 
     def test_time_field_format(self, user):
         fmt = "%H:%M:%S"
@@ -909,12 +915,6 @@ class TestFieldSerialization:
 
         s = MiniUserSchema()
         assert s.dump({})["name"] == "bill"
-
-    @pytest.mark.parametrize("FieldClass", ALL_FIELDS)
-    def test_all_fields_serialize_none_to_none(self, FieldClass):
-        field = FieldClass(allow_none=True)
-        res = field.serialize("foo", {"foo": None})
-        assert res is None
 
 
 class TestSchemaSerialization:
