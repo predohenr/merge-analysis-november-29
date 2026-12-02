@@ -55,6 +55,44 @@ def assume(condition: Literal[False] | None) -> NoReturn: ...
 def assume(condition: object) -> Literal[True]: ...
 
 
+@contextmanager
+def deprecate_random_in_strategy(fmt, *args):
+    from hypothesis.internal import entropy
+
+    state_before = random.getstate()
+    yield
+    state_after = random.getstate()
+    if (
+        # there is a threading race condition here with deterministic_PRNG. Say
+        # we have two threads 1 and 2. We start in global random state A, and
+        # deterministic_PRNG sets to global random state B (which is constant across
+        # threads since we seed to 0 unconditionally). Then we might have state
+        # transitions:
+        #
+        #  [1]        [2]
+        # A -> B                           deterministic_PRNG().__enter__
+        #            B ->B                 deterministic_PRNG().__enter__
+        #            state_before = B      deprecate_random_in_strategy.__enter__
+        # B -> A                           deterministic_PRNG().__exit__
+        #            state_after  = A      deprecate_random_in_strategy.__exit__
+        #
+        # where state_before != state_after because a different thread has reset
+        # the global random state.
+        #
+        # To fix this, we track the known random states set by deterministic_PRNG,
+        # and will not note a deprecation if it matches one of those.
+        state_after != state_before
+        and hash(state_after) not in entropy._known_random_state_hashes
+    ):
+        note_deprecation(
+            "Do not use the `random` module inside strategies; instead "
+            "consider `st.randoms()`, `st.sampled_from()`, etc.  " + fmt.format(*args),
+            since="2024-02-05",
+            has_codemod=False,
+            stacklevel=1,
+        )
+
+
 def assume(condition: object) -> Literal[True]:
     """Calling ``assume`` is like an :ref:`assert <python:assert>` that marks
     the example as bad, rather than failing the test.
@@ -97,44 +135,6 @@ def current_build_context() -> "BuildContext":
     if context is None:
         raise InvalidArgument("No build context registered")
     return context
-
-
-@contextmanager
-def deprecate_random_in_strategy(fmt, *args):
-    from hypothesis.internal import entropy
-
-    state_before = random.getstate()
-    yield
-    state_after = random.getstate()
-    if (
-        # there is a threading race condition here with deterministic_PRNG. Say
-        # we have two threads 1 and 2. We start in global random state A, and
-        # deterministic_PRNG sets to global random state B (which is constant across
-        # threads since we seed to 0 unconditionally). Then we might have state
-        # transitions:
-        #
-        #  [1]        [2]
-        # A -> B                           deterministic_PRNG().__enter__
-        #            B ->B                 deterministic_PRNG().__enter__
-        #            state_before = B      deprecate_random_in_strategy.__enter__
-        # B -> A                           deterministic_PRNG().__exit__
-        #            state_after  = A      deprecate_random_in_strategy.__exit__
-        #
-        # where state_before != state_after because a different thread has reset
-        # the global random state.
-        #
-        # To fix this, we track the known random states set by deterministic_PRNG,
-        # and will not note a deprecation if it matches one of those.
-        state_after != state_before
-        and hash(state_after) not in entropy._known_random_state_hashes
-    ):
-        note_deprecation(
-            "Do not use the `random` module inside strategies; instead "
-            "consider `st.randoms()`, `st.sampled_from()`, etc.  " + fmt.format(*args),
-            since="2024-02-05",
-            has_codemod=False,
-            stacklevel=1,
-        )
 
 
 class BuildContext:
