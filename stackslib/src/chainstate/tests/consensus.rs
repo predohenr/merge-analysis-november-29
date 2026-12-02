@@ -1196,7 +1196,7 @@ fn test_successfully_deploy_and_call() {
 /// Example of using the `contract_deploy_consensus_test!` macro
 /// Deploys a contract to all epoch, for each Clarity version
 #[test]
-fn test_successfully_deploy() {
+fn test_succesfully_deploy() {
     contract_deploy_consensus_test!(
         contract_name: "foo_contract",
         contract_code: FOO_CONTRACT,
