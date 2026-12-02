@@ -393,6 +393,39 @@ class Repository:
     def id_str(self):
         return bin_to_hex(self.id)
 
+    @property
+    def chunks(self):
+        """ChunkIndex mapping every known chunk id to its pack location.
+
+        This property is the single owner of the in-memory index: get() resolves
+        pack locations through it, PackWriter updates it, and the Cache reads it
+        from here rather than building its own.  Built lazily on first access and
+        persisted back to the repo cache at close().
+        """
+        if self._chunks is None:
+            from .cache import build_chunkindex_from_repo
+
+            self._chunks = build_chunkindex_from_repo(self)
+        return self._chunks
+
+    @chunks.setter
+    def chunks(self, value):
+        # The index is normally built lazily; this setter exists for the few callers
+        # that must install a specific index (e.g. wiping the cache, or restoring an
+        # index captured before close()).  To drop a stale index so it rebuilds, do not
+        # assign None here -- call invalidate_chunk_index() instead.
+        self._chunks = value
+
+    @property
+    def is_chunk_index_loaded(self):
+        """Whether the in-memory chunk index has been built/loaded this session.
+
+        Lets the few flag-style checks ask "is it loaded?" without going through the
+        .chunks property (which would build it on demand).  self._chunks should not be
+        read directly elsewhere; use .chunks for the index or this for the loaded flag.
+        """
+        return self._chunks is not None
+
     def create(self):
         """Create a new empty repository"""
         try:
@@ -503,29 +536,6 @@ class Repository:
         self._pack_writer = PackWriter(self.store, repository=self)
         self.opened = True
 
-    @property
-    def chunks(self):
-        """ChunkIndex mapping every known chunk id to its pack location.
-
-        This property is the single owner of the in-memory index: get() resolves
-        pack locations through it, PackWriter updates it, and the Cache reads it
-        from here rather than building its own.  Built lazily on first access and
-        persisted back to the repo cache at close().
-        """
-        if self._chunks is None:
-            from .cache import build_chunkindex_from_repo
-
-            self._chunks = build_chunkindex_from_repo(self)
-        return self._chunks
-
-    @chunks.setter
-    def chunks(self, value):
-        # The index is normally built lazily; this setter exists for the few callers
-        # that must install a specific index (e.g. wiping the cache, or restoring an
-        # index captured before close()).  To drop a stale index so it rebuilds, do not
-        # assign None here -- call invalidate_chunk_index() instead.
-        self._chunks = value
-
     def invalidate_chunk_index(self):
         """Drop the in-memory chunk index so close() will not persist a stale copy.
 
@@ -534,16 +544,6 @@ class Repository:
         reads the index through this Repository, so it follows automatically.
         """
         self._chunks = None
-
-    @property
-    def is_chunk_index_loaded(self):
-        """Whether the in-memory chunk index has been built/loaded this session.
-
-        Lets the few flag-style checks ask "is it loaded?" without going through the
-        .chunks property (which would build it on demand).  self._chunks should not be
-        read directly elsewhere; use .chunks for the index or this for the loaded flag.
-        """
-        return self._chunks is not None
 
     def flush(self):
         """Flush any buffered pack writer chunks."""
