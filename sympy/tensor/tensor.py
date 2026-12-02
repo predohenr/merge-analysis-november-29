@@ -96,6 +96,441 @@ def deprecate_call():
     )
 
 
+def components_canon_args(components):
+    numtyp = []
+    prev = None
+    for t in components:
+        if t == prev:
+            numtyp[-1][1] += 1
+        else:
+            prev = t
+            numtyp.append([prev, 1])
+    v = []
+    for h, n in numtyp:
+        if h.comm in (0, 1):
+            comm = h.comm
+        else:
+            comm = TensorManager.get_comm(h.comm, h.comm)
+        v.append((h.symmetry.base, h.symmetry.generators, n, comm))
+    return v
+
+
+def tensor_indices(s, typ):
+    """
+    Returns list of tensor indices given their names and their types.
+
+    Parameters
+    ==========
+
+    s : string of comma separated names of indices
+
+    typ : ``TensorIndexType`` of the indices
+
+    Examples
+    ========
+
+    >>> from sympy.tensor.tensor import TensorIndexType, tensor_indices
+    >>> Lorentz = TensorIndexType('Lorentz', dummy_name='L')
+    >>> a, b, c, d = tensor_indices('a,b,c,d', Lorentz)
+    """
+    if isinstance(s, str):
+        a = [x.name for x in symbols(s, seq=True)]
+    else:
+        raise ValueError('expecting a string')
+
+    tilist = [TensorIndex(i, typ) for i in a]
+    if len(tilist) == 1:
+        return tilist[0]
+    return tilist
+
+
+@deprecated(
+    """
+    The tensorsymmetry() function is deprecated. Use the TensorSymmetry
+    constructor instead.
+    """,
+    deprecated_since_version="1.5",
+    active_deprecations_target="deprecated-tensorsymmetry",
+)
+def tensorsymmetry(*args):
+    """
+    Returns a ``TensorSymmetry`` object. This method is deprecated, use
+    ``TensorSymmetry.direct_product()`` or ``.riemann()`` instead.
+
+    Explanation
+    ===========
+
+    One can represent a tensor with any monoterm slot symmetry group
+    using a BSGS.
+
+    ``args`` can be a BSGS
+    ``args[0]``    base
+    ``args[1]``    sgs
+
+    Usually tensors are in (direct products of) representations
+    of the symmetric group;
+    ``args`` can be a list of lists representing the shapes of Young tableaux
+
+    Notes
+    =====
+
+    For instance:
+    ``[[1]]``       vector
+    ``[[1]*n]``     symmetric tensor of rank ``n``
+    ``[[n]]``       antisymmetric tensor of rank ``n``
+    ``[[2, 2]]``    monoterm slot symmetry of the Riemann tensor
+    ``[[1],[1]]``   vector*vector
+    ``[[2],[1],[1]`` (antisymmetric tensor)*vector*vector
+
+    Notice that with the shape ``[2, 2]`` we associate only the monoterm
+    symmetries of the Riemann tensor; this is an abuse of notation,
+    since the shape ``[2, 2]`` corresponds usually to the irreducible
+    representation characterized by the monoterm symmetries and by the
+    cyclic symmetry.
+    """
+    from sympy.combinatorics import Permutation
+
+    def tableau2bsgs(a):
+        if len(a) == 1:
+            # antisymmetric vector
+            n = a[0]
+            bsgs = get_symmetric_group_sgs(n, 1)
+        else:
+            if all(x == 1 for x in a):
+                # symmetric vector
+                n = len(a)
+                bsgs = get_symmetric_group_sgs(n)
+            elif a == [2, 2]:
+                bsgs = riemann_bsgs
+            else:
+                raise NotImplementedError
+        return bsgs
+
+    if not args:
+        return TensorSymmetry(Tuple(), Tuple(Permutation(1)))
+
+    if len(args) == 2 and isinstance(args[1][0], Permutation):
+        return TensorSymmetry(args)
+    base, sgs = tableau2bsgs(args[0])
+    for a in args[1:]:
+        basex, sgsx = tableau2bsgs(a)
+        base, sgs = bsgs_direct_product(base, sgs, basex, sgsx)
+    return TensorSymmetry(Tuple(base, sgs))
+
+
+@deprecated(
+    """
+    The tensorhead() function is deprecated. Use tensor_heads() instead.
+    """,
+    deprecated_since_version="1.5",
+    active_deprecations_target="deprecated-tensorhead",
+)
+def tensorhead(name, typ, sym=None, comm=0):
+    """
+    Function generating tensorhead(s). This method is deprecated,
+    use TensorHead constructor or tensor_heads() instead.
+
+    Parameters
+    ==========
+
+    name : name or sequence of names (as in ``symbols``)
+
+    typ :  index types
+
+    sym :  same as ``*args`` in ``tensorsymmetry``
+
+    comm : commutation group number
+    see ``_TensorManager.set_comm``
+    """
+    if sym is None:
+        sym = [[1] for i in range(len(typ))]
+    with ignore_warnings(SymPyDeprecationWarning):
+        sym = tensorsymmetry(*sym)
+    return TensorHead(name, typ, sym, comm)
+
+
+def tensor_heads(s, index_types, symmetry=None, comm=0):
+    """
+    Returns a sequence of TensorHeads from a string `s`
+    """
+    if isinstance(s, str):
+        names = [x.name for x in symbols(s, seq=True)]
+    else:
+        raise ValueError('expecting a string')
+
+    thlist = [TensorHead(name, index_types, symmetry, comm) for name in names]
+    if len(thlist) == 1:
+        return thlist[0]
+    return thlist
+
+
+def canon_bp(p):
+    """
+    Butler-Portugal canonicalization. See ``tensor_can.py`` from the
+    combinatorics module for the details.
+    """
+    if isinstance(p, TensExpr):
+        return p.canon_bp()
+    return p
+
+
+def tensor_mul(*a):
+    """
+    product of tensors
+    """
+    if not a:
+        return TensMul.from_data(S.One, [], [], [])
+    t = a[0]
+    for tx in a[1:]:
+        t = t*tx
+    return t
+
+
+def riemann_cyclic_replace(t_r):
+    """
+    replace Riemann tensor with an equivalent expression
+
+    ``R(m,n,p,q) -> 2/3*R(m,n,p,q) - 1/3*R(m,q,n,p) + 1/3*R(m,p,n,q)``
+
+    """
+    free = sorted(t_r.free, key=lambda x: x[1])
+    m, n, p, q = [x[0] for x in free]
+    t0 = t_r*Rational(2, 3)
+    t1 = -t_r.substitute_indices((m,m),(n,q),(p,n),(q,p))*Rational(1, 3)
+    t2 = t_r.substitute_indices((m,m),(n,p),(p,n),(q,q))*Rational(1, 3)
+    t3 = t0 + t1 + t2
+    return t3
+
+def riemann_cyclic(t2):
+    """
+    Replace each Riemann tensor with an equivalent expression
+    satisfying the cyclic identity.
+
+    This trick is discussed in the reference guide to Cadabra.
+
+    Examples
+    ========
+
+    >>> from sympy.tensor.tensor import TensorIndexType, tensor_indices, TensorHead, riemann_cyclic, TensorSymmetry
+    >>> Lorentz = TensorIndexType('Lorentz', dummy_name='L')
+    >>> i, j, k, l = tensor_indices('i,j,k,l', Lorentz)
+    >>> R = TensorHead('R', [Lorentz]*4, TensorSymmetry.riemann())
+    >>> t = R(i,j,k,l)*(R(-i,-j,-k,-l) - 2*R(-i,-k,-j,-l))
+    >>> riemann_cyclic(t)
+    0
+    """
+    t2 = t2.expand()
+    if isinstance(t2, (TensMul, Tensor)):
+        args = [t2]
+    else:
+        args = t2.args
+    a1 = [x.split() for x in args]
+    a2 = [[riemann_cyclic_replace(tx) for tx in y] for y in a1]
+    a3 = [tensor_mul(*v) for v in a2]
+    t3 = TensAdd(*a3).doit(deep=False)
+    if not t3:
+        return t3
+    else:
+        return canon_bp(t3)
+
+
+def get_lines(ex, index_type):
+    """
+    Returns ``(lines, traces, rest)`` for an index type,
+    where ``lines`` is the list of list of positions of a matrix line,
+    ``traces`` is the list of list of traced matrix lines,
+    ``rest`` is the rest of the elements of the tensor.
+    """
+    def _join_lines(a):
+        i = 0
+        while i < len(a):
+            x = a[i]
+            xend = x[-1]
+            xstart = x[0]
+            hit = True
+            while hit:
+                hit = False
+                for j in range(i + 1, len(a)):
+                    if j >= len(a):
+                        break
+                    if a[j][0] == xend:
+                        hit = True
+                        x.extend(a[j][1:])
+                        xend = x[-1]
+                        a.pop(j)
+                        continue
+                    if a[j][0] == xstart:
+                        hit = True
+                        a[i] = reversed(a[j][1:]) + x
+                        x = a[i]
+                        xstart = a[i][0]
+                        a.pop(j)
+                        continue
+                    if a[j][-1] == xend:
+                        hit = True
+                        x.extend(reversed(a[j][:-1]))
+                        xend = x[-1]
+                        a.pop(j)
+                        continue
+                    if a[j][-1] == xstart:
+                        hit = True
+                        a[i] = a[j][:-1] + x
+                        x = a[i]
+                        xstart = x[0]
+                        a.pop(j)
+                        continue
+            i += 1
+        return a
+
+    arguments = ex.args
+    dt = {}
+    for c in ex.args:
+        if not isinstance(c, TensExpr):
+            continue
+        if c in dt:
+            continue
+        index_types = c.index_types
+        a = []
+        for i in range(len(index_types)):
+            if index_types[i] is index_type:
+                a.append(i)
+        if len(a) > 2:
+            raise ValueError(f"at most two indices of type {index_type} allowed")
+        if len(a) == 2:
+            dt[c] = a
+    #dum = ex.dum
+    lines = []
+    traces = []
+    traces1 = []
+    #indices_to_args_pos = ex._get_indices_to_args_pos()
+    # TODO: add a dum_to_components_map ?
+    for p0, p1, c0, c1 in ex.dum_in_args:
+        if arguments[c0] not in dt:
+            continue
+        if c0 == c1:
+            traces.append([c0])
+            continue
+        ta0 = dt[arguments[c0]]
+        ta1 = dt[arguments[c1]]
+        if p0 not in ta0:
+            continue
+        if ta0.index(p0) == ta1.index(p1):
+            # case gamma(i,s0,-s1) in c0, gamma(j,-s0,s2) in c1;
+            # to deal with this case one could add to the position
+            # a flag for transposition;
+            # one could write [(c0, False), (c1, True)]
+            raise NotImplementedError
+        # if p0 == ta0[1] then G in pos c0 is mult on the right by G in c1
+        # if p0 == ta0[0] then G in pos c1 is mult on the right by G in c0
+        ta0 = dt[arguments[c0]]
+        b0, b1 = (c0, c1) if p0 == ta0[1]  else (c1, c0)
+        lines1 = lines.copy()
+        for line in lines:
+            if line[-1] == b0:
+                if line[0] == b1:
+                    n = line.index(min(line))
+                    traces1.append(line)
+                    traces.append(line[n:] + line[:n])
+                else:
+                    line.append(b1)
+                break
+            elif line[0] == b1:
+                line.insert(0, b0)
+                break
+        else:
+            lines1.append([b0, b1])
+
+        lines = [x for x in lines1 if x not in traces1]
+        lines = _join_lines(lines)
+    rest = []
+    for line in lines:
+        for y in line:
+            rest.append(y)
+    for line in traces:
+        for y in line:
+            rest.append(y)
+    rest = [x for x in range(len(arguments)) if x not in rest]
+
+    return lines, traces, rest
+
+
+def get_free_indices(t):
+    if not isinstance(t, TensExpr):
+        return ()
+    return t.get_free_indices()
+
+
+def get_indices(t):
+    if not isinstance(t, TensExpr):
+        return ()
+    return t.get_indices()
+
+def get_dummy_indices(t):
+    if not isinstance(t, TensExpr):
+        return ()
+    inds = t.get_indices()
+    free = t.get_free_indices()
+    return [i for i in inds if i not in free]
+
+def get_index_structure(t):
+    if isinstance(t, TensExpr):
+        return t._index_structure
+    return _IndexStructure([], [], [], [])
+
+
+def get_coeff(t):
+    if isinstance(t, Tensor):
+        return S.One
+    if isinstance(t, TensMul):
+        return t.coeff
+    if isinstance(t, TensExpr):
+        raise ValueError("no coefficient associated to this tensor expression")
+    return t
+
+def contract_metric(t, g):
+    if isinstance(t, TensExpr):
+        return t.contract_metric(g)
+    return t
+
+def perm2tensor(t, g, is_canon_bp=False):
+    """
+    Returns the tensor corresponding to the permutation ``g``
+
+    For further details, see the method in ``TIDS`` with the same name.
+    """
+    if not isinstance(t, TensExpr):
+        return t
+    elif isinstance(t, (Tensor, TensMul)):
+        nim = get_index_structure(t).perm2tensor(g, is_canon_bp=is_canon_bp)
+        res = t._set_new_index_structure(nim, is_canon_bp=is_canon_bp)
+        if g[-1] != len(g) - 1:
+            return -res
+
+        return res
+    raise NotImplementedError()
+
+
+def substitute_indices(t, *index_tuples):
+    if not isinstance(t, TensExpr):
+        return t
+    return t.substitute_indices(*index_tuples)
+
+
+def _get_wilds(expr):
+    return list(expr.atoms(Wild, WildFunction, WildTensor, WildTensorIndex, WildTensorHead))
+
+
+def get_postprocessor(cls):
+    def _postprocessor(expr):
+        tens_class = {Mul: TensMul, Add: TensAdd}[cls]
+        if any(isinstance(a, TensExpr) for a in expr.args):
+            return tens_class(*expr.args)
+        else:
+            return expr
+
+    return _postprocessor
+
+
 class _IndexStructure(CantSympify):
     """
     This class handles the indices (free and dummy ones). It contains the
@@ -393,25 +828,6 @@ class _IndexStructure(CantSympify):
             dummies.append(a)
 
         return _af_new(g), dummies, msym
-
-
-def components_canon_args(components):
-    numtyp = []
-    prev = None
-    for t in components:
-        if t == prev:
-            numtyp[-1][1] += 1
-        else:
-            prev = t
-            numtyp.append([prev, 1])
-    v = []
-    for h, n in numtyp:
-        if h.comm in (0, 1):
-            comm = h.comm
-        else:
-            comm = TensorManager.get_comm(h.comm, h.comm)
-        v.append((h.symmetry.base, h.symmetry.generators, n, comm))
-    return v
 
 
 class _TensorDataLazyEvaluator(CantSympify):
@@ -1155,10 +1571,6 @@ class TensorIndexType(Basic):
     def __str__(self):
         return self.name
 
-    __repr__ = __str__
-
-    # Everything below this line is deprecated
-
     @property
     def data(self):
         deprecate_data()
@@ -1267,6 +1679,10 @@ class TensorIndexType(Basic):
         if delta in _tensor_data_substitution_dict:
             del _tensor_data_substitution_dict[delta]
 
+    __repr__ = __str__
+
+    # Everything below this line is deprecated
+
 
 class TensorIndex(Basic):
     """
@@ -1359,35 +1775,6 @@ class TensorIndex(Basic):
         t1 = TensorIndex(self.name, self.tensor_index_type,
                 (not self.is_up))
         return t1
-
-
-def tensor_indices(s, typ):
-    """
-    Returns list of tensor indices given their names and their types.
-
-    Parameters
-    ==========
-
-    s : string of comma separated names of indices
-
-    typ : ``TensorIndexType`` of the indices
-
-    Examples
-    ========
-
-    >>> from sympy.tensor.tensor import TensorIndexType, tensor_indices
-    >>> Lorentz = TensorIndexType('Lorentz', dummy_name='L')
-    >>> a, b, c, d = tensor_indices('a,b,c,d', Lorentz)
-    """
-    if isinstance(s, str):
-        a = [x.name for x in symbols(s, seq=True)]
-    else:
-        raise ValueError('expecting a string')
-
-    tilist = [TensorIndex(i, typ) for i in a]
-    if len(tilist) == 1:
-        return tilist[0]
-    return tilist
 
 
 class TensorSymmetry(Basic):
@@ -1521,80 +1908,6 @@ class TensorSymmetry(Basic):
         """
         return TensorSymmetry([], [Permutation(rank+1)])
 
-
-@deprecated(
-    """
-    The tensorsymmetry() function is deprecated. Use the TensorSymmetry
-    constructor instead.
-    """,
-    deprecated_since_version="1.5",
-    active_deprecations_target="deprecated-tensorsymmetry",
-)
-def tensorsymmetry(*args):
-    """
-    Returns a ``TensorSymmetry`` object. This method is deprecated, use
-    ``TensorSymmetry.direct_product()`` or ``.riemann()`` instead.
-
-    Explanation
-    ===========
-
-    One can represent a tensor with any monoterm slot symmetry group
-    using a BSGS.
-
-    ``args`` can be a BSGS
-    ``args[0]``    base
-    ``args[1]``    sgs
-
-    Usually tensors are in (direct products of) representations
-    of the symmetric group;
-    ``args`` can be a list of lists representing the shapes of Young tableaux
-
-    Notes
-    =====
-
-    For instance:
-    ``[[1]]``       vector
-    ``[[1]*n]``     symmetric tensor of rank ``n``
-    ``[[n]]``       antisymmetric tensor of rank ``n``
-    ``[[2, 2]]``    monoterm slot symmetry of the Riemann tensor
-    ``[[1],[1]]``   vector*vector
-    ``[[2],[1],[1]`` (antisymmetric tensor)*vector*vector
-
-    Notice that with the shape ``[2, 2]`` we associate only the monoterm
-    symmetries of the Riemann tensor; this is an abuse of notation,
-    since the shape ``[2, 2]`` corresponds usually to the irreducible
-    representation characterized by the monoterm symmetries and by the
-    cyclic symmetry.
-    """
-    from sympy.combinatorics import Permutation
-
-    def tableau2bsgs(a):
-        if len(a) == 1:
-            # antisymmetric vector
-            n = a[0]
-            bsgs = get_symmetric_group_sgs(n, 1)
-        else:
-            if all(x == 1 for x in a):
-                # symmetric vector
-                n = len(a)
-                bsgs = get_symmetric_group_sgs(n)
-            elif a == [2, 2]:
-                bsgs = riemann_bsgs
-            else:
-                raise NotImplementedError
-        return bsgs
-
-    if not args:
-        return TensorSymmetry(Tuple(), Tuple(Permutation(1)))
-
-    if len(args) == 2 and isinstance(args[1][0], Permutation):
-        return TensorSymmetry(args)
-    base, sgs = tableau2bsgs(args[0])
-    for a in args[1:]:
-        basex, sgsx = tableau2bsgs(a)
-        base, sgs = bsgs_direct_product(base, sgs, basex, sgsx)
-    return TensorSymmetry(Tuple(base, sgs))
-
 @deprecated(
     "TensorType is deprecated. Use tensor_heads() instead.",
     deprecated_since_version="1.5",
@@ -1660,37 +1973,6 @@ class TensorType(Basic):
             return TensorHead(names[0], self.index_types, self.symmetry, comm)
         else:
             return [TensorHead(name, self.index_types, self.symmetry, comm) for name in names]
-
-
-@deprecated(
-    """
-    The tensorhead() function is deprecated. Use tensor_heads() instead.
-    """,
-    deprecated_since_version="1.5",
-    active_deprecations_target="deprecated-tensorhead",
-)
-def tensorhead(name, typ, sym=None, comm=0):
-    """
-    Function generating tensorhead(s). This method is deprecated,
-    use TensorHead constructor or tensor_heads() instead.
-
-    Parameters
-    ==========
-
-    name : name or sequence of names (as in ``symbols``)
-
-    typ :  index types
-
-    sym :  same as ``*args`` in ``tensorsymmetry``
-
-    comm : commutation group number
-    see ``_TensorManager.set_comm``
-    """
-    if sym is None:
-        sym = [[1] for i in range(len(typ))]
-    with ignore_warnings(SymPyDeprecationWarning):
-        sym = tensorsymmetry(*sym)
-    return TensorHead(name, typ, sym, comm)
 
 
 class TensorHead(Basic):
@@ -1906,8 +2188,6 @@ class TensorHead(Basic):
         tensor = Tensor(self, updated_indices, **kw_args)
         return tensor.doit()
 
-    # Everything below this line is deprecated
-
     def __pow__(self, other):
         deprecate_data()
         with ignore_warnings(SymPyDeprecationWarning):
@@ -1966,20 +2246,7 @@ class TensorHead(Basic):
         if self in _tensor_data_substitution_dict:
             del _tensor_data_substitution_dict[self]
 
-
-def tensor_heads(s, index_types, symmetry=None, comm=0):
-    """
-    Returns a sequence of TensorHeads from a string `s`
-    """
-    if isinstance(s, str):
-        names = [x.name for x in symbols(s, seq=True)]
-    else:
-        raise ValueError('expecting a string')
-
-    thlist = [TensorHead(name, index_types, symmetry, comm) for name in names]
-    if len(thlist) == 1:
-        return thlist[0]
-    return thlist
+    # Everything below this line is deprecated
 
 
 class TensExpr(Expr, ABC):
@@ -5006,273 +5273,6 @@ class _WildTensExpr(Basic):
 
     def __rpow__(self, other):
         raise NotImplementedError
-
-
-def canon_bp(p):
-    """
-    Butler-Portugal canonicalization. See ``tensor_can.py`` from the
-    combinatorics module for the details.
-    """
-    if isinstance(p, TensExpr):
-        return p.canon_bp()
-    return p
-
-
-def tensor_mul(*a):
-    """
-    product of tensors
-    """
-    if not a:
-        return TensMul.from_data(S.One, [], [], [])
-    t = a[0]
-    for tx in a[1:]:
-        t = t*tx
-    return t
-
-
-def riemann_cyclic_replace(t_r):
-    """
-    replace Riemann tensor with an equivalent expression
-
-    ``R(m,n,p,q) -> 2/3*R(m,n,p,q) - 1/3*R(m,q,n,p) + 1/3*R(m,p,n,q)``
-
-    """
-    free = sorted(t_r.free, key=lambda x: x[1])
-    m, n, p, q = [x[0] for x in free]
-    t0 = t_r*Rational(2, 3)
-    t1 = -t_r.substitute_indices((m,m),(n,q),(p,n),(q,p))*Rational(1, 3)
-    t2 = t_r.substitute_indices((m,m),(n,p),(p,n),(q,q))*Rational(1, 3)
-    t3 = t0 + t1 + t2
-    return t3
-
-def riemann_cyclic(t2):
-    """
-    Replace each Riemann tensor with an equivalent expression
-    satisfying the cyclic identity.
-
-    This trick is discussed in the reference guide to Cadabra.
-
-    Examples
-    ========
-
-    >>> from sympy.tensor.tensor import TensorIndexType, tensor_indices, TensorHead, riemann_cyclic, TensorSymmetry
-    >>> Lorentz = TensorIndexType('Lorentz', dummy_name='L')
-    >>> i, j, k, l = tensor_indices('i,j,k,l', Lorentz)
-    >>> R = TensorHead('R', [Lorentz]*4, TensorSymmetry.riemann())
-    >>> t = R(i,j,k,l)*(R(-i,-j,-k,-l) - 2*R(-i,-k,-j,-l))
-    >>> riemann_cyclic(t)
-    0
-    """
-    t2 = t2.expand()
-    if isinstance(t2, (TensMul, Tensor)):
-        args = [t2]
-    else:
-        args = t2.args
-    a1 = [x.split() for x in args]
-    a2 = [[riemann_cyclic_replace(tx) for tx in y] for y in a1]
-    a3 = [tensor_mul(*v) for v in a2]
-    t3 = TensAdd(*a3).doit(deep=False)
-    if not t3:
-        return t3
-    else:
-        return canon_bp(t3)
-
-
-def get_lines(ex, index_type):
-    """
-    Returns ``(lines, traces, rest)`` for an index type,
-    where ``lines`` is the list of list of positions of a matrix line,
-    ``traces`` is the list of list of traced matrix lines,
-    ``rest`` is the rest of the elements of the tensor.
-    """
-    def _join_lines(a):
-        i = 0
-        while i < len(a):
-            x = a[i]
-            xend = x[-1]
-            xstart = x[0]
-            hit = True
-            while hit:
-                hit = False
-                for j in range(i + 1, len(a)):
-                    if j >= len(a):
-                        break
-                    if a[j][0] == xend:
-                        hit = True
-                        x.extend(a[j][1:])
-                        xend = x[-1]
-                        a.pop(j)
-                        continue
-                    if a[j][0] == xstart:
-                        hit = True
-                        a[i] = reversed(a[j][1:]) + x
-                        x = a[i]
-                        xstart = a[i][0]
-                        a.pop(j)
-                        continue
-                    if a[j][-1] == xend:
-                        hit = True
-                        x.extend(reversed(a[j][:-1]))
-                        xend = x[-1]
-                        a.pop(j)
-                        continue
-                    if a[j][-1] == xstart:
-                        hit = True
-                        a[i] = a[j][:-1] + x
-                        x = a[i]
-                        xstart = x[0]
-                        a.pop(j)
-                        continue
-            i += 1
-        return a
-
-    arguments = ex.args
-    dt = {}
-    for c in ex.args:
-        if not isinstance(c, TensExpr):
-            continue
-        if c in dt:
-            continue
-        index_types = c.index_types
-        a = []
-        for i in range(len(index_types)):
-            if index_types[i] is index_type:
-                a.append(i)
-        if len(a) > 2:
-            raise ValueError(f"at most two indices of type {index_type} allowed")
-        if len(a) == 2:
-            dt[c] = a
-    #dum = ex.dum
-    lines = []
-    traces = []
-    traces1 = []
-    #indices_to_args_pos = ex._get_indices_to_args_pos()
-    # TODO: add a dum_to_components_map ?
-    for p0, p1, c0, c1 in ex.dum_in_args:
-        if arguments[c0] not in dt:
-            continue
-        if c0 == c1:
-            traces.append([c0])
-            continue
-        ta0 = dt[arguments[c0]]
-        ta1 = dt[arguments[c1]]
-        if p0 not in ta0:
-            continue
-        if ta0.index(p0) == ta1.index(p1):
-            # case gamma(i,s0,-s1) in c0, gamma(j,-s0,s2) in c1;
-            # to deal with this case one could add to the position
-            # a flag for transposition;
-            # one could write [(c0, False), (c1, True)]
-            raise NotImplementedError
-        # if p0 == ta0[1] then G in pos c0 is mult on the right by G in c1
-        # if p0 == ta0[0] then G in pos c1 is mult on the right by G in c0
-        ta0 = dt[arguments[c0]]
-        b0, b1 = (c0, c1) if p0 == ta0[1]  else (c1, c0)
-        lines1 = lines.copy()
-        for line in lines:
-            if line[-1] == b0:
-                if line[0] == b1:
-                    n = line.index(min(line))
-                    traces1.append(line)
-                    traces.append(line[n:] + line[:n])
-                else:
-                    line.append(b1)
-                break
-            elif line[0] == b1:
-                line.insert(0, b0)
-                break
-        else:
-            lines1.append([b0, b1])
-
-        lines = [x for x in lines1 if x not in traces1]
-        lines = _join_lines(lines)
-    rest = []
-    for line in lines:
-        for y in line:
-            rest.append(y)
-    for line in traces:
-        for y in line:
-            rest.append(y)
-    rest = [x for x in range(len(arguments)) if x not in rest]
-
-    return lines, traces, rest
-
-
-def get_free_indices(t):
-    if not isinstance(t, TensExpr):
-        return ()
-    return t.get_free_indices()
-
-
-def get_indices(t):
-    if not isinstance(t, TensExpr):
-        return ()
-    return t.get_indices()
-
-def get_dummy_indices(t):
-    if not isinstance(t, TensExpr):
-        return ()
-    inds = t.get_indices()
-    free = t.get_free_indices()
-    return [i for i in inds if i not in free]
-
-def get_index_structure(t):
-    if isinstance(t, TensExpr):
-        return t._index_structure
-    return _IndexStructure([], [], [], [])
-
-
-def get_coeff(t):
-    if isinstance(t, Tensor):
-        return S.One
-    if isinstance(t, TensMul):
-        return t.coeff
-    if isinstance(t, TensExpr):
-        raise ValueError("no coefficient associated to this tensor expression")
-    return t
-
-def contract_metric(t, g):
-    if isinstance(t, TensExpr):
-        return t.contract_metric(g)
-    return t
-
-def perm2tensor(t, g, is_canon_bp=False):
-    """
-    Returns the tensor corresponding to the permutation ``g``
-
-    For further details, see the method in ``TIDS`` with the same name.
-    """
-    if not isinstance(t, TensExpr):
-        return t
-    elif isinstance(t, (Tensor, TensMul)):
-        nim = get_index_structure(t).perm2tensor(g, is_canon_bp=is_canon_bp)
-        res = t._set_new_index_structure(nim, is_canon_bp=is_canon_bp)
-        if g[-1] != len(g) - 1:
-            return -res
-
-        return res
-    raise NotImplementedError()
-
-
-def substitute_indices(t, *index_tuples):
-    if not isinstance(t, TensExpr):
-        return t
-    return t.substitute_indices(*index_tuples)
-
-
-def _get_wilds(expr):
-    return list(expr.atoms(Wild, WildFunction, WildTensor, WildTensorIndex, WildTensorHead))
-
-
-def get_postprocessor(cls):
-    def _postprocessor(expr):
-        tens_class = {Mul: TensMul, Add: TensAdd}[cls]
-        if any(isinstance(a, TensExpr) for a in expr.args):
-            return tens_class(*expr.args)
-        else:
-            return expr
-
-    return _postprocessor
 
 Basic._constructor_postprocessor_mapping[TensExpr] = {
     "Mul": [get_postprocessor(Mul)],
