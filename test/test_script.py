@@ -352,6 +352,13 @@ class ScriptParserTest(PicardTestCase):
         self.assertStartswith(docall, '<div id="test">w' + pre)
         self.assertEndswith(docall, post + 'somefuncy</div>\n')
 
+    @staticmethod
+    def test_optional_kwonly_parameters():
+        def func(a, *, optional_kwarg=1):
+            pass
+
+        register_script_function(func)
+
     def test_unknown_function(self):
         areg = r"^\d+:\d+:\$unknownfunction: Unknown function '\$unknownfunction'"
         with self.assertRaisesRegex(ScriptError, areg):
@@ -1425,13 +1432,6 @@ class ScriptParserTest(PicardTestCase):
 
         with self.assertRaises(TypeError, msg="Functions with required keyword-only parameters are not supported"):
             register_script_function(func)
-
-    @staticmethod
-    def test_optional_kwonly_parameters():
-        def func(a, *, optional_kwarg=1):
-            pass
-
-        register_script_function(func)
 
     def test_char_escape(self):
         self.assertScriptResultEquals(r"\n\t\$\%\(\)\,\\", "\n\t$%(),\\")
