@@ -153,48 +153,6 @@ def getColor(value, default=None):
     return toColor(value, default)  # Calling the reportlab function
 
 
-def getBorderStyle(value, default=None):
-    if value and (str(value).lower() not in {"none", "hidden"}):
-        return value
-    return default
-
-
-MM: float = cm / 10.0
-DPI96: float = 1.0 / 96.0 * inch
-
-ABSOLUTE_SIZE_TABLE: dict[str, float] = {
-    "1": 50.0 / 100.0,
-    "xx-small": 50.0 / 100.0,
-    "x-small": 50.0 / 100.0,
-    "2": 75.0 / 100.0,
-    "small": 75.0 / 100.0,
-    "3": 1.0,
-    "medium": 1.0,
-    "4": 125.0 / 100.0,
-    "large": 125.0 / 100.0,
-    "5": 150.0 / 100.0,
-    "x-large": 150.0 / 100.0,
-    "6": 175.0 / 100.0,
-    "xx-large": 175.0 / 100.0,
-    "7": 200.0 / 100.0,
-    "xxx-large": 200.0 / 100.0,
-}
-
-RELATIVE_SIZE_TABLE: dict[str, float] = {
-    "larger": 1.25,
-    "smaller": 0.75,
-    "+4": 200.0 / 100.0,
-    "+3": 175.0 / 100.0,
-    "+2": 150.0 / 100.0,
-    "+1": 125.0 / 100.0,
-    "-1": 75.0 / 100.0,
-    "-2": 50.0 / 100.0,
-    "-3": 25.0 / 100.0,
-}
-
-MIN_FONT_SIZE: float = 1.0
-
-
 @Memoized
 def getSize(
     value: str | float | list | tuple,
@@ -312,6 +270,59 @@ def getBox(box, pagesize):
     return getCoords(x, y, w, h, pagesize)
 
 
+@Memoized
+def getPos(position, pagesize):
+    """Pair of coordinates."""
+    position = str(position).split()
+    if len(position) != 2:
+        msg = "position not defined right way"
+        raise RuntimeError(msg)
+    x, y = (getSize(pos) for pos in position)
+    return getCoords(x, y, None, None, pagesize)
+
+
+def getBorderStyle(value, default=None):
+    if value and (str(value).lower() not in {"none", "hidden"}):
+        return value
+    return default
+
+
+MM: float = cm / 10.0
+DPI96: float = 1.0 / 96.0 * inch
+
+ABSOLUTE_SIZE_TABLE: dict[str, float] = {
+    "1": 50.0 / 100.0,
+    "xx-small": 50.0 / 100.0,
+    "x-small": 50.0 / 100.0,
+    "2": 75.0 / 100.0,
+    "small": 75.0 / 100.0,
+    "3": 1.0,
+    "medium": 1.0,
+    "4": 125.0 / 100.0,
+    "large": 125.0 / 100.0,
+    "5": 150.0 / 100.0,
+    "x-large": 150.0 / 100.0,
+    "6": 175.0 / 100.0,
+    "xx-large": 175.0 / 100.0,
+    "7": 200.0 / 100.0,
+    "xxx-large": 200.0 / 100.0,
+}
+
+RELATIVE_SIZE_TABLE: dict[str, float] = {
+    "larger": 1.25,
+    "smaller": 0.75,
+    "+4": 200.0 / 100.0,
+    "+3": 175.0 / 100.0,
+    "+2": 150.0 / 100.0,
+    "+1": 125.0 / 100.0,
+    "-1": 75.0 / 100.0,
+    "-2": 50.0 / 100.0,
+    "-3": 25.0 / 100.0,
+}
+
+MIN_FONT_SIZE: float = 1.0
+
+
 def getFrameDimensions(
     data, page_width: float, page_height: float
 ) -> tuple[float, float, float, float]:
@@ -351,17 +362,6 @@ def getFrameDimensions(
     width = page_width - (left + right)
     height = page_height - (top + bottom)
     return left, top, width, height
-
-
-@Memoized
-def getPos(position, pagesize):
-    """Pair of coordinates."""
-    position = str(position).split()
-    if len(position) != 2:
-        msg = "position not defined right way"
-        raise RuntimeError(msg)
-    x, y = (getSize(pos) for pos in position)
-    return getCoords(x, y, None, None, pagesize)
 
 
 def getBool(s):
