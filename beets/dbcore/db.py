@@ -330,28 +330,12 @@ class Model(ABC, Generic[D]):
         """Optional types for non-fixed (flexible and computed) fields."""
         return {}
 
-    _sorts: ClassVar[dict[str, type[FieldSort]]] = {}
-    """Optional named sort criteria. The keys are strings and the values
-    are subclasses of `Sort`.
-    """
-
     @cached_classproperty
     def _queries(cls) -> dict[str, FieldQueryType]:
         """Named queries that use a field-like `name:value` syntax but which
         do not relate to any specific field.
         """
         return {}
-
-    _always_dirty = False
-    """By default, fields only become "dirty" when their value actually
-    changes. Enabling this flag marks fields as dirty even when the new
-    value is the same as the old value (e.g., `o.f = o.f`).
-    """
-
-    _revision = -1
-    """A revision number from when the model was loaded from or written
-    to the database.
-    """
 
     @cached_classproperty
     def _relation(cls):
@@ -387,6 +371,87 @@ class Model(ABC, Generic[D]):
         """
         return self._check_db()
 
+    @classmethod
+    def _getters(cls: type[Model]):
+        """Return a mapping from field names to getter functions."""
+        # We could cache this if it becomes a performance problem to
+        # gather the getter mapping every time.
+        raise NotImplementedError()
+
+    @classmethod
+    def _awaken(
+        cls: type[AnyModel],
+        db: D | None = None,
+        fixed_values: dict[str, Any] = {},
+        flex_values: dict[str, Any] = {},
+    ) -> AnyModel:
+        """Create an object with values drawn from the database.
+
+        This is a performance optimization: the checks involved with
+        ordinary construction are bypassed.
+        """
+        obj = cls(db)
+
+        obj._values_fixed.init(fixed_values)
+        obj._values_flex.init(flex_values)
+
+        return obj
+
+    @classmethod
+    def _type(cls, key) -> types.Type:
+        """Get the type of a field, a `Type` instance.
+
+        If the field has no explicit type, it is given the base `Type`,
+        which does no conversion.
+
+        For models with a related model (e.g. Album <-> Item), fall back
+        to the related model's field and type definitions for fields not
+        defined on this model. This avoids descending into the sibling's
+        `_type` method to prevent infinite recursion between reciprocal
+        relations.
+        """
+        typ = cls._fields.get(key) or cls._types.get(key)
+        if typ is not None:
+            return typ
+        if cls._relation is not cls:
+            typ = cls._relation._fields.get(key) or cls._relation._types.get(
+                key
+            )
+            if typ is not None:
+                return typ
+        return types.DEFAULT
+
+    @classmethod
+    def all_keys(cls):
+        """Get a list of available keys for objects of this type.
+        Includes fixed and computed fields.
+        """
+        return list(cls._fields) + list(cls._getters().keys())
+
+    @classmethod
+    def _parse(cls, key, string: str) -> Any:
+        """Parse a string as a value for the given key."""
+        if not isinstance(string, str):
+            raise TypeError("_parse() argument must be a string")
+
+        return cls._type(key).parse(string)
+
+    _sorts: ClassVar[dict[str, type[FieldSort]]] = {}
+    """Optional named sort criteria. The keys are strings and the values
+    are subclasses of `Sort`.
+    """
+
+    _always_dirty = False
+    """By default, fields only become "dirty" when their value actually
+    changes. Enabling this flag marks fields as dirty even when the new
+    value is the same as the old value (e.g., `o.f = o.f`).
+    """
+
+    _revision = -1
+    """A revision number from when the model was loaded from or written
+    to the database.
+    """
+
     def get_fresh_from_db(self) -> Self:
         """Load this object from the database."""
         model_cls = self.__class__
@@ -394,13 +459,6 @@ class Model(ABC, Generic[D]):
             return obj
 
         raise NotFoundError(f"No matching {model_cls.__name__} found") from None
-
-    @classmethod
-    def _getters(cls: type[Model]):
-        """Return a mapping from field names to getter functions."""
-        # We could cache this if it becomes a performance problem to
-        # gather the getter mapping every time.
-        raise NotImplementedError()
 
     def _template_funcs(self) -> Mapping[str, Callable[[str], str]]:
         """Return a mapping from function names to text-transformer
@@ -423,25 +481,6 @@ class Model(ABC, Generic[D]):
         # Initial contents.
         self.update(values)
         self.clear_dirty()
-
-    @classmethod
-    def _awaken(
-        cls: type[AnyModel],
-        db: D | None = None,
-        fixed_values: dict[str, Any] = {},
-        flex_values: dict[str, Any] = {},
-    ) -> AnyModel:
-        """Create an object with values drawn from the database.
-
-        This is a performance optimization: the checks involved with
-        ordinary construction are bypassed.
-        """
-        obj = cls(db)
-
-        obj._values_fixed.init(fixed_values)
-        obj._values_flex.init(flex_values)
-
-        return obj
 
     def __repr__(self) -> str:
         return (
@@ -485,30 +524,6 @@ class Model(ABC, Generic[D]):
         return new
 
     # Essential field accessors.
-
-    @classmethod
-    def _type(cls, key) -> types.Type:
-        """Get the type of a field, a `Type` instance.
-
-        If the field has no explicit type, it is given the base `Type`,
-        which does no conversion.
-
-        For models with a related model (e.g. Album <-> Item), fall back
-        to the related model's field and type definitions for fields not
-        defined on this model. This avoids descending into the sibling's
-        `_type` method to prevent infinite recursion between reciprocal
-        relations.
-        """
-        typ = cls._fields.get(key) or cls._types.get(key)
-        if typ is not None:
-            return typ
-        if cls._relation is not cls:
-            typ = cls._relation._fields.get(key) or cls._relation._types.get(
-                key
-            )
-            if typ is not None:
-                return typ
-        return types.DEFAULT
 
     def _get(self, key, default: Any = None, raise_: bool = False):
         """Get the value for a field, or `default`. Alternatively,
@@ -585,13 +600,6 @@ class Model(ABC, Generic[D]):
             return base_keys + list(self._getters().keys())
         else:
             return base_keys
-
-    @classmethod
-    def all_keys(cls):
-        """Get a list of available keys for objects of this type.
-        Includes fixed and computed fields.
-        """
-        return list(cls._fields) + list(cls._getters().keys())
 
     # Act like a dictionary.
 
@@ -762,14 +770,6 @@ class Model(ABC, Generic[D]):
         )
 
     # Parsing.
-
-    @classmethod
-    def _parse(cls, key, string: str) -> Any:
-        """Parse a string as a value for the given key."""
-        if not isinstance(string, str):
-            raise TypeError("_parse() argument must be a string")
-
-        return cls._type(key).parse(string)
 
     def set_parse(self, key, string: str):
         """Set the object's key to a value represented by a string."""
