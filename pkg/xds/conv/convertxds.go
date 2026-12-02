@@ -53,6 +53,40 @@ import (
 	"mosn.io/mosn/pkg/router"
 	"mosn.io/mosn/pkg/xds/v2/rds"
 )
+import (
+	"fmt"
+	"net"
+	"strings"
+	"time"
+
+	xdsapi "github.com/envoyproxy/go-control-plane/envoy/api/v2"
+	xdsv2 "github.com/envoyproxy/go-control-plane/envoy/api/v2"
+	xdsauth "github.com/envoyproxy/go-control-plane/envoy/api/v2/auth"
+	xdscluster "github.com/envoyproxy/go-control-plane/envoy/api/v2/cluster"
+	xdscore "github.com/envoyproxy/go-control-plane/envoy/api/v2/core"
+	xdsendpoint "github.com/envoyproxy/go-control-plane/envoy/api/v2/endpoint"
+	xdslistener "github.com/envoyproxy/go-control-plane/envoy/api/v2/listener"
+	xdsroute "github.com/envoyproxy/go-control-plane/envoy/api/v2/route"
+	xdshttpfault "github.com/envoyproxy/go-control-plane/envoy/config/filter/http/fault/v2"
+	xdshttpgzip "github.com/envoyproxy/go-control-plane/envoy/config/filter/http/gzip/v2"
+	xdstype "github.com/envoyproxy/go-control-plane/envoy/type"
+	xdswellknown "github.com/envoyproxy/go-control-plane/pkg/wellknown"
+	jsonp "github.com/golang/protobuf/jsonpb"
+	"github.com/golang/protobuf/proto"
+	"github.com/golang/protobuf/ptypes"
+	"github.com/golang/protobuf/ptypes/any"
+	"github.com/golang/protobuf/ptypes/duration"
+	structpb "github.com/golang/protobuf/ptypes/struct"
+	"github.com/valyala/fasthttp"
+	"mosn.io/api"
+	v2 "mosn.io/mosn/pkg/config/v2"
+	"mosn.io/mosn/pkg/configmanager"
+	"mosn.io/mosn/pkg/featuregate"
+	"mosn.io/mosn/pkg/log"
+	"mosn.io/mosn/pkg/protocol"
+	"mosn.io/mosn/pkg/router"
+	"mosn.io/mosn/pkg/xds/v2/rds"
+)
 
 // support network filter list
 var supportFilter = map[string]bool{
