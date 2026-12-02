@@ -712,7 +712,27 @@ define('format/format-plugin', [
 	 */
 	var plugin = Plugin.create('format', {
 
-		// These are old/deprecated nodes and will be converted to the modern equivalent
+		/**
+		 * General button configuration for the plugin
+		 */,
+
+		buttonConfig: structuredClone(DEFAULT_BUTTON_CONFIG),
+
+		/**
+		 * Array of which buttons are available/visible/enabled for the user
+		 */,
+
+		config: Object.keys(DEFAULT_BUTTON_CONFIG).concat(REMOVE_FORMAT_ID),
+
+		/**
+		 * Map for the currently created/managed buttons
+		 * @type {Object<string, { markup: string, handle: ToggleButton }>}
+		 */,
+
+		buttons: {},
+
+		// These are old/deprecated nodes and will be converted to the modern equivalent,
+
 		conversionNames: {
 			'strong': 'b',
 			'em': 'i',
@@ -722,19 +742,12 @@ define('format/format-plugin', [
 
 		/**
 		 * General button configuration for the plugin
-		 */
-		buttonConfig: structuredClone(DEFAULT_BUTTON_CONFIG),
-
-		/**
-		 * Array of which buttons are available/visible/enabled for the user
-		 */
-		config: Object.keys(DEFAULT_BUTTON_CONFIG).concat(REMOVE_FORMAT_ID),
+		 */,
 
 		/**
 		 * Map for the currently created/managed buttons
 		 * @type {Object<string, { markup: string, handle: ToggleButton }>}
-		 */
-		buttons: {},
+		 */,
 
 		/**
 		 * HotKeys used for special actions
