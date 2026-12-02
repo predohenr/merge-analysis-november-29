@@ -782,6 +782,188 @@ class ssh(Timeout, Logger):
         self._sftp = value
         self._tried_sftp = True
 
+    @property
+    def os(self):
+        """:class:`str`: Operating System of the remote machine."""
+        try:
+            self._init_remote_platform_info()
+            with context.local(os=self._platform_info['system']):
+                return context.os
+        except Exception:
+            return "Unknown"
+
+
+    @property
+    def arch(self):
+        """:class:`str`: CPU Architecture of the remote machine."""
+        try:
+            self._init_remote_platform_info()
+            with context.local(arch=self._platform_info['machine']):
+                return context.arch
+        except Exception:
+            return "Unknown"
+
+    @property
+    def bits(self):
+        """:class:`str`: Pointer size of the remote machine."""
+        try:
+            with context.local():
+                context.clear()
+                context.arch = self.arch
+                return context.bits
+        except Exception:
+            return context.bits
+
+    @property
+    def version(self):
+        """:class:`tuple`: Kernel version of the remote machine."""
+        try:
+            self._init_remote_platform_info()
+            vers = self._platform_info['release']
+
+            # 3.11.0-12-generic
+            expr = r'([0-9]+\.?)+'
+
+            vers = re.search(expr, vers).group()
+            return tuple(map(int, vers.split('.')))
+
+        except Exception:
+            return (0,0,0)
+
+    @property
+    def distro(self):
+        """:class:`tuple`: Linux distribution name and release."""
+        try:
+            self._init_remote_platform_info()
+            return (self._platform_info['distro'], self._platform_info['distro_ver'])
+        except Exception:
+            return ("Unknown", "Unknown")
+
+    @property
+    def aslr(self):
+        """:class:`bool`: Whether ASLR is enabled on the system.
+
+        Example:
+
+            >>> s = ssh("travis", "example.pwnme")
+            >>> s.aslr
+            True
+        """
+        if self._aslr is None:
+            if self.os != 'linux':
+                self.warn_once("Only Linux is supported for ASLR checks.")
+                self._aslr = False
+
+            else:
+                with context.quiet:
+                    rvs = self.read('/proc/sys/kernel/randomize_va_space')
+
+                self._aslr = not rvs.startswith(b'0')
+
+        return self._aslr
+
+    @property
+    def aslr_ulimit(self):
+        """:class:`bool`: Whether the entropy of 32-bit processes can be reduced with ulimit."""
+        import pwnlib.elf.elf
+        import pwnlib.shellcraft
+
+        if self._aslr_ulimit is not None:
+            return self._aslr_ulimit
+
+        # This test must run a 32-bit binary, fix the architecture
+        arch = {
+            'amd64': 'i386',
+            'aarch64': 'arm'
+        }.get(self.arch, self.arch)
+
+        with context.local(arch=arch, bits=32, os=self.os, aslr=True):
+            with context.quiet:
+                try:
+                    sc = pwnlib.shellcraft.cat('/proc/self/maps') \
+                       + pwnlib.shellcraft.exit(0)
+
+                    elf = pwnlib.elf.elf.ELF.from_assembly(sc, shared=True)
+                except Exception:
+                    self.warn_once("Can't determine ulimit ASLR status")
+                    self._aslr_ulimit = False
+                    return self._aslr_ulimit
+
+                def preexec():
+                    import resource
+                    try:
+                        resource.setrlimit(resource.RLIMIT_STACK, (-1, -1))
+                    except Exception:
+                        pass
+
+                # Move to a new temporary directory
+                cwd = self.cwd
+                tmp = self.set_working_directory()
+
+                try:
+                    self.upload(elf.path, './aslr-test')
+                except IOError:
+                    self.warn_once("Couldn't check ASLR ulimit trick")
+                    self._aslr_ulimit = False
+                    return False
+
+                self.process(['chmod', '+x', './aslr-test']).wait()
+                maps = self.process(['./aslr-test'], preexec_fn=preexec).recvall()
+
+                # Move back to the old directory
+                self.cwd = cwd
+
+                # Clean up the files
+                self.process(['rm', '-rf', tmp]).wait()
+
+        # Check for 555555000 (1/3 of the address space for PAE)
+        # and for 40000000 (1/3 of the address space with 3BG barrier)
+        self._aslr_ulimit = bool(b'55555000' in maps or b'40000000' in maps)
+
+        return self._aslr_ulimit
+
+    @property
+    def user_shstk(self):
+        """:class:`bool`: Whether userspace shadow stack is supported on the system.
+
+        Example:
+
+            >>> s = ssh("travis", "example.pwnme")
+            >>> s.user_shstk # doctest: +SKIP 
+            False
+        """
+        if self._user_shstk is None:
+            if self.os != 'linux':
+                self.warn_once("Only Linux is supported for userspace shadow stack checks.")
+                self._user_shstk = False
+
+            else:
+                cpuinfo = self._cpuinfo()
+
+                self._user_shstk = b' user_shstk' in cpuinfo
+        return self._user_shstk
+
+    @property
+    def ibt(self):
+        """:class:`bool`: Whether kernel indirect branch tracking is supported on the system.
+
+        Example:
+
+            >>> s = ssh("travis", "example.pwnme")
+            >>> s.ibt
+            False
+        """
+        if self._ibt is None:
+            if self.os != 'linux':
+                self.warn_once("Only Linux is supported for kernel indirect branch tracking checks.")
+                self._ibt = False
+
+            else:
+                cpuinfo = self._cpuinfo()
+
+                self._ibt = b' ibt ' in cpuinfo or b' ibt\n' in cpuinfo
+        return self._ibt
+
     def __enter__(self, *a):
         return self
 
@@ -1936,146 +2118,6 @@ from ctypes import *; libc = CDLL('libc.so.6'); print(libc.getenv(%r))
             except Exception:
                 pass
 
-    @property
-    def os(self):
-        """:class:`str`: Operating System of the remote machine."""
-        try:
-            self._init_remote_platform_info()
-            with context.local(os=self._platform_info['system']):
-                return context.os
-        except Exception:
-            return "Unknown"
-
-
-    @property
-    def arch(self):
-        """:class:`str`: CPU Architecture of the remote machine."""
-        try:
-            self._init_remote_platform_info()
-            with context.local(arch=self._platform_info['machine']):
-                return context.arch
-        except Exception:
-            return "Unknown"
-
-    @property
-    def bits(self):
-        """:class:`str`: Pointer size of the remote machine."""
-        try:
-            with context.local():
-                context.clear()
-                context.arch = self.arch
-                return context.bits
-        except Exception:
-            return context.bits
-
-    @property
-    def version(self):
-        """:class:`tuple`: Kernel version of the remote machine."""
-        try:
-            self._init_remote_platform_info()
-            vers = self._platform_info['release']
-
-            # 3.11.0-12-generic
-            expr = r'([0-9]+\.?)+'
-
-            vers = re.search(expr, vers).group()
-            return tuple(map(int, vers.split('.')))
-
-        except Exception:
-            return (0,0,0)
-
-    @property
-    def distro(self):
-        """:class:`tuple`: Linux distribution name and release."""
-        try:
-            self._init_remote_platform_info()
-            return (self._platform_info['distro'], self._platform_info['distro_ver'])
-        except Exception:
-            return ("Unknown", "Unknown")
-
-    @property
-    def aslr(self):
-        """:class:`bool`: Whether ASLR is enabled on the system.
-
-        Example:
-
-            >>> s = ssh("travis", "example.pwnme")
-            >>> s.aslr
-            True
-        """
-        if self._aslr is None:
-            if self.os != 'linux':
-                self.warn_once("Only Linux is supported for ASLR checks.")
-                self._aslr = False
-
-            else:
-                with context.quiet:
-                    rvs = self.read('/proc/sys/kernel/randomize_va_space')
-
-                self._aslr = not rvs.startswith(b'0')
-
-        return self._aslr
-
-    @property
-    def aslr_ulimit(self):
-        """:class:`bool`: Whether the entropy of 32-bit processes can be reduced with ulimit."""
-        import pwnlib.elf.elf
-        import pwnlib.shellcraft
-
-        if self._aslr_ulimit is not None:
-            return self._aslr_ulimit
-
-        # This test must run a 32-bit binary, fix the architecture
-        arch = {
-            'amd64': 'i386',
-            'aarch64': 'arm'
-        }.get(self.arch, self.arch)
-
-        with context.local(arch=arch, bits=32, os=self.os, aslr=True):
-            with context.quiet:
-                try:
-                    sc = pwnlib.shellcraft.cat('/proc/self/maps') \
-                       + pwnlib.shellcraft.exit(0)
-
-                    elf = pwnlib.elf.elf.ELF.from_assembly(sc, shared=True)
-                except Exception:
-                    self.warn_once("Can't determine ulimit ASLR status")
-                    self._aslr_ulimit = False
-                    return self._aslr_ulimit
-
-                def preexec():
-                    import resource
-                    try:
-                        resource.setrlimit(resource.RLIMIT_STACK, (-1, -1))
-                    except Exception:
-                        pass
-
-                # Move to a new temporary directory
-                cwd = self.cwd
-                tmp = self.set_working_directory()
-
-                try:
-                    self.upload(elf.path, './aslr-test')
-                except IOError:
-                    self.warn_once("Couldn't check ASLR ulimit trick")
-                    self._aslr_ulimit = False
-                    return False
-
-                self.process(['chmod', '+x', './aslr-test']).wait()
-                maps = self.process(['./aslr-test'], preexec_fn=preexec).recvall()
-
-                # Move back to the old directory
-                self.cwd = cwd
-
-                # Clean up the files
-                self.process(['rm', '-rf', tmp]).wait()
-
-        # Check for 555555000 (1/3 of the address space for PAE)
-        # and for 40000000 (1/3 of the address space with 3BG barrier)
-        self._aslr_ulimit = bool(b'55555000' in maps or b'40000000' in maps)
-
-        return self._aslr_ulimit
-
     def _cpuinfo(self):
         if self._cpuinfo_cache is None:
             with context.quiet:
@@ -2084,48 +2126,6 @@ from ctypes import *; libc = CDLL('libc.so.6'); print(libc.getenv(%r))
                 except PwnlibException:
                     self._cpuinfo_cache = b''
         return self._cpuinfo_cache
-
-    @property
-    def user_shstk(self):
-        """:class:`bool`: Whether userspace shadow stack is supported on the system.
-
-        Example:
-
-            >>> s = ssh("travis", "example.pwnme")
-            >>> s.user_shstk # doctest: +SKIP 
-            False
-        """
-        if self._user_shstk is None:
-            if self.os != 'linux':
-                self.warn_once("Only Linux is supported for userspace shadow stack checks.")
-                self._user_shstk = False
-
-            else:
-                cpuinfo = self._cpuinfo()
-
-                self._user_shstk = b' user_shstk' in cpuinfo
-        return self._user_shstk
-
-    @property
-    def ibt(self):
-        """:class:`bool`: Whether kernel indirect branch tracking is supported on the system.
-
-        Example:
-
-            >>> s = ssh("travis", "example.pwnme")
-            >>> s.ibt
-            False
-        """
-        if self._ibt is None:
-            if self.os != 'linux':
-                self.warn_once("Only Linux is supported for kernel indirect branch tracking checks.")
-                self._ibt = False
-
-            else:
-                cpuinfo = self._cpuinfo()
-
-                self._ibt = b' ibt ' in cpuinfo or b' ibt\n' in cpuinfo
-        return self._ibt
 
     def _checksec_cache(self, value=None):
         path = self._get_cachefile('%s-%s' % (self.host, self.port))
