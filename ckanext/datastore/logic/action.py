@@ -252,132 +252,6 @@ def _create_validate_context(context: Context, data_dict: dict[str, Any]):
         pd.pop('_current', None)
 
 
-def datastore_run_triggers(context: Context, data_dict: dict[str, Any]) -> int:
-    ''' update each record with trigger
-
-    The datastore_run_triggers API action allows you to re-apply existing
-    triggers to an existing DataStore resource.
-
-    :param resource_id: resource id that the data is going to be stored under.
-    :type resource_id: string
-
-    **Results:**
-
-    :returns: The rowcount in the table.
-    :rtype: int
-
-    '''
-    res_id = data_dict['resource_id']
-    p.toolkit.check_access('datastore_run_triggers', context, data_dict)
-    backend = DatastoreBackend.get_active_backend()
-    connection = backend._get_write_engine().connect()  # type: ignore
-
-    sql = sqlalchemy.text(u'''update {0} set _id=_id '''.format(
-                          identifier(res_id)))
-    try:
-        results: Any = connection.execute(sql)
-    except sqlalchemy.exc.DatabaseError as err:
-        message = str(err.args[0].split('\n')[0])
-        raise p.toolkit.ValidationError({
-                u'records': [message.split(u') ', 1)[-1]]})
-    return results.rowcount
-
-
-def datastore_upsert(context: Context, data_dict: dict[str, Any]):
-    '''Updates or inserts into a table in the DataStore
-
-    The datastore_upsert API action allows you to add or edit records to
-    an existing DataStore resource. In order for the *upsert* and *update*
-    methods to work, a unique key has to be defined via the datastore_create
-    action. The available methods are:
-
-    *upsert*
-        Update if record with same key already exists, otherwise insert.
-        Requires unique key or _id field.
-    *insert*
-        Insert only. This method is faster that upsert, but will fail if any
-        inserted record matches an existing one. Does *not* require a unique
-        key.
-    *update*
-        Update only. An exception will occur if the key that should be updated
-        does not exist. Requires unique key or _id field.
-
-
-    :param resource_id: resource id that the data is going to be stored under.
-    :type resource_id: string
-    :param force: set to True to edit a read-only table
-    :type force: bool (optional, default: False)
-    :param records: the data, eg: [{"dob": "2005", "some_stuff": ["a","b"]}]
-                    (optional)
-    :type records: list of dictionaries
-    :param include_records: return the full values of inserted records
-                            (optional, default: False)
-    :type include_records: bool
-    :param method: the method to use to put the data into the datastore.
-                   Possible options are: upsert, insert, update
-                   (optional, default: upsert)
-    :type method: string
-    :param calculate_record_count: updates the stored count of records, used to
-        optimize datastore_search in combination with the
-        `total_estimation_threshold` parameter. If doing a series of requests
-        to change a resource, you only need to set this to True on the last
-        request.
-    :type calculate_record_count: bool (optional, default: False)
-    :param dry_run: set to True to abort transaction instead of committing,
-                    e.g. to check for validation or type errors.
-    :type dry_run: bool (optional, default: False)
-
-    For writable tables the resource ``last_modified`` value will be updated
-    by a scheduled background job. See :ref:`background jobs` for more
-    information.
-
-    **Results:**
-
-    :returns: The modified data object.
-    :rtype: dictionary
-
-    '''
-    backend = DatastoreBackend.get_active_backend()
-    schema = context.get('schema', dsschema.datastore_upsert_schema())
-    records = data_dict.pop('records', None)
-    data_dict, errors = _validate(data_dict, schema, context)
-    if records:
-        data_dict['records'] = records
-    if errors:
-        raise p.toolkit.ValidationError(errors)
-
-    p.toolkit.check_access('datastore_upsert', context, data_dict)
-
-    resource_id = data_dict['resource_id']
-
-    res = p.toolkit.get_action('resource_show')(
-        p.toolkit.fresh_context(context), {'id': resource_id})
-    if not data_dict.pop('force', False):
-        _check_read_only(res)
-
-    res_exists = backend.resource_exists(resource_id)
-    if not res_exists:
-        raise p.toolkit.ObjectNotFound(p.toolkit._(
-            u'Resource "{0}" was not found.'.format(resource_id)
-        ))
-
-    result = backend.upsert(context, data_dict)
-    p.toolkit.signals.datastore_upsert.send(resource_id, records=records)
-
-    result.pop('id', None)
-    result.pop('connection_url', None)
-    if not data_dict.pop('include_records', False):
-        result.pop('records', None)
-
-    if data_dict.get('calculate_record_count', False):
-        backend.calculate_record_count(data_dict['resource_id'])  # type: ignore
-
-    if res.get('url_type') in p.toolkit.h.datastore_rw_resource_url_types():
-        _schedule_patch_resource_last_modified(resource_id)
-
-    return result
-
-
 @logic.side_effect_free
 def datastore_info(context: Context, data_dict: dict[str, Any]
         ) -> dict[str, Any]:
@@ -454,143 +328,6 @@ def datastore_info(context: Context, data_dict: dict[str, Any]
                 field, plugin_data.get(field['id'], {}))
         info['fields'][i] = field
     return info
-
-
-def datastore_delete(context: Context, data_dict: dict[str, Any]):
-    '''Deletes a table or a set of records from the DataStore.
-    (Use :py:func:`~ckanext.datastore.logic.action.datastore_records_delete` to keep tables intact)
-
-    :param resource_id: resource id that the data will be deleted from.
-                        (optional)
-    :type resource_id: string
-    :param force: set to True to edit a read-only resource
-    :type force: bool (optional, default: False)
-    :param filters: :ref:`filters` to apply before deleting (eg {"name": "fred"}).
-                   If missing delete whole table and all dependent views.
-                   (optional)
-    :type filters: dictionary
-    :param include_deleted_records: return the full values of deleted records
-                                    (optional, default: False)
-    :type include_deleted_records: bool
-    :param calculate_record_count: updates the stored count of records, used to
-        optimize datastore_search in combination with the
-        `total_estimation_threshold` parameter. If doing a series of requests
-        to change a resource, you only need to set this to True on the last
-        request.
-    :type calculate_record_count: bool (optional, default: False)
-
-    For writable tables the resource ``last_modified`` value will be updated
-    by a scheduled background job. See :ref:`background jobs` for more
-    information.
-
-    **Results:**
-
-    :returns: Original filters sent and list of deleted_records
-    :rtype: dictionary
-
-    '''
-    schema = context.get('schema', dsschema.datastore_delete_schema())
-    backend = DatastoreBackend.get_active_backend()
-
-    # Remove any applied filters before running validation.
-    filters = data_dict.pop('filters', None)
-    data_dict, errors = _validate(data_dict, schema, context)
-
-    if filters is not None:
-        if not isinstance(filters, dict):
-            raise p.toolkit.ValidationError({
-                'filters': [
-                    'filters must be either a dict or null.'
-                ]
-            })
-        data_dict['filters'] = filters
-
-    if errors:
-        raise p.toolkit.ValidationError(errors)
-
-    p.toolkit.check_access('datastore_delete', context, data_dict)
-
-    resource_id = data_dict['resource_id']
-
-    res = p.toolkit.get_action('resource_show')(
-        p.toolkit.fresh_context(context), {'id': resource_id})
-    if not data_dict.pop('force', False):
-        _check_read_only(res)
-
-    res_exists = backend.resource_exists(resource_id)
-
-    if not res_exists:
-        raise p.toolkit.ObjectNotFound(p.toolkit._(
-            u'Resource "{0}" was not found.'.format(resource_id)
-        ))
-
-    result = backend.delete(context, data_dict)
-    p.toolkit.signals.datastore_delete.send(
-        resource_id, result=result, data_dict=data_dict)
-    if data_dict.get('calculate_record_count', False):
-        backend.calculate_record_count(resource_id)  # type: ignore
-
-    # Set the datastore_active flag on the resource if necessary
-    if data_dict.get('filters', None) is None and res.get('datastore_active'):
-        log.debug(
-            'Setting datastore_active=False on resource %s', resource_id,
-        )
-        patch_kwargs = {
-            'id': resource_id, 'datastore_active': False,
-        }
-        if res.get('url_type') in p.toolkit.h.datastore_rw_resource_url_types():
-            patch_kwargs['last_modified'] = datetime.now(timezone.utc)
-            _cancel_patch_resource_last_modified(resource_id)
-        p.toolkit.get_action('resource_patch')(
-            p.toolkit.fresh_context(context), patch_kwargs
-        )
-    elif res.get('url_type') in p.toolkit.h.datastore_rw_resource_url_types():
-        _schedule_patch_resource_last_modified(resource_id)
-
-    result.pop('id', None)
-    result.pop('connection_url', None)
-    if not data_dict.pop('include_deleted_records', False):
-        result.pop('deleted_records', None)
-    return result
-
-
-def datastore_records_delete(context: Context, data_dict: dict[str, Any]):
-    '''Deletes records from a DataStore table but will never remove the table itself.
-
-    :param resource_id: resource id that the data will be deleted from.
-                        (required)
-    :type resource_id: string
-    :param force: set to True to edit a read-only resource
-    :type force: bool (optional, default: False)
-    :param filters: :ref:`filters` to apply before deleting (eg {"name": "fred"}).
-                   If {} delete all records.
-                   (required)
-    :type filters: dictionary
-    :param include_deleted_records: return the full values of deleted records
-                                    (optional, default: False)
-    :type include_deleted_records: bool
-    :param calculate_record_count: updates the stored count of records, used to
-        optimize datastore_search in combination with the
-        `total_estimation_threshold` parameter. If doing a series of requests
-        to change a resource, you only need to set this to True on the last
-        request.
-    :type calculate_record_count: bool (optional, default: False)
-
-    For writable tables the resource ``last_modified`` value will be updated
-    by a scheduled background job. See :ref:`background jobs` for more
-    information.
-
-    **Results:**
-
-    :returns: Original filters sent.
-    :rtype: dictionary
-
-    '''
-    schema = context.get('schema', dsschema.datastore_records_delete_schema())
-    data_dict, errors = _validate(data_dict, schema, context)
-    if errors:
-        raise p.toolkit.ValidationError(errors)
-    return p.toolkit.get_action('datastore_delete')(context, data_dict)
 
 
 @logic.side_effect_free
@@ -785,6 +522,308 @@ def datastore_search_sql(context: Context, data_dict: dict[str, Any]):
     return result
 
 
+@logic.validate(dsschema.datastore_function_create_schema)
+def datastore_function_create(context: Context, data_dict: dict[str, Any]):
+    u'''
+    Create a trigger function for use with datastore_create
+
+    :param name: function name
+    :type name: string
+    :param or_replace: True to replace if function already exists
+        (default: False)
+    :type or_replace: bool
+    :param rettype: set to 'trigger'
+        (only trigger functions may be created at this time)
+    :type rettype: string
+    :param definition: PL/pgSQL function body for trigger function
+    :type definition: string
+    '''
+    p.toolkit.check_access('datastore_function_create', context, data_dict)
+    backend = DatastoreBackend.get_active_backend()
+    backend.create_function(
+        name=data_dict['name'],
+        arguments=data_dict.get('arguments', []),
+        rettype=data_dict['rettype'],
+        definition=data_dict['definition'],
+        or_replace=data_dict['or_replace'])
+
+
+@logic.validate(dsschema.datastore_function_delete_schema)
+def datastore_function_delete(context: Context, data_dict: dict[str, Any]):
+    u'''
+    Delete a trigger function
+
+    :param name: function name
+    :type name: string
+    '''
+    p.toolkit.check_access('datastore_function_delete', context, data_dict)
+    backend = DatastoreBackend.get_active_backend()
+    backend.drop_function(data_dict['name'], data_dict['if_exists'])
+
+
+def datastore_run_triggers(context: Context, data_dict: dict[str, Any]) -> int:
+    ''' update each record with trigger
+
+    The datastore_run_triggers API action allows you to re-apply existing
+    triggers to an existing DataStore resource.
+
+    :param resource_id: resource id that the data is going to be stored under.
+    :type resource_id: string
+
+    **Results:**
+
+    :returns: The rowcount in the table.
+    :rtype: int
+
+    '''
+    res_id = data_dict['resource_id']
+    p.toolkit.check_access('datastore_run_triggers', context, data_dict)
+    backend = DatastoreBackend.get_active_backend()
+    connection = backend._get_write_engine().connect()  # type: ignore
+
+    sql = sqlalchemy.text(u'''update {0} set _id=_id '''.format(
+                          identifier(res_id)))
+    try:
+        results: Any = connection.execute(sql)
+    except sqlalchemy.exc.DatabaseError as err:
+        message = str(err.args[0].split('\n')[0])
+        raise p.toolkit.ValidationError({
+                u'records': [message.split(u') ', 1)[-1]]})
+    return results.rowcount
+
+
+def datastore_upsert(context: Context, data_dict: dict[str, Any]):
+    '''Updates or inserts into a table in the DataStore
+
+    The datastore_upsert API action allows you to add or edit records to
+    an existing DataStore resource. In order for the *upsert* and *update*
+    methods to work, a unique key has to be defined via the datastore_create
+    action. The available methods are:
+
+    *upsert*
+        Update if record with same key already exists, otherwise insert.
+        Requires unique key or _id field.
+    *insert*
+        Insert only. This method is faster that upsert, but will fail if any
+        inserted record matches an existing one. Does *not* require a unique
+        key.
+    *update*
+        Update only. An exception will occur if the key that should be updated
+        does not exist. Requires unique key or _id field.
+
+
+    :param resource_id: resource id that the data is going to be stored under.
+    :type resource_id: string
+    :param force: set to True to edit a read-only table
+    :type force: bool (optional, default: False)
+    :param records: the data, eg: [{"dob": "2005", "some_stuff": ["a","b"]}]
+                    (optional)
+    :type records: list of dictionaries
+    :param include_records: return the full values of inserted records
+                            (optional, default: False)
+    :type include_records: bool
+    :param method: the method to use to put the data into the datastore.
+                   Possible options are: upsert, insert, update
+                   (optional, default: upsert)
+    :type method: string
+    :param calculate_record_count: updates the stored count of records, used to
+        optimize datastore_search in combination with the
+        `total_estimation_threshold` parameter. If doing a series of requests
+        to change a resource, you only need to set this to True on the last
+        request.
+    :type calculate_record_count: bool (optional, default: False)
+    :param dry_run: set to True to abort transaction instead of committing,
+                    e.g. to check for validation or type errors.
+    :type dry_run: bool (optional, default: False)
+
+    For writable tables the resource ``last_modified`` value will be updated
+    by a scheduled background job. See :ref:`background jobs` for more
+    information.
+
+    **Results:**
+
+    :returns: The modified data object.
+    :rtype: dictionary
+
+    '''
+    backend = DatastoreBackend.get_active_backend()
+    schema = context.get('schema', dsschema.datastore_upsert_schema())
+    records = data_dict.pop('records', None)
+    data_dict, errors = _validate(data_dict, schema, context)
+    if records:
+        data_dict['records'] = records
+    if errors:
+        raise p.toolkit.ValidationError(errors)
+
+    p.toolkit.check_access('datastore_upsert', context, data_dict)
+
+    resource_id = data_dict['resource_id']
+
+    res = p.toolkit.get_action('resource_show')(
+        p.toolkit.fresh_context(context), {'id': resource_id})
+    if not data_dict.pop('force', False):
+        _check_read_only(res)
+
+    res_exists = backend.resource_exists(resource_id)
+    if not res_exists:
+        raise p.toolkit.ObjectNotFound(p.toolkit._(
+            u'Resource "{0}" was not found.'.format(resource_id)
+        ))
+
+    result = backend.upsert(context, data_dict)
+    p.toolkit.signals.datastore_upsert.send(resource_id, records=records)
+
+    result.pop('id', None)
+    result.pop('connection_url', None)
+    if not data_dict.pop('include_records', False):
+        result.pop('records', None)
+
+    if data_dict.get('calculate_record_count', False):
+        backend.calculate_record_count(data_dict['resource_id'])  # type: ignore
+
+    if res.get('url_type') in p.toolkit.h.datastore_rw_resource_url_types():
+        _schedule_patch_resource_last_modified(resource_id)
+
+    return result
+
+
+def datastore_delete(context: Context, data_dict: dict[str, Any]):
+    '''Deletes a table or a set of records from the DataStore.
+    (Use :py:func:`~ckanext.datastore.logic.action.datastore_records_delete` to keep tables intact)
+
+    :param resource_id: resource id that the data will be deleted from.
+                        (optional)
+    :type resource_id: string
+    :param force: set to True to edit a read-only resource
+    :type force: bool (optional, default: False)
+    :param filters: :ref:`filters` to apply before deleting (eg {"name": "fred"}).
+                   If missing delete whole table and all dependent views.
+                   (optional)
+    :type filters: dictionary
+    :param include_deleted_records: return the full values of deleted records
+                                    (optional, default: False)
+    :type include_deleted_records: bool
+    :param calculate_record_count: updates the stored count of records, used to
+        optimize datastore_search in combination with the
+        `total_estimation_threshold` parameter. If doing a series of requests
+        to change a resource, you only need to set this to True on the last
+        request.
+    :type calculate_record_count: bool (optional, default: False)
+
+    For writable tables the resource ``last_modified`` value will be updated
+    by a scheduled background job. See :ref:`background jobs` for more
+    information.
+
+    **Results:**
+
+    :returns: Original filters sent and list of deleted_records
+    :rtype: dictionary
+
+    '''
+    schema = context.get('schema', dsschema.datastore_delete_schema())
+    backend = DatastoreBackend.get_active_backend()
+
+    # Remove any applied filters before running validation.
+    filters = data_dict.pop('filters', None)
+    data_dict, errors = _validate(data_dict, schema, context)
+
+    if filters is not None:
+        if not isinstance(filters, dict):
+            raise p.toolkit.ValidationError({
+                'filters': [
+                    'filters must be either a dict or null.'
+                ]
+            })
+        data_dict['filters'] = filters
+
+    if errors:
+        raise p.toolkit.ValidationError(errors)
+
+    p.toolkit.check_access('datastore_delete', context, data_dict)
+
+    resource_id = data_dict['resource_id']
+
+    res = p.toolkit.get_action('resource_show')(
+        p.toolkit.fresh_context(context), {'id': resource_id})
+    if not data_dict.pop('force', False):
+        _check_read_only(res)
+
+    res_exists = backend.resource_exists(resource_id)
+
+    if not res_exists:
+        raise p.toolkit.ObjectNotFound(p.toolkit._(
+            u'Resource "{0}" was not found.'.format(resource_id)
+        ))
+
+    result = backend.delete(context, data_dict)
+    p.toolkit.signals.datastore_delete.send(
+        resource_id, result=result, data_dict=data_dict)
+    if data_dict.get('calculate_record_count', False):
+        backend.calculate_record_count(resource_id)  # type: ignore
+
+    # Set the datastore_active flag on the resource if necessary
+    if data_dict.get('filters', None) is None and res.get('datastore_active'):
+        log.debug(
+            'Setting datastore_active=False on resource %s', resource_id,
+        )
+        patch_kwargs = {
+            'id': resource_id, 'datastore_active': False,
+        }
+        if res.get('url_type') in p.toolkit.h.datastore_rw_resource_url_types():
+            patch_kwargs['last_modified'] = datetime.now(timezone.utc)
+            _cancel_patch_resource_last_modified(resource_id)
+        p.toolkit.get_action('resource_patch')(
+            p.toolkit.fresh_context(context), patch_kwargs
+        )
+    elif res.get('url_type') in p.toolkit.h.datastore_rw_resource_url_types():
+        _schedule_patch_resource_last_modified(resource_id)
+
+    result.pop('id', None)
+    result.pop('connection_url', None)
+    if not data_dict.pop('include_deleted_records', False):
+        result.pop('deleted_records', None)
+    return result
+
+
+def datastore_records_delete(context: Context, data_dict: dict[str, Any]):
+    '''Deletes records from a DataStore table but will never remove the table itself.
+
+    :param resource_id: resource id that the data will be deleted from.
+                        (required)
+    :type resource_id: string
+    :param force: set to True to edit a read-only resource
+    :type force: bool (optional, default: False)
+    :param filters: :ref:`filters` to apply before deleting (eg {"name": "fred"}).
+                   If {} delete all records.
+                   (required)
+    :type filters: dictionary
+    :param include_deleted_records: return the full values of deleted records
+                                    (optional, default: False)
+    :type include_deleted_records: bool
+    :param calculate_record_count: updates the stored count of records, used to
+        optimize datastore_search in combination with the
+        `total_estimation_threshold` parameter. If doing a series of requests
+        to change a resource, you only need to set this to True on the last
+        request.
+    :type calculate_record_count: bool (optional, default: False)
+
+    For writable tables the resource ``last_modified`` value will be updated
+    by a scheduled background job. See :ref:`background jobs` for more
+    information.
+
+    **Results:**
+
+    :returns: Original filters sent.
+    :rtype: dictionary
+
+    '''
+    schema = context.get('schema', dsschema.datastore_records_delete_schema())
+    data_dict, errors = _validate(data_dict, schema, context)
+    if errors:
+        raise p.toolkit.ValidationError(errors)
+    return p.toolkit.get_action('datastore_delete')(context, data_dict)
+
+
 def _check_read_only(res: dict[str, Any]):
     ''' Raises exception if the resource is read-only.
     Make sure the resource id is in resource_id
@@ -842,42 +881,3 @@ def _patch_resource_last_modified(resource_id: str, last_modified: datetime):
         {'user': site_user['name'], 'ignore_auth': True},
         {'id': resource_id, 'last_modified': last_modified},
     )
-
-
-@logic.validate(dsschema.datastore_function_create_schema)
-def datastore_function_create(context: Context, data_dict: dict[str, Any]):
-    u'''
-    Create a trigger function for use with datastore_create
-
-    :param name: function name
-    :type name: string
-    :param or_replace: True to replace if function already exists
-        (default: False)
-    :type or_replace: bool
-    :param rettype: set to 'trigger'
-        (only trigger functions may be created at this time)
-    :type rettype: string
-    :param definition: PL/pgSQL function body for trigger function
-    :type definition: string
-    '''
-    p.toolkit.check_access('datastore_function_create', context, data_dict)
-    backend = DatastoreBackend.get_active_backend()
-    backend.create_function(
-        name=data_dict['name'],
-        arguments=data_dict.get('arguments', []),
-        rettype=data_dict['rettype'],
-        definition=data_dict['definition'],
-        or_replace=data_dict['or_replace'])
-
-
-@logic.validate(dsschema.datastore_function_delete_schema)
-def datastore_function_delete(context: Context, data_dict: dict[str, Any]):
-    u'''
-    Delete a trigger function
-
-    :param name: function name
-    :type name: string
-    '''
-    p.toolkit.check_access('datastore_function_delete', context, data_dict)
-    backend = DatastoreBackend.get_active_backend()
-    backend.drop_function(data_dict['name'], data_dict['if_exists'])
