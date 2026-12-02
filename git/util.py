@@ -209,6 +209,24 @@ def patch_env(name: str, value: str) -> Generator[None, None, None]:
             os.environ[name] = old_value
 
 
+@overload
+def is_cygwin_git(git_executable: None) -> Literal[False]: ...
+
+
+@overload
+def is_cygwin_git(git_executable: PathLike) -> bool: ...
+
+
+@overload
+def expand_path(p: None, expand_vars: bool = ...) -> None: ...
+
+
+@overload
+def expand_path(p: PathLike, expand_vars: bool = ...) -> str:
+    # TODO: Support for Python 3.5 has been dropped, so these overloads can be improved.
+    ...
+
+
 def rmtree(path: PathLike) -> None:
     """Remove the given directory tree recursively.
 
@@ -481,14 +499,6 @@ def _is_cygwin_git(git_executable: str) -> bool:
     return is_cygwin
 
 
-@overload
-def is_cygwin_git(git_executable: None) -> Literal[False]: ...
-
-
-@overload
-def is_cygwin_git(git_executable: PathLike) -> bool: ...
-
-
 def is_cygwin_git(git_executable: Union[None, PathLike]) -> bool:
     # TODO: when py3.7 support is dropped, use the new interpolation f"{variable=}"
     _logger.debug(f"sys.platform={sys.platform!r}, git_executable={git_executable!r}")
@@ -510,16 +520,6 @@ def finalize_process(proc: Union[subprocess.Popen, "Git.AutoInterrupt"], **kwarg
     accordingly."""
     # TODO: No close proc-streams??
     proc.wait(**kwargs)
-
-
-@overload
-def expand_path(p: None, expand_vars: bool = ...) -> None: ...
-
-
-@overload
-def expand_path(p: PathLike, expand_vars: bool = ...) -> str:
-    # TODO: Support for Python 3.5 has been dropped, so these overloads can be improved.
-    ...
 
 
 def expand_path(p: Union[None, PathLike], expand_vars: bool = True) -> Optional[PathLike]:
