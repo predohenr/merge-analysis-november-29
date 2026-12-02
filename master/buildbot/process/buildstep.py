@@ -387,58 +387,6 @@ class BuildStep(
     def workdir(self, workdir: str) -> None:
         self._workdir = workdir
 
-    def getProperties(self) -> properties.Properties:
-        assert self.build is not None
-        return self.build.getProperties()
-
-    def get_step_factory(self) -> _BuildStepFactory:
-        return self._factory
-
-    def set_step_arg(self, name: str, value: Any) -> None:
-        self._factory.kwargs[name] = value
-        # check if buildstep can still be constructed with the new arguments
-        try:
-            self._factory.buildStep()
-        except Exception:
-            log.msg(f"Cannot set step factory attribute {name} to {value}: step creation fails")
-            raise
-
-    def setupProgress(self) -> None:
-        # this function temporarily does nothing
-        pass
-
-    def setProgress(self, metric: str, value: int) -> None:
-        # this function temporarily does nothing
-        pass
-
-    def getCurrentSummary(self) -> dict[str, str]:
-        if self.description is not None:
-            stepsumm = util.join_list(self.description)
-            if self.descriptionSuffix:
-                stepsumm += ' ' + util.join_list(self.descriptionSuffix)
-        else:
-            stepsumm = 'running'
-        return {'step': stepsumm}
-
-    def getResultSummary(self) -> dict[str, str]:
-        if self.descriptionDone is not None or self.description is not None:
-            stepsumm = util.join_list(self.descriptionDone or self.description)
-            if self.descriptionSuffix:
-                stepsumm += ' ' + util.join_list(self.descriptionSuffix)
-        else:
-            stepsumm = 'finished'
-
-        if self.results != SUCCESS:
-            stepsumm += f' ({statusToString(self.results)})'
-            if self.timed_out:
-                stepsumm += " (timed out)"
-            elif self.max_lines_reached:
-                stepsumm += " (max lines reached)"
-
-        if self.build is not None:
-            stepsumm = self.build.properties.cleanupTextFromSecrets(stepsumm)
-        return {'step': stepsumm}
-
     @defer.inlineCallbacks
     def getBuildResultSummary(self) -> InlineCallbacksType[dict[str, str]]:
         summary: dict[str, str] = yield self.getResultSummary()  # type: ignore[misc]
@@ -450,9 +398,6 @@ class BuildStep(
         ):
             summary['build'] = summary['step']
         return summary
-
-    def updateSummary(self) -> None:
-        self._update_summary_debouncer()
 
     @defer.inlineCallbacks
     def _update_summary_impl(self) -> InlineCallbacksType[None]:
@@ -656,12 +601,6 @@ class BuildStep(
         yield defer.gatherResults(dl, consumeErrors=True)
         self.rendered = True
 
-    def setBuildData(self, name: str, value: bytes, source: str) -> defer.Deferred:
-        # returns a Deferred that yields nothing
-        assert self.master is not None
-        assert self.build is not None
-        return self.master.data.updates.setBuildData(self.build.buildid, name, value, source)
-
     @defer.inlineCallbacks
     def _cleanup_logs(self) -> InlineCallbacksType[bool]:
         # Wait until any in-progress interrupt() to finish (that function may add new logs)
@@ -683,9 +622,6 @@ class BuildStep(
 
         return all_success
 
-    def addTestResultSets(self) -> defer.Deferred:
-        return defer.succeed(None)
-
     @defer.inlineCallbacks
     def addTestResultSet(
         self, description: str, category: str, value_unit: str
@@ -695,6 +631,153 @@ class BuildStep(
         setid = sub.get_test_result_set_id()
         self._test_result_submitters[setid] = sub
         return setid
+
+    @defer.inlineCallbacks
+    def _maybe_interrupt_cmd(self, reason: str | Failure) -> InlineCallbacksType[None]:
+        if not self.cmd:
+            return
+
+        try:
+            yield self.cmd.interrupt(reason)
+        except Exception as e:
+            log.err(e, 'while cancelling command')
+
+    @defer.inlineCallbacks
+    def _interrupt_impl(self, reason: str | Failure) -> InlineCallbacksType[None]:
+        if self.stopped:
+            # If we are in the process of interruption and connection is lost then we must tell
+            # the command not to wait for the interruption to complete.
+            if isinstance(reason, Failure) and reason.check(error.ConnectionLost):
+                yield self._maybe_interrupt_cmd(reason)
+            return
+
+        self.stopped = True
+        if self._acquiringLocks:
+            for lock, access, d in self._acquiringLocks:
+                lock.stopWaitingUntilAvailable(self, access, d)
+            self._acquiringLocks = []
+
+        log_name = "cancelled while waiting for locks" if self._waitingForLocks else "cancelled"
+        yield self.addCompleteLog(log_name, str(reason))
+        yield self._maybe_interrupt_cmd(reason)
+
+    @defer.inlineCallbacks
+    def addCompleteLog(self, name: str, text: str | bytes) -> InlineCallbacksType[None]:
+        if self.stepid is None:
+            raise BuildStepCancelled
+        assert self.master is not None
+        logid = yield self.master.data.updates.addLog(self.stepid, util.bytes2unicode(name), 't')
+        _log = cast(plog.PlainLog, self._newLog(name, 't', logid))
+        yield _log.addContent(text)
+        yield _log.finish()
+
+    @defer.inlineCallbacks
+    def addHTMLLog(self, name: str, html: str | bytes) -> InlineCallbacksType[None]:
+        if self.stepid is None:
+            raise BuildStepCancelled
+        assert self.master is not None
+        logid = yield self.master.data.updates.addLog(self.stepid, util.bytes2unicode(name), 'h')
+        _log = cast(plog.HtmlLog, self._newLog(name, 'h', logid))
+        yield _log.addContent(bytes2unicode(html))
+        yield _log.finish()
+
+    @defer.inlineCallbacks
+    def addLogWithFailure(self, why: Failure, logprefix: str = "") -> InlineCallbacksType[None]:
+        # helper for showing exceptions to the users
+        try:
+            yield self.addCompleteLog(logprefix + "err.text", why.getTraceback())
+            yield self.addHTMLLog(logprefix + "err.html", formatFailure(why))
+        except Exception:
+            log.err(Failure(), "error while formatting exceptions")
+
+    @defer.inlineCallbacks
+    def addURL(self, name: str, url: str) -> InlineCallbacksType[None]:
+        assert self.master is not None
+        yield self.master.data.updates.addStepURL(self.stepid, str(name), str(url))
+        return None
+
+    @defer.inlineCallbacks
+    def runCommand(self, command: remotecommand.RemoteCommand) -> InlineCallbacksType[int]:
+        if self.stopped:
+            return CANCELLED
+
+        self.cmd = command
+        command.worker = self.worker
+        try:
+            assert self.build
+            assert self.build.builder.name
+            res = yield command.run(self, self.remote, self.build.builder.name)
+            if command.remote_failure_reason in ("timeout", "timeout_without_output"):
+                self.timed_out = True
+            elif command.remote_failure_reason in ("max_lines_failure",):
+                self.max_lines_reached = True
+        finally:
+            self.cmd = None
+        return res
+
+    def getProperties(self) -> properties.Properties:
+        assert self.build is not None
+        return self.build.getProperties()
+
+    def get_step_factory(self) -> _BuildStepFactory:
+        return self._factory
+
+    def set_step_arg(self, name: str, value: Any) -> None:
+        self._factory.kwargs[name] = value
+        # check if buildstep can still be constructed with the new arguments
+        try:
+            self._factory.buildStep()
+        except Exception:
+            log.msg(f"Cannot set step factory attribute {name} to {value}: step creation fails")
+            raise
+
+    def setupProgress(self) -> None:
+        # this function temporarily does nothing
+        pass
+
+    def setProgress(self, metric: str, value: int) -> None:
+        # this function temporarily does nothing
+        pass
+
+    def getCurrentSummary(self) -> dict[str, str]:
+        if self.description is not None:
+            stepsumm = util.join_list(self.description)
+            if self.descriptionSuffix:
+                stepsumm += ' ' + util.join_list(self.descriptionSuffix)
+        else:
+            stepsumm = 'running'
+        return {'step': stepsumm}
+
+    def getResultSummary(self) -> dict[str, str]:
+        if self.descriptionDone is not None or self.description is not None:
+            stepsumm = util.join_list(self.descriptionDone or self.description)
+            if self.descriptionSuffix:
+                stepsumm += ' ' + util.join_list(self.descriptionSuffix)
+        else:
+            stepsumm = 'finished'
+
+        if self.results != SUCCESS:
+            stepsumm += f' ({statusToString(self.results)})'
+            if self.timed_out:
+                stepsumm += " (timed out)"
+            elif self.max_lines_reached:
+                stepsumm += " (max lines reached)"
+
+        if self.build is not None:
+            stepsumm = self.build.properties.cleanupTextFromSecrets(stepsumm)
+        return {'step': stepsumm}
+
+    def updateSummary(self) -> None:
+        self._update_summary_debouncer()
+
+    def setBuildData(self, name: str, value: bytes, source: str) -> defer.Deferred:
+        # returns a Deferred that yields nothing
+        assert self.master is not None
+        assert self.build is not None
+        return self.master.data.updates.setBuildData(self.build.buildid, name, value, source)
+
+    def addTestResultSets(self) -> defer.Deferred:
+        return defer.succeed(None)
 
     def addTestResult(
         self,
@@ -741,39 +824,10 @@ class BuildStep(
     def run(self) -> defer.Deferred[int]:
         raise NotImplementedError("A custom build step must implement run()")
 
-    @defer.inlineCallbacks
-    def _maybe_interrupt_cmd(self, reason: str | Failure) -> InlineCallbacksType[None]:
-        if not self.cmd:
-            return
-
-        try:
-            yield self.cmd.interrupt(reason)
-        except Exception as e:
-            log.err(e, 'while cancelling command')
-
     def interrupt(self, reason: str | Failure) -> defer.Deferred[None]:
         # Note that this method may be run outside usual step lifecycle (e.g. after run() has
         # already completed), so extra care needs to be taken to prevent race conditions.
         return self._interrupt_deferwaiter.add(self._interrupt_impl(reason))
-
-    @defer.inlineCallbacks
-    def _interrupt_impl(self, reason: str | Failure) -> InlineCallbacksType[None]:
-        if self.stopped:
-            # If we are in the process of interruption and connection is lost then we must tell
-            # the command not to wait for the interruption to complete.
-            if isinstance(reason, Failure) and reason.check(error.ConnectionLost):
-                yield self._maybe_interrupt_cmd(reason)
-            return
-
-        self.stopped = True
-        if self._acquiringLocks:
-            for lock, access, d in self._acquiringLocks:
-                lock.stopWaitingUntilAvailable(self, access, d)
-            self._acquiringLocks = []
-
-        log_name = "cancelled while waiting for locks" if self._waitingForLocks else "cancelled"
-        yield self.addCompleteLog(log_name, str(reason))
-        yield self._maybe_interrupt_cmd(reason)
 
     def releaseLocks(self) -> None:
         log.msg(f"releaseLocks({self}): {self._locks_to_acquire}")
@@ -825,35 +879,6 @@ class BuildStep(
     def getLog(self, name: str) -> plog.Log:
         return self.logs[name]
 
-    @defer.inlineCallbacks
-    def addCompleteLog(self, name: str, text: str | bytes) -> InlineCallbacksType[None]:
-        if self.stepid is None:
-            raise BuildStepCancelled
-        assert self.master is not None
-        logid = yield self.master.data.updates.addLog(self.stepid, util.bytes2unicode(name), 't')
-        _log = cast(plog.PlainLog, self._newLog(name, 't', logid))
-        yield _log.addContent(text)
-        yield _log.finish()
-
-    @defer.inlineCallbacks
-    def addHTMLLog(self, name: str, html: str | bytes) -> InlineCallbacksType[None]:
-        if self.stepid is None:
-            raise BuildStepCancelled
-        assert self.master is not None
-        logid = yield self.master.data.updates.addLog(self.stepid, util.bytes2unicode(name), 'h')
-        _log = cast(plog.HtmlLog, self._newLog(name, 'h', logid))
-        yield _log.addContent(bytes2unicode(html))
-        yield _log.finish()
-
-    @defer.inlineCallbacks
-    def addLogWithFailure(self, why: Failure, logprefix: str = "") -> InlineCallbacksType[None]:
-        # helper for showing exceptions to the users
-        try:
-            yield self.addCompleteLog(logprefix + "err.text", why.getTraceback())
-            yield self.addHTMLLog(logprefix + "err.html", formatFailure(why))
-        except Exception:
-            log.err(Failure(), "error while formatting exceptions")
-
     def addLogWithException(self, why: Failure, logprefix: str = "") -> defer.Deferred[None]:
         return self.addLogWithFailure(Failure(why), logprefix)
 
@@ -879,31 +904,6 @@ class BuildStep(
             if logname in self.logs:
                 observer.setLog(self.logs[logname])
                 self._pendingLogObservers.remove((logname, observer))
-
-    @defer.inlineCallbacks
-    def addURL(self, name: str, url: str) -> InlineCallbacksType[None]:
-        assert self.master is not None
-        yield self.master.data.updates.addStepURL(self.stepid, str(name), str(url))
-        return None
-
-    @defer.inlineCallbacks
-    def runCommand(self, command: remotecommand.RemoteCommand) -> InlineCallbacksType[int]:
-        if self.stopped:
-            return CANCELLED
-
-        self.cmd = command
-        command.worker = self.worker
-        try:
-            assert self.build
-            assert self.build.builder.name
-            res = yield command.run(self, self.remote, self.build.builder.name)
-            if command.remote_failure_reason in ("timeout", "timeout_without_output"):
-                self.timed_out = True
-            elif command.remote_failure_reason in ("max_lines_failure",):
-                self.max_lines_reached = True
-        finally:
-            self.cmd = None
-        return res
 
     def hasStatistic(self, name: str) -> bool:
         return name in self.statistics
