@@ -86,7 +86,7 @@ class ServerArguments:
     )
     kv_cache_ratio: float = field(
         default=0.75, metadata={"help": "Ratio of tokens to process in a block."}
-    )
+    )<<<<<<< ours
 
     # torch
     load_choices: str = field(
@@ -103,3 +103,13 @@ class ServerArguments:
             "help": "Specify the function call parser to be used for extracting function call content from the model's output."
         },
     )
+||||||| original
+
+=======
+
+    # load_choices
+    load_choices: list[str] = field(
+        default="default_v1",
+        metadata={"help": "List of choices for loading models."},
+    )
+>>>>>>> theirs
