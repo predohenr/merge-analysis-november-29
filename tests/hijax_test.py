@@ -815,114 +815,6 @@ class HijaxTest(jtu.JaxTestCase):
 
     self.assertEqual(f(), 2)
 
-  def test_tuple_vmap(self):
-    tup = make_tup(jnp.arange(3.), jnp.arange(3.))
-    out = jax.vmap(lambda x: x, in_axes=TupSpec((0, 0)),
-                   out_axes=TupSpec((0, 0)), axis_size=3)(tup)
-    self.assertAllClose(out.elts, tup.elts)
-
-  def test_tuple_vmap_of_jit(self):
-    # https://github.com/jax-ml/jax/issues/38125
-    tup = make_tup(jnp.arange(3.), jnp.arange(3.))
-    out = jax.vmap(jax.jit(lambda x: x), in_axes=TupSpec((0, 0)),
-                   out_axes=TupSpec((0, 0)), axis_size=3)(tup)
-    self.assertAllClose(out.elts, tup.elts)
-
-  def test_tuple_vmap_int_in_axes_error(self):
-    tup = make_tup(jnp.arange(3.), jnp.arange(3.))
-    with self.assertRaisesRegex(ValueError, "non-array type"):
-      jax.vmap(lambda x: x, axis_size=3)(tup)
-
-  def test_tuple_device_put_error(self):
-    tup = make_tup(jnp.arange(3.), jnp.arange(3.))
-    with self.assertRaisesRegex(NotImplementedError,
-                                "device_put does not yet support"):
-      jax.device_put(tup, jax.devices()[0])
-
-  def test_missing_hitype_method_error(self):
-    @dataclass(frozen=True)
-    class Opaque:
-      val: Any
-
-    @dataclass(frozen=True)
-    class OpaqueTy(HiType):
-      pass
-
-    @dataclass(frozen=True)
-    class OpaqueSpec(MappingSpec):
-      pass
-
-    register_hitype(Opaque, lambda _: OpaqueTy())
-
-    with self.assertRaisesRegex(
-        NotImplementedError, r"vmap requires .*OpaqueTy.* to implement the "
-        r"`dec_rank` method"):
-      jax.vmap(lambda x: x, in_axes=OpaqueSpec(), out_axes=OpaqueSpec(),
-               axis_size=3)(Opaque(jnp.arange(3.)))
-
-  def test_tuple_vmap_internal(self):
-    @jax.vmap
-    def f(x):
-      tup = make_tup(x, 2 * x)
-      return get_tuple_element(tup, 0)
-    x = jnp.arange(3.)
-    self.assertAllClose(f(x), x)
-
-  def test_tuple_vmap_custom_vjp(self):
-    tup = make_tup(jnp.arange(3.), jnp.arange(3.) + 1)
-
-    @jax.custom_vjp
-    def inner(tup):
-      return get_tuple_element(tup, 1)
-    def fwd(tup):
-      assert False  # unused under vmap-of-primal
-    def bwd(*_):
-      assert False
-    inner.defvjp(fwd, bwd)
-
-    f = jax.jit(jax.vmap(inner, in_axes=TupSpec((0, 0)), axis_size=3))
-    self.assertAllClose(f(tup), jnp.arange(3.) + 1)
-
-  def test_tuple_vmap_infer(self):
-    tup = make_tup(jnp.arange(3.), jnp.arange(3.))
-    jax.vmap(lambda _: make_tup(jnp.ones(3), jnp.ones(3)),
-             in_axes=TupSpec((0, 0)), out_axes=batching.infer, axis_size=3)(tup)
-
-  def test_tuple_nested_vmap(self):
-    tup = make_tup(jnp.arange(12.).reshape((3, 4)), jnp.arange(12.).reshape((3, 4)))
-    map1 = jax.vmap(lambda x: x, in_axes=TupSpec((0, 0)), out_axes=TupSpec((0, 0)),
-                    axis_size=3)
-    map2 = jax.vmap(map1, in_axes=TupSpec((1, 1)), out_axes=TupSpec((1, 1)),
-                    axis_size=4)
-    out = map2(tup)
-    self.assertAllClose(out.elts, tup.elts)
-
-  # def test_tuple_vmap_match(self):
-  #   tup = make_tup(jnp.arange(3.), jnp.arange(3.))
-  #   jax.vmap(lambda _: make_tup(jnp.ones(3), jnp.ones(3)),
-  #            in_axes=TupSpec((0, 0)), out_axes=TupSpec((0, 0)), axis_size=3)(tup)
-
-  def test_tuple_vmap_primitive(self):
-    tup = make_tup(jnp.arange(3.), 5.)
-    def f(tup):
-      a, b = get_tuple_element(tup, 0), get_tuple_element(tup, 1)
-      return make_tup(b, a)
-    jax.vmap(f, in_axes=TupSpec((0, None)), out_axes=TupSpec((None, 0)), axis_size=3)(tup)
-
-  def test_tuple_scan_mixed_length_inference(self):
-    # length is inferred from array xs even when hi-type xs are present
-    tup = make_tup(jnp.arange(3.), jnp.arange(3.))
-    def body(c, arr_and_tup):
-      arr, tup = arr_and_tup
-      return c + arr + get_tuple_element(tup, 0), ()
-    c, () = jax.lax.scan(body, 0., (jnp.arange(3.), tup))
-    self.assertAllClose(c, 6.)
-
-  def test_tuple_scan_length_required_error(self):
-    tup = make_tup(jnp.arange(3.), jnp.arange(3.))
-    with self.assertRaisesRegex(ValueError, "must provide `length`"):
-      jax.lax.scan(lambda c, x: (c, ()), 0., tup)
-
   @parameterized.parameters([False, True])
   def test_tuple_scan(self, jit):
     tup = make_tup(jnp.arange(3.), jnp.arange(3. * 4).reshape(3, 4))
@@ -969,27 +861,6 @@ class HijaxTest(jtu.JaxTestCase):
     self.assertAllClose(y, y_)
     self.assertEqual(x.sharding, x_.sharding)
     self.assertEqual(y.sharding, y_.sharding)
-
-  # @jtu.with_explicit_mesh((2, 2), ('i', 'j'))
-  # def test_tuple_shmap_out_specs_error(self, mesh):
-  #   x = jax.device_put(jnp.arange(4.), jax.P('i'))
-  #   y = jax.device_put(jnp.arange(3.), jax.P(None))
-  #   tup = make_tup(x, y)
-
-  #   # TODO(mattjj,yashkatariya): this errors too late, make shmap checks work
-  #   @jax.jit
-  #   @jax.shard_map(in_specs=TupP((jax.P('i'), jax.P(None))),
-  #                  out_specs=TupP((jax.P('i'), jax.P('i'))))  # NOTE!!!!
-  #   def fun(tup):
-  #     a, b = get_tuple_element(tup, 0), get_tuple_element(tup, 1)
-  #     return make_tup(b, a)
-  #   out = fun(tup)
-  #   x_ = get_tuple_element(out, 1)
-  #   y_ = get_tuple_element(out, 0)
-  #   self.assertAllClose(x, x_)
-  #   self.assertAllClose(y, y_)
-  #   self.assertEqual(x.sharding, x_.sharding)
-  #   self.assertEqual(y.sharding, y_.sharding)
 
   @parameterized.parameters([False, True])
   def test_ref_to_tuple(self, jit):
@@ -1111,116 +982,6 @@ class HijaxTest(jtu.JaxTestCase):
     self.assertAllClose(jax.vmap(f)(xs), xs**3)
     self.assertEqual(jax.grad(f)(2.0), 12.0)
 
-  def test_newstyle_hiprimitive_defines_both_types_of_vjp_error(self):
-    class RaiseToStaticPower(VJPHiPrimitive):
-      def __init__(self, in_aval, *, power):
-        self.in_avals = (in_aval,)
-        self.out_aval = in_aval
-        self.params = dict(power=power)
-        super().__init__()
-
-      def expand(self, x):
-        return x ** self.power
-
-      def vjp_fwd(self, x):
-        ans = self(x)
-        return (ans, x)
-
-      def vjp_bwd(self, res, t, xbar_accum):
-        xbar = t * self.power * raise_to_static_power(res, self.power-1)
-        xbar_accum.accum(xbar)
-
-      def vjp_bwd_retval(self, res, t):
-        return (t * self.power * raise_to_static_power(res, self.power-1),)
-
-      def batch(self, _axis_data, args, in_dims):
-        in_dim, = in_dims
-        x, = args
-        return raise_to_static_power(x, self.power), in_dim
-
-    def raise_to_static_power(x, power):
-      x_aval = jax.typeof(x)
-      return RaiseToStaticPower(x_aval, power=power)(x)
-
-    def f(x):
-      return raise_to_static_power(x, power=3)
-
-    with self.assertRaises(AttributeError):
-      f(2.0)
-
-  def test_newstyle_hiprimitive_vmap(self):
-
-    class Mul(VJPHiPrimitive):
-
-      def __init__(self, aval):
-        self.in_avals = (aval, aval)
-        self.out_aval = aval
-        self.params = {}
-        super().__init__()
-
-      def expand(self, x, y):
-        return x * y
-
-      def batch_dim_rule(self, axis_data, in_dims):
-        return in_dims[1] if in_dims[0] is None else in_dims[0]
-
-    def mul(x, y):
-      return Mul(typeof(x))(x, y)
-
-    self.assertAllClose(mul(2.0, 3.0), 6.0)
-    x = jnp.arange(3.0)
-    y = jnp.arange(3.0) + 1.0
-    self.assertAllClose(jax.vmap(mul)(x, y), x * y)
-    x = jnp.arange(6.0).reshape(2, 3)
-    self.assertAllClose(jax.vmap(mul, in_axes=(0, None))(x, y), x * y[None, :])
-    self.assertAllClose(jax.vmap(mul, in_axes=(None, 0))(y, x), x * y[None, :])
-    x = jnp.arange(24.0).reshape(2, 3, 4)
-    f = jax.vmap(mul, in_axes=(0, None))
-    f = jax.vmap(f, in_axes=(2, None), out_axes=2)
-    self.assertAllClose(f(x, y), x * y[None, :, None])
-
-  def test_newstyle_hiprimitive_vmap_jvp_symbolic_zero_tangent(self):
-
-    class Mul(VJPHiPrimitive):
-
-      def __init__(self, aval):
-        self.in_avals = (aval, aval)
-        self.out_aval = aval
-        self.params = {}
-        super().__init__()
-
-      def expand(self, x, y):
-        return x * y
-
-      def jvp(self, primals, tangents):
-        (x, y), (x_dot, y_dot) = primals, tangents
-        x_dot, y_dot = map(instantiate_zeros, (x_dot, y_dot))
-        return mul(x, y), mul(x_dot, y) + mul(x, y_dot)
-
-      def batch_dim_rule(self, axis_data, in_dims):
-        return in_dims[1] if in_dims[0] is None else in_dims[0]
-
-    def mul(x, y):
-      return Mul(typeof(x))(x, y)
-
-    # ys is closed over, so its tangent is a symbolic zero whose aval must be
-    # mapped before reaching the jvp rule under vmap
-    xs, ys = jnp.arange(3.0), jnp.full(3, 2.0)
-    primals_out, tangents_out = jax.jvp(
-        lambda x: jax.vmap(mul)(x, ys), (xs,), (jnp.ones(3),))
-    self.assertAllClose(primals_out, xs * ys)
-    self.assertAllClose(tangents_out, ys)
-
-    primals_out, tangents_out = jax.jvp(
-        lambda x: jax.vmap(mul, in_axes=(0, None))(x, 2.0), (xs,), (jnp.ones(3),))
-    self.assertAllClose(primals_out, 2.0 * xs)
-    self.assertAllClose(tangents_out, jnp.full(3, 2.0))
-    x = jnp.arange(12.0).reshape(3, 4)
-    y = jnp.arange(6.0).reshape(2, 3)
-    f = jax.vmap(mul, in_axes=(None, 0))
-    f = jax.vmap(f, in_axes=(1, None), out_axes=2)
-    self.assertAllClose(f(x, y), x[None, :, :] * y[:, :, None])
-
   @config.numpy_dtype_promotion('standard')
   def test_newstyle_hiprimitive_qarray(self):
 
@@ -1287,95 +1048,12 @@ class HijaxTest(jtu.JaxTestCase):
     x = jax.random.normal(jax.random.key(0), (3, 3), dtype='float32')
     jax.grad(f)(x)
 
-  def test_symbolic_zeros(self):
-
-    class Mul(VJPHiPrimitive):
-      def __init__(self, aval):
-        self.in_avals = (aval, aval)
-        self.out_aval = aval
-        self.params = {}
-        super().__init__()
-
-      def expand(self, x, y):
-        return x * y
-
-      def vjp_fwd(self, nzs_in, x, y):
-        assert list(nzs_in) == list(nzs_in_)  # defined below
-        ans = self(x, y)
-        return ans, (x, y)
-
-      def vjp_bwd(self, res, g, x_acc, y_acc):
-        assert list(nzs_in_) == [not isinstance(x_acc, ad.NullAccum),
-                                 not isinstance(y_acc, ad.NullAccum)]
-        x, y = res
-        x_acc.accum(g * y)
-        y_acc.accum(x * g)
-
-    def mul(x, y):
-      return Mul(typeof(x))(x, y)
-
-    nzs_in_ = (True, False)
-    self.assertAllClose(jax.grad(mul)(2., 3.), 3., check_dtypes=False)
-
-    nzs_in_ = (False, True)
-    self.assertAllClose(jax.grad(mul, 1)(2., 3.), 2., check_dtypes=False)
-
-  def test_symbolic_zeros_retval(self):
-
-    class Mul(VJPHiPrimitive):
-      def __init__(self, aval):
-        self.in_avals = (aval, aval)
-        self.out_aval = aval
-        self.params = {}
-        super().__init__()
-
-      def expand(self, x, y):
-        return x * y
-
-      def vjp_fwd(self, nzs_in, x, y):
-        assert list(nzs_in) == list(nzs_in_)  # defined below
-        ans = self(x, y)
-        return ans, (x, y)
-
-      def vjp_bwd_retval(self, res, g):
-        x, y = res
-        return (g * y, x * g)
-
-    def mul(x, y):
-      return Mul(typeof(x))(x, y)
-
-    nzs_in_ = (True, False)
-    self.assertAllClose(jax.grad(mul)(2., 3.), 3., check_dtypes=False)
-
-    nzs_in_ = (False, True)
-    self.assertAllClose(jax.grad(mul, 1)(2., 3.), 2., check_dtypes=False)
-
   @jtu.with_explicit_mesh((2,), ('data',))
   def test_hijax_primitive_under_shard_map(self, mesh):
     x = jax.device_put(jnp.arange(10), jax.P('data'))
     g = jax.shard_map(square, in_specs=(jax.P('data'),), out_specs=jax.P('data'))
     g(x)
     jax.jit(g)(x)
-
-  def test_hijax_cond_platform_dependent(self):
-    x = jnp.arange(10)
-    result = jax.jit(partial(jax.lax.platform_dependent, cpu=square, default=square))(x)
-    self.assertArraysAllClose(result, x ** 2)
-
-  def test_hijax_primitive_under_remat(self):
-    x = jnp.arange(10)
-    expected = x ** 2
-    with self.subTest("no jit"):
-      self.assertArraysAllClose(jax.remat(square)(x), expected)
-    with self.subTest("jit"):
-      self.assertArraysAllClose(jax.jit(jax.remat(square))(x), expected)
-
-    x = jnp.float32(2.0)
-    expected_grad = jnp.float32(4.0)
-    with self.subTest("jit-of-grad"):
-      with Square.assert_jvp_rule_called_once():
-        actual_grad = jax.jit(jax.grad(jax.remat(square)))(x)
-      self.assertArraysAllClose(actual_grad, expected_grad)
 
   @parameterized.parameters([False, True])
   def test_linearize_rule(self, jit):
@@ -1454,48 +1132,6 @@ class HijaxTest(jtu.JaxTestCase):
     self.assertAllClose(jax.jacfwd(f)(2.0), jnp.cos(2.0))
     self.assertAllClose(jax.jacrev(f)(2.0), jnp.cos(2.0))
 
-  def test_rules_derived_from_jvp_multiple_args(self):
-    zero_tangents_seen = []
-
-    class Mul(VJPHiPrimitive):
-      def __init__(self, x_aval, y_aval):
-        self.in_avals = (x_aval, y_aval)
-        self.out_aval = x_aval
-        self.params = {}
-        super().__init__()
-
-      def expand(self, x, y):
-        return x * y
-
-      def jvp(self, primals, tangents):
-        (x, y), (x_dot, y_dot) = primals, tangents
-        zero_tangents_seen.append((isinstance(x_dot, Zero),
-                                   isinstance(y_dot, Zero)))
-        x_dot, y_dot = instantiate_zeros(x_dot), instantiate_zeros(y_dot)
-        return self(x, y), x_dot * y + x * y_dot
-
-      lin = linearize_from_jvp
-      linearized = apply_derived_linearization
-      vjp_fwd = vjp_fwd_from_jvp
-      vjp_bwd_retval = transpose_jvp
-
-    def mul(x, y):
-      return Mul(jax.typeof(x), jax.typeof(y))(x, y)
-
-    gx, gy = jax.grad(mul, (0, 1))(2.0, 3.0)
-    self.assertAllClose(gx, 3.0, check_dtypes=False)
-    self.assertAllClose(gy, 2.0, check_dtypes=False)
-    # symbolically-zero tangent for one argument
-    self.assertAllClose(jax.grad(mul, 1)(2.0, 3.0), 2.0, check_dtypes=False)
-    _, f_lin = jax.linearize(mul, 2.0, 3.0)
-    self.assertAllClose(f_lin(1.0, 0.0), 3.0, check_dtypes=False)
-    self.assertAllClose(f_lin(0.0, 1.0), 2.0, check_dtypes=False)
-    # the jvp rule sees a symbolic Zero tangent for the constant argument
-    zero_tangents_seen.clear()
-    _, f_lin = jax.linearize(lambda x: mul(x, 3.0), 2.0)
-    self.assertAllClose(f_lin(1.0), 3.0, check_dtypes=False)
-    self.assertIn((False, True), zero_tangents_seen)
-
   @parameterized.parameters([False, True])
   def test_vjp_derived_from_user_lin(self, jit):
     class RaiseToStaticPower(VJPHiPrimitive):
@@ -1530,142 +1166,6 @@ class HijaxTest(jtu.JaxTestCase):
     self.assertEqual(jax.linearize(f, 2.0)[1](1.0), 12.0)
     self.assertEqual(jax.grad(f)(2.0), 12.0)
     self.assertEqual(jax.grad(jax.grad(f))(2.0), 12.0)
-
-  def test_vjp_derived_from_derived_lin(self):
-    # the whole chain: jvp -> derived lin -> derived vjp
-    class Sin(VJPHiPrimitive):
-      def __init__(self, x_aval):
-        self.in_avals = (x_aval,)
-        self.out_aval = x_aval
-        self.params = {}
-        super().__init__()
-
-      def expand(self, x):
-        return jnp.sin(x)
-
-      def jvp(self, primals, tangents):
-        (x,), (x_dot,) = primals, tangents
-        return self(x), jnp.cos(x) * x_dot
-
-      lin = linearize_from_jvp
-      linearized = apply_derived_linearization
-      vjp_fwd = vjp_fwd_from_lin
-      vjp_bwd_retval = transpose_linearized
-
-    def sin(x):
-      return Sin(jax.typeof(x))(x)
-
-    self.assertAllClose(jax.grad(sin)(2.0), jnp.cos(2.0))
-    self.assertAllClose(jax.jit(jax.grad(sin))(2.0), jnp.cos(2.0))
-    self.assertAllClose(jax.grad(jax.grad(sin))(2.0), -jnp.sin(2.0))
-
-  def test_jvp_derived_from_lin(self):
-    class RaiseToStaticPower(VJPHiPrimitive):
-      def __init__(self, in_aval, *, power):
-        self.in_avals = (in_aval,)
-        self.out_aval = in_aval
-        self.params = dict(power=power)
-        super().__init__()
-
-      def expand(self, x):
-        return x ** self.power
-
-      def lin(self, nzs_in, x):
-        return self(x), x
-
-      def linearized(self, x, t):
-        return t * self.power * raise_to_static_power(x, self.power-1)
-
-      jvp = jvp_from_lin
-      vjp_fwd = vjp_fwd_from_lin
-      vjp_bwd_retval = transpose_linearized
-
-      def batch_dim_rule(self, _axis_data, in_dims):
-        return in_dims[0]
-
-    def raise_to_static_power(x, power):
-      return RaiseToStaticPower(jax.typeof(x), power=power)(x)
-
-    def f(x):
-      return raise_to_static_power(x, 3)
-
-    self.assertEqual(jax.jvp(f, (2.0,), (1.0,)), (8.0, 12.0))
-    self.assertEqual(jax.grad(f)(2.0), 12.0)
-    self.assertEqual(jax.hessian(f)(2.0), 12.0)
-
-  def test_jvp_from_lin_circular_error(self):
-    class Sin(VJPHiPrimitive):
-      def __init__(self, x_aval):
-        self.in_avals = (x_aval,)
-        self.out_aval = x_aval
-        self.params = {}
-        super().__init__()
-
-      def expand(self, x):
-        return jnp.sin(x)
-
-      jvp = jvp_from_lin
-      lin = linearize_from_jvp
-      linearized = apply_derived_linearization
-
-    def sin(x):
-      return Sin(jax.typeof(x))(x)
-
-    with self.assertRaisesRegex(TypeError, 'jvp_from_lin'):
-      jax.jvp(sin, (2.0,), (1.0,))
-
-  def test_derived_rules_with_static_params(self):
-    class ApplyAndScale(VJPHiPrimitive):
-      def __init__(self, x_aval, *, f, scale):
-        self.in_avals = (x_aval,)
-        self.out_aval = x_aval
-        self.params = dict(f=f, scale=scale)
-        super().__init__()
-
-      def expand(self, x):
-        return self.scale * self.f(x)
-
-      def jvp(self, primals, tangents):
-        (x,), (t,) = primals, tangents
-        return self(x), self.scale * jax.jvp(self.f, (x,), (t,))[1]
-
-      lin = linearize_from_jvp
-      linearized = apply_derived_linearization
-      vjp_fwd = vjp_fwd_from_jvp
-      vjp_bwd_retval = transpose_jvp
-
-    def apply_and_scale(f, scale, x):
-      return ApplyAndScale(jax.typeof(x), f=f, scale=scale)(x)
-
-    f = lambda x: apply_and_scale(jnp.sin, 2.0, x)
-    self.assertAllClose(f(2.0), 2 * jnp.sin(2.0))
-    self.assertAllClose(jax.grad(f)(2.0), 2 * jnp.cos(2.0))
-    self.assertAllClose(jax.jit(jax.grad(f))(2.0), 2 * jnp.cos(2.0))
-    self.assertAllClose(jax.grad(jax.grad(f))(2.0), -2 * jnp.sin(2.0))
-    self.assertAllClose(jax.linearize(f, 2.0)[1](1.0), 2 * jnp.cos(2.0))
-
-  def test_rules_derived_from_jvp_error_messages(self):
-    class Sin(VJPHiPrimitive):
-      def __init__(self, x_aval):
-        self.in_avals = (x_aval,)
-        self.out_aval = x_aval
-        self.params = {}
-        super().__init__()
-
-      def expand(self, x):
-        return jnp.sin(x)
-
-      def jvp(self, primals, tangents):
-        (x,), (x_dot,) = primals, tangents
-        return self(x), jnp.cos(x) * x_dot
-
-    def sin(x):
-      return Sin(jax.typeof(x))(x)
-
-    with self.assertRaisesRegex(NotImplementedError, 'vjp_fwd_from_jvp'):
-      jax.grad(sin)(2.0)
-    with self.assertRaisesRegex(NotImplementedError, 'linearize_from_jvp'):
-      jax.linearize(sin, 2.0)
 
   @jtu.with_explicit_mesh((2, 2), ('i', 'j'))
   def test_grad_remat_hitype(self, mesh):
@@ -1814,6 +1314,506 @@ class HijaxTest(jtu.JaxTestCase):
     traced_jaxpr = jax.jit(f).trace(0, x_ref).jaxpr
     self.assertEqual(traced_jaxpr.effects,
                      {state.WriteEffect(traced_jaxpr.jaxpr.invars[1])})
+
+  def test_tuple_vmap(self):
+    tup = make_tup(jnp.arange(3.), jnp.arange(3.))
+    out = jax.vmap(lambda x: x, in_axes=TupSpec((0, 0)),
+                   out_axes=TupSpec((0, 0)), axis_size=3)(tup)
+    self.assertAllClose(out.elts, tup.elts)
+
+  def test_tuple_vmap_of_jit(self):
+    # https://github.com/jax-ml/jax/issues/38125
+    tup = make_tup(jnp.arange(3.), jnp.arange(3.))
+    out = jax.vmap(jax.jit(lambda x: x), in_axes=TupSpec((0, 0)),
+                   out_axes=TupSpec((0, 0)), axis_size=3)(tup)
+    self.assertAllClose(out.elts, tup.elts)
+
+  def test_tuple_vmap_int_in_axes_error(self):
+    tup = make_tup(jnp.arange(3.), jnp.arange(3.))
+    with self.assertRaisesRegex(ValueError, "non-array type"):
+      jax.vmap(lambda x: x, axis_size=3)(tup)
+
+  def test_tuple_device_put_error(self):
+    tup = make_tup(jnp.arange(3.), jnp.arange(3.))
+    with self.assertRaisesRegex(NotImplementedError,
+                                "device_put does not yet support"):
+      jax.device_put(tup, jax.devices()[0])
+
+  def test_missing_hitype_method_error(self):
+    @dataclass(frozen=True)
+    class Opaque:
+      val: Any
+
+    @dataclass(frozen=True)
+    class OpaqueTy(HiType):
+      pass
+
+    @dataclass(frozen=True)
+    class OpaqueSpec(MappingSpec):
+      pass
+
+    register_hitype(Opaque, lambda _: OpaqueTy())
+
+    with self.assertRaisesRegex(
+        NotImplementedError, r"vmap requires .*OpaqueTy.* to implement the "
+        r"`dec_rank` method"):
+      jax.vmap(lambda x: x, in_axes=OpaqueSpec(), out_axes=OpaqueSpec(),
+               axis_size=3)(Opaque(jnp.arange(3.)))
+
+  def test_tuple_vmap_internal(self):
+    @jax.vmap
+    def f(x):
+      tup = make_tup(x, 2 * x)
+      return get_tuple_element(tup, 0)
+    x = jnp.arange(3.)
+    self.assertAllClose(f(x), x)
+
+  def test_tuple_vmap_custom_vjp(self):
+    tup = make_tup(jnp.arange(3.), jnp.arange(3.) + 1)
+
+    @jax.custom_vjp
+    def inner(tup):
+      return get_tuple_element(tup, 1)
+    def fwd(tup):
+      assert False  # unused under vmap-of-primal
+    def bwd(*_):
+      assert False
+    inner.defvjp(fwd, bwd)
+
+    f = jax.jit(jax.vmap(inner, in_axes=TupSpec((0, 0)), axis_size=3))
+    self.assertAllClose(f(tup), jnp.arange(3.) + 1)
+
+  def test_tuple_vmap_infer(self):
+    tup = make_tup(jnp.arange(3.), jnp.arange(3.))
+    jax.vmap(lambda _: make_tup(jnp.ones(3), jnp.ones(3)),
+             in_axes=TupSpec((0, 0)), out_axes=batching.infer, axis_size=3)(tup)
+
+  def test_tuple_nested_vmap(self):
+    tup = make_tup(jnp.arange(12.).reshape((3, 4)), jnp.arange(12.).reshape((3, 4)))
+    map1 = jax.vmap(lambda x: x, in_axes=TupSpec((0, 0)), out_axes=TupSpec((0, 0)),
+                    axis_size=3)
+    map2 = jax.vmap(map1, in_axes=TupSpec((1, 1)), out_axes=TupSpec((1, 1)),
+                    axis_size=4)
+    out = map2(tup)
+    self.assertAllClose(out.elts, tup.elts)
+
+  # def test_tuple_vmap_match(self):
+  #   tup = make_tup(jnp.arange(3.), jnp.arange(3.))
+  #   jax.vmap(lambda _: make_tup(jnp.ones(3), jnp.ones(3)),
+  #            in_axes=TupSpec((0, 0)), out_axes=TupSpec((0, 0)), axis_size=3)(tup)
+
+  def test_tuple_vmap_primitive(self):
+    tup = make_tup(jnp.arange(3.), 5.)
+    def f(tup):
+      a, b = get_tuple_element(tup, 0), get_tuple_element(tup, 1)
+      return make_tup(b, a)
+    jax.vmap(f, in_axes=TupSpec((0, None)), out_axes=TupSpec((None, 0)), axis_size=3)(tup)
+
+  def test_tuple_scan_mixed_length_inference(self):
+    # length is inferred from array xs even when hi-type xs are present
+    tup = make_tup(jnp.arange(3.), jnp.arange(3.))
+    def body(c, arr_and_tup):
+      arr, tup = arr_and_tup
+      return c + arr + get_tuple_element(tup, 0), ()
+    c, () = jax.lax.scan(body, 0., (jnp.arange(3.), tup))
+    self.assertAllClose(c, 6.)
+
+  def test_tuple_scan_length_required_error(self):
+    tup = make_tup(jnp.arange(3.), jnp.arange(3.))
+    with self.assertRaisesRegex(ValueError, "must provide `length`"):
+      jax.lax.scan(lambda c, x: (c, ()), 0., tup)
+
+  # @jtu.with_explicit_mesh((2, 2), ('i', 'j'))
+  # def test_tuple_shmap_out_specs_error(self, mesh):
+  #   x = jax.device_put(jnp.arange(4.), jax.P('i'))
+  #   y = jax.device_put(jnp.arange(3.), jax.P(None))
+  #   tup = make_tup(x, y)
+
+  #   # TODO(mattjj,yashkatariya): this errors too late, make shmap checks work
+  #   @jax.jit
+  #   @jax.shard_map(in_specs=TupP((jax.P('i'), jax.P(None))),
+  #                  out_specs=TupP((jax.P('i'), jax.P('i'))))  # NOTE!!!!
+  #   def fun(tup):
+  #     a, b = get_tuple_element(tup, 0), get_tuple_element(tup, 1)
+  #     return make_tup(b, a)
+  #   out = fun(tup)
+  #   x_ = get_tuple_element(out, 1)
+  #   y_ = get_tuple_element(out, 0)
+  #   self.assertAllClose(x, x_)
+  #   self.assertAllClose(y, y_)
+  #   self.assertEqual(x.sharding, x_.sharding)
+  #   self.assertEqual(y.sharding, y_.sharding)
+
+  def test_newstyle_hiprimitive_defines_both_types_of_vjp_error(self):
+    class RaiseToStaticPower(VJPHiPrimitive):
+      def __init__(self, in_aval, *, power):
+        self.in_avals = (in_aval,)
+        self.out_aval = in_aval
+        self.params = dict(power=power)
+        super().__init__()
+
+      def expand(self, x):
+        return x ** self.power
+
+      def vjp_fwd(self, x):
+        ans = self(x)
+        return (ans, x)
+
+      def vjp_bwd(self, res, t, xbar_accum):
+        xbar = t * self.power * raise_to_static_power(res, self.power-1)
+        xbar_accum.accum(xbar)
+
+      def vjp_bwd_retval(self, res, t):
+        return (t * self.power * raise_to_static_power(res, self.power-1),)
+
+      def batch(self, _axis_data, args, in_dims):
+        in_dim, = in_dims
+        x, = args
+        return raise_to_static_power(x, self.power), in_dim
+
+    def raise_to_static_power(x, power):
+      x_aval = jax.typeof(x)
+      return RaiseToStaticPower(x_aval, power=power)(x)
+
+    def f(x):
+      return raise_to_static_power(x, power=3)
+
+    with self.assertRaises(AttributeError):
+      f(2.0)
+
+  def test_newstyle_hiprimitive_vmap(self):
+
+    class Mul(VJPHiPrimitive):
+
+      def __init__(self, aval):
+        self.in_avals = (aval, aval)
+        self.out_aval = aval
+        self.params = {}
+        super().__init__()
+
+      def expand(self, x, y):
+        return x * y
+
+      def batch_dim_rule(self, axis_data, in_dims):
+        return in_dims[1] if in_dims[0] is None else in_dims[0]
+
+    def mul(x, y):
+      return Mul(typeof(x))(x, y)
+
+    self.assertAllClose(mul(2.0, 3.0), 6.0)
+    x = jnp.arange(3.0)
+    y = jnp.arange(3.0) + 1.0
+    self.assertAllClose(jax.vmap(mul)(x, y), x * y)
+    x = jnp.arange(6.0).reshape(2, 3)
+    self.assertAllClose(jax.vmap(mul, in_axes=(0, None))(x, y), x * y[None, :])
+    self.assertAllClose(jax.vmap(mul, in_axes=(None, 0))(y, x), x * y[None, :])
+    x = jnp.arange(24.0).reshape(2, 3, 4)
+    f = jax.vmap(mul, in_axes=(0, None))
+    f = jax.vmap(f, in_axes=(2, None), out_axes=2)
+    self.assertAllClose(f(x, y), x * y[None, :, None])
+
+  def test_newstyle_hiprimitive_vmap_jvp_symbolic_zero_tangent(self):
+
+    class Mul(VJPHiPrimitive):
+
+      def __init__(self, aval):
+        self.in_avals = (aval, aval)
+        self.out_aval = aval
+        self.params = {}
+        super().__init__()
+
+      def expand(self, x, y):
+        return x * y
+
+      def jvp(self, primals, tangents):
+        (x, y), (x_dot, y_dot) = primals, tangents
+        x_dot, y_dot = map(instantiate_zeros, (x_dot, y_dot))
+        return mul(x, y), mul(x_dot, y) + mul(x, y_dot)
+
+      def batch_dim_rule(self, axis_data, in_dims):
+        return in_dims[1] if in_dims[0] is None else in_dims[0]
+
+    def mul(x, y):
+      return Mul(typeof(x))(x, y)
+
+    # ys is closed over, so its tangent is a symbolic zero whose aval must be
+    # mapped before reaching the jvp rule under vmap
+    xs, ys = jnp.arange(3.0), jnp.full(3, 2.0)
+    primals_out, tangents_out = jax.jvp(
+        lambda x: jax.vmap(mul)(x, ys), (xs,), (jnp.ones(3),))
+    self.assertAllClose(primals_out, xs * ys)
+    self.assertAllClose(tangents_out, ys)
+
+    primals_out, tangents_out = jax.jvp(
+        lambda x: jax.vmap(mul, in_axes=(0, None))(x, 2.0), (xs,), (jnp.ones(3),))
+    self.assertAllClose(primals_out, 2.0 * xs)
+    self.assertAllClose(tangents_out, jnp.full(3, 2.0))
+    x = jnp.arange(12.0).reshape(3, 4)
+    y = jnp.arange(6.0).reshape(2, 3)
+    f = jax.vmap(mul, in_axes=(None, 0))
+    f = jax.vmap(f, in_axes=(1, None), out_axes=2)
+    self.assertAllClose(f(x, y), x[None, :, :] * y[:, :, None])
+
+  def test_symbolic_zeros(self):
+
+    class Mul(VJPHiPrimitive):
+      def __init__(self, aval):
+        self.in_avals = (aval, aval)
+        self.out_aval = aval
+        self.params = {}
+        super().__init__()
+
+      def expand(self, x, y):
+        return x * y
+
+      def vjp_fwd(self, nzs_in, x, y):
+        assert list(nzs_in) == list(nzs_in_)  # defined below
+        ans = self(x, y)
+        return ans, (x, y)
+
+      def vjp_bwd(self, res, g, x_acc, y_acc):
+        assert list(nzs_in_) == [not isinstance(x_acc, ad.NullAccum),
+                                 not isinstance(y_acc, ad.NullAccum)]
+        x, y = res
+        x_acc.accum(g * y)
+        y_acc.accum(x * g)
+
+    def mul(x, y):
+      return Mul(typeof(x))(x, y)
+
+    nzs_in_ = (True, False)
+    self.assertAllClose(jax.grad(mul)(2., 3.), 3., check_dtypes=False)
+
+    nzs_in_ = (False, True)
+    self.assertAllClose(jax.grad(mul, 1)(2., 3.), 2., check_dtypes=False)
+
+  def test_symbolic_zeros_retval(self):
+
+    class Mul(VJPHiPrimitive):
+      def __init__(self, aval):
+        self.in_avals = (aval, aval)
+        self.out_aval = aval
+        self.params = {}
+        super().__init__()
+
+      def expand(self, x, y):
+        return x * y
+
+      def vjp_fwd(self, nzs_in, x, y):
+        assert list(nzs_in) == list(nzs_in_)  # defined below
+        ans = self(x, y)
+        return ans, (x, y)
+
+      def vjp_bwd_retval(self, res, g):
+        x, y = res
+        return (g * y, x * g)
+
+    def mul(x, y):
+      return Mul(typeof(x))(x, y)
+
+    nzs_in_ = (True, False)
+    self.assertAllClose(jax.grad(mul)(2., 3.), 3., check_dtypes=False)
+
+    nzs_in_ = (False, True)
+    self.assertAllClose(jax.grad(mul, 1)(2., 3.), 2., check_dtypes=False)
+
+  def test_hijax_cond_platform_dependent(self):
+    x = jnp.arange(10)
+    result = jax.jit(partial(jax.lax.platform_dependent, cpu=square, default=square))(x)
+    self.assertArraysAllClose(result, x ** 2)
+
+  def test_hijax_primitive_under_remat(self):
+    x = jnp.arange(10)
+    expected = x ** 2
+    with self.subTest("no jit"):
+      self.assertArraysAllClose(jax.remat(square)(x), expected)
+    with self.subTest("jit"):
+      self.assertArraysAllClose(jax.jit(jax.remat(square))(x), expected)
+
+    x = jnp.float32(2.0)
+    expected_grad = jnp.float32(4.0)
+    with self.subTest("jit-of-grad"):
+      with Square.assert_jvp_rule_called_once():
+        actual_grad = jax.jit(jax.grad(jax.remat(square)))(x)
+      self.assertArraysAllClose(actual_grad, expected_grad)
+
+  def test_rules_derived_from_jvp_multiple_args(self):
+    zero_tangents_seen = []
+
+    class Mul(VJPHiPrimitive):
+      def __init__(self, x_aval, y_aval):
+        self.in_avals = (x_aval, y_aval)
+        self.out_aval = x_aval
+        self.params = {}
+        super().__init__()
+
+      def expand(self, x, y):
+        return x * y
+
+      def jvp(self, primals, tangents):
+        (x, y), (x_dot, y_dot) = primals, tangents
+        zero_tangents_seen.append((isinstance(x_dot, Zero),
+                                   isinstance(y_dot, Zero)))
+        x_dot, y_dot = instantiate_zeros(x_dot), instantiate_zeros(y_dot)
+        return self(x, y), x_dot * y + x * y_dot
+
+      lin = linearize_from_jvp
+      linearized = apply_derived_linearization
+      vjp_fwd = vjp_fwd_from_jvp
+      vjp_bwd_retval = transpose_jvp
+
+    def mul(x, y):
+      return Mul(jax.typeof(x), jax.typeof(y))(x, y)
+
+    gx, gy = jax.grad(mul, (0, 1))(2.0, 3.0)
+    self.assertAllClose(gx, 3.0, check_dtypes=False)
+    self.assertAllClose(gy, 2.0, check_dtypes=False)
+    # symbolically-zero tangent for one argument
+    self.assertAllClose(jax.grad(mul, 1)(2.0, 3.0), 2.0, check_dtypes=False)
+    _, f_lin = jax.linearize(mul, 2.0, 3.0)
+    self.assertAllClose(f_lin(1.0, 0.0), 3.0, check_dtypes=False)
+    self.assertAllClose(f_lin(0.0, 1.0), 2.0, check_dtypes=False)
+    # the jvp rule sees a symbolic Zero tangent for the constant argument
+    zero_tangents_seen.clear()
+    _, f_lin = jax.linearize(lambda x: mul(x, 3.0), 2.0)
+    self.assertAllClose(f_lin(1.0), 3.0, check_dtypes=False)
+    self.assertIn((False, True), zero_tangents_seen)
+
+  def test_vjp_derived_from_derived_lin(self):
+    # the whole chain: jvp -> derived lin -> derived vjp
+    class Sin(VJPHiPrimitive):
+      def __init__(self, x_aval):
+        self.in_avals = (x_aval,)
+        self.out_aval = x_aval
+        self.params = {}
+        super().__init__()
+
+      def expand(self, x):
+        return jnp.sin(x)
+
+      def jvp(self, primals, tangents):
+        (x,), (x_dot,) = primals, tangents
+        return self(x), jnp.cos(x) * x_dot
+
+      lin = linearize_from_jvp
+      linearized = apply_derived_linearization
+      vjp_fwd = vjp_fwd_from_lin
+      vjp_bwd_retval = transpose_linearized
+
+    def sin(x):
+      return Sin(jax.typeof(x))(x)
+
+    self.assertAllClose(jax.grad(sin)(2.0), jnp.cos(2.0))
+    self.assertAllClose(jax.jit(jax.grad(sin))(2.0), jnp.cos(2.0))
+    self.assertAllClose(jax.grad(jax.grad(sin))(2.0), -jnp.sin(2.0))
+
+  def test_jvp_derived_from_lin(self):
+    class RaiseToStaticPower(VJPHiPrimitive):
+      def __init__(self, in_aval, *, power):
+        self.in_avals = (in_aval,)
+        self.out_aval = in_aval
+        self.params = dict(power=power)
+        super().__init__()
+
+      def expand(self, x):
+        return x ** self.power
+
+      def lin(self, nzs_in, x):
+        return self(x), x
+
+      def linearized(self, x, t):
+        return t * self.power * raise_to_static_power(x, self.power-1)
+
+      jvp = jvp_from_lin
+      vjp_fwd = vjp_fwd_from_lin
+      vjp_bwd_retval = transpose_linearized
+
+      def batch_dim_rule(self, _axis_data, in_dims):
+        return in_dims[0]
+
+    def raise_to_static_power(x, power):
+      return RaiseToStaticPower(jax.typeof(x), power=power)(x)
+
+    def f(x):
+      return raise_to_static_power(x, 3)
+
+    self.assertEqual(jax.jvp(f, (2.0,), (1.0,)), (8.0, 12.0))
+    self.assertEqual(jax.grad(f)(2.0), 12.0)
+    self.assertEqual(jax.hessian(f)(2.0), 12.0)
+
+  def test_jvp_from_lin_circular_error(self):
+    class Sin(VJPHiPrimitive):
+      def __init__(self, x_aval):
+        self.in_avals = (x_aval,)
+        self.out_aval = x_aval
+        self.params = {}
+        super().__init__()
+
+      def expand(self, x):
+        return jnp.sin(x)
+
+      jvp = jvp_from_lin
+      lin = linearize_from_jvp
+      linearized = apply_derived_linearization
+
+    def sin(x):
+      return Sin(jax.typeof(x))(x)
+
+    with self.assertRaisesRegex(TypeError, 'jvp_from_lin'):
+      jax.jvp(sin, (2.0,), (1.0,))
+
+  def test_derived_rules_with_static_params(self):
+    class ApplyAndScale(VJPHiPrimitive):
+      def __init__(self, x_aval, *, f, scale):
+        self.in_avals = (x_aval,)
+        self.out_aval = x_aval
+        self.params = dict(f=f, scale=scale)
+        super().__init__()
+
+      def expand(self, x):
+        return self.scale * self.f(x)
+
+      def jvp(self, primals, tangents):
+        (x,), (t,) = primals, tangents
+        return self(x), self.scale * jax.jvp(self.f, (x,), (t,))[1]
+
+      lin = linearize_from_jvp
+      linearized = apply_derived_linearization
+      vjp_fwd = vjp_fwd_from_jvp
+      vjp_bwd_retval = transpose_jvp
+
+    def apply_and_scale(f, scale, x):
+      return ApplyAndScale(jax.typeof(x), f=f, scale=scale)(x)
+
+    f = lambda x: apply_and_scale(jnp.sin, 2.0, x)
+    self.assertAllClose(f(2.0), 2 * jnp.sin(2.0))
+    self.assertAllClose(jax.grad(f)(2.0), 2 * jnp.cos(2.0))
+    self.assertAllClose(jax.jit(jax.grad(f))(2.0), 2 * jnp.cos(2.0))
+    self.assertAllClose(jax.grad(jax.grad(f))(2.0), -2 * jnp.sin(2.0))
+    self.assertAllClose(jax.linearize(f, 2.0)[1](1.0), 2 * jnp.cos(2.0))
+
+  def test_rules_derived_from_jvp_error_messages(self):
+    class Sin(VJPHiPrimitive):
+      def __init__(self, x_aval):
+        self.in_avals = (x_aval,)
+        self.out_aval = x_aval
+        self.params = {}
+        super().__init__()
+
+      def expand(self, x):
+        return jnp.sin(x)
+
+      def jvp(self, primals, tangents):
+        (x,), (x_dot,) = primals, tangents
+        return self(x), jnp.cos(x) * x_dot
+
+    def sin(x):
+      return Sin(jax.typeof(x))(x)
+
+    with self.assertRaisesRegex(NotImplementedError, 'vjp_fwd_from_jvp'):
+      jax.grad(sin)(2.0)
+    with self.assertRaisesRegex(NotImplementedError, 'linearize_from_jvp'):
+      jax.linearize(sin, 2.0)
 
   def test_lower_preserves_arg_names_for_shaped_arrays(self):
     x = jnp.array(1.0)
