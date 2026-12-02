@@ -78,6 +78,175 @@ def test_backend_returns_what_you_put_in(xs):
         assert distinct_backend_contents == set(values)
 
 
+@pytest.fixture(scope="function", params=["memory", "directory"])
+def exampledatabase(request, tmp_path):
+    if request.param == "memory":
+        return InMemoryExampleDatabase()
+    assert request.param == "directory"
+    return DirectoryBasedExampleDatabase(tmp_path / "examples")
+
+
+@contextmanager
+def ga_empty_artifact(
+    date: Optional[datetime] = None, path: Optional[Path] = None
+) -> Iterator[tuple[Path, Path]]:
+    """Creates an empty GitHub artifact."""
+    if date:
+        timestamp = date.isoformat().replace(":", "_")
+    else:
+        timestamp = datetime.now(timezone.utc).isoformat().replace(":", "_")
+
+    temp_dir = None
+    if not path:
+        temp_dir = tempfile.mkdtemp()
+        path = Path(temp_dir) / "github-artifacts"
+
+    path.mkdir(parents=True, exist_ok=True)
+    zip_path = path / f"{timestamp}.zip"
+
+    with zipfile.ZipFile(zip_path, "w"):
+        pass
+
+    try:
+        yield (path, zip_path)
+    finally:
+        if temp_dir:
+            rmtree(temp_dir)
+
+
+@pytest.mark.parametrize("dirs", [[], ["subdir"]])
+def test_database_directory_inaccessible(dirs, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        configuration, "__hypothesis_home_directory", tmp_path.joinpath(*dirs)
+    )
+    tmp_path.chmod(0o000)
+    with (
+        nullcontext()
+        if WINDOWS
+        else pytest.warns(HypothesisWarning, match=".*the default location is unusable")
+    ):
+        database = _db_for_path(not_set)
+    database.save(b"fizz", b"buzz")
+
+
+@skipif_emscripten
+def test_background_write_database():
+    db = BackgroundWriteDatabase(InMemoryExampleDatabase())
+    db.save(b"a", b"b")
+    db.save(b"a", b"c")
+    db.save(b"a", b"d")
+    assert set(db.fetch(b"a")) == {b"b", b"c", b"d"}
+
+    db.move(b"a", b"a2", b"b")
+    assert set(db.fetch(b"a")) == {b"c", b"d"}
+    assert set(db.fetch(b"a2")) == {b"b"}
+
+    db.delete(b"a", b"c")
+    assert set(db.fetch(b"a")) == {b"d"}
+
+
+@given(lists(nodes()))
+# covering examples
+@example(nodes_inline(True))
+@example(nodes_inline(1))
+@example(nodes_inline(0.0))
+@example(nodes_inline(-0.0))
+@example(nodes_inline("a"))
+@example(nodes_inline(b"a"))
+@example(nodes_inline(b"a" * 50))
+@example(nodes_inline(b"1" * 100_000))  # really long bytes
+def test_nodes_roundtrips(nodes1):
+    s1 = choices_to_bytes([n.value for n in nodes1])
+    assert isinstance(s1, bytes)
+    ir2 = choices_from_bytes(s1)
+    assert len(nodes1) == len(ir2)
+
+    for n1, v2 in zip(nodes1, ir2):
+        assert choice_equal(n1.value, v2)
+
+    s2 = choices_to_bytes(ir2)
+    assert s1 == s2
+
+
+@given(st.integers(min_value=0))
+def test_uleb_128_roundtrips(n1):
+    buffer1 = _pack_uleb128(n1)
+    idx, n2 = _unpack_uleb128(buffer1)
+    assert idx == len(buffer1)
+    assert n1 == n2
+
+
+@skipif_emscripten
+@pytest.mark.skipif(settings._current_profile == "crosshair", reason="takes ages")
+def test_database_listener_background_write():
+    _database_conforms_to_listener_api(
+        lambda path: BackgroundWriteDatabase(InMemoryExampleDatabase()),
+        flush=lambda db: db._join(),
+    )
+
+
+@checks_deprecated_behaviour
+def test_deprecated_example_database_path(tmp_path):
+    ExampleDatabase(tmp_path)
+
+
+@checks_deprecated_behaviour
+def test_deprecated_example_database_memory():
+    ExampleDatabase(":memory:")
+
+
+@checks_deprecated_behaviour
+def test_deprecated_example_database_no_args():
+    ExampleDatabase()
+
+
+@pytest.mark.parametrize(
+    "db1, db2",
+    [
+        (DirectoryBasedExampleDatabase("a"), DirectoryBasedExampleDatabase("a")),
+        (
+            MultiplexedDatabase(
+                DirectoryBasedExampleDatabase("a"), DirectoryBasedExampleDatabase("b")
+            ),
+            MultiplexedDatabase(
+                DirectoryBasedExampleDatabase("a"), DirectoryBasedExampleDatabase("b")
+            ),
+        ),
+        (
+            ReadOnlyDatabase(DirectoryBasedExampleDatabase("a")),
+            ReadOnlyDatabase(DirectoryBasedExampleDatabase("a")),
+        ),
+        (
+            GitHubArtifactDatabase("owner1", "repo1"),
+            GitHubArtifactDatabase("owner1", "repo1"),
+        ),
+    ],
+)
+def test_database_equal(db1, db2):
+    assert db1 == db2
+
+
+@pytest.mark.parametrize(
+    "db1, db2",
+    [
+        (InMemoryExampleDatabase(), InMemoryExampleDatabase()),
+        (InMemoryExampleDatabase(), DirectoryBasedExampleDatabase("a")),
+        (BackgroundWriteDatabase(InMemoryExampleDatabase()), InMemoryExampleDatabase()),
+        (DirectoryBasedExampleDatabase("a"), DirectoryBasedExampleDatabase("b")),
+        (
+            ReadOnlyDatabase(DirectoryBasedExampleDatabase("a")),
+            ReadOnlyDatabase(DirectoryBasedExampleDatabase("b")),
+        ),
+        (
+            GitHubArtifactDatabase("owner1", "repo1"),
+            GitHubArtifactDatabase("owner2", "repo2"),
+        ),
+    ],
+)
+def test_database_not_equal(db1, db2):
+    assert db1 != db2
+
+
 def test_can_delete_keys():
     backend = InMemoryExampleDatabase()
     backend.save(b"foo", b"bar")
@@ -101,14 +270,6 @@ def test_default_on_disk_database_is_dir(tmp_path):
 def test_does_not_error_when_fetching_when_not_exist(tmp_path):
     db = DirectoryBasedExampleDatabase(tmp_path / "examples")
     db.fetch(b"foo")
-
-
-@pytest.fixture(scope="function", params=["memory", "directory"])
-def exampledatabase(request, tmp_path):
-    if request.param == "memory":
-        return InMemoryExampleDatabase()
-    assert request.param == "directory"
-    return DirectoryBasedExampleDatabase(tmp_path / "examples")
 
 
 def test_can_delete_a_key_that_is_not_present(exampledatabase):
@@ -210,34 +371,6 @@ def test_ga_require_readonly_wrapping():
     database.save(b"foo", b"bar")
     database.move(b"foo", b"bar", b"foobar")
     database.delete(b"foo", b"bar")
-
-
-@contextmanager
-def ga_empty_artifact(
-    date: Optional[datetime] = None, path: Optional[Path] = None
-) -> Iterator[tuple[Path, Path]]:
-    """Creates an empty GitHub artifact."""
-    if date:
-        timestamp = date.isoformat().replace(":", "_")
-    else:
-        timestamp = datetime.now(timezone.utc).isoformat().replace(":", "_")
-
-    temp_dir = None
-    if not path:
-        temp_dir = tempfile.mkdtemp()
-        path = Path(temp_dir) / "github-artifacts"
-
-    path.mkdir(parents=True, exist_ok=True)
-    zip_path = path / f"{timestamp}.zip"
-
-    with zipfile.ZipFile(zip_path, "w"):
-        pass
-
-    try:
-        yield (path, zip_path)
-    finally:
-        if temp_dir:
-            rmtree(temp_dir)
 
 
 def test_ga_empty_read():
@@ -466,68 +599,6 @@ def test_gadb_coverage():
     state.values_agree(b"key")
 
 
-@pytest.mark.parametrize("dirs", [[], ["subdir"]])
-def test_database_directory_inaccessible(dirs, tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        configuration, "__hypothesis_home_directory", tmp_path.joinpath(*dirs)
-    )
-    tmp_path.chmod(0o000)
-    with (
-        nullcontext()
-        if WINDOWS
-        else pytest.warns(HypothesisWarning, match=".*the default location is unusable")
-    ):
-        database = _db_for_path(not_set)
-    database.save(b"fizz", b"buzz")
-
-
-@skipif_emscripten
-def test_background_write_database():
-    db = BackgroundWriteDatabase(InMemoryExampleDatabase())
-    db.save(b"a", b"b")
-    db.save(b"a", b"c")
-    db.save(b"a", b"d")
-    assert set(db.fetch(b"a")) == {b"b", b"c", b"d"}
-
-    db.move(b"a", b"a2", b"b")
-    assert set(db.fetch(b"a")) == {b"c", b"d"}
-    assert set(db.fetch(b"a2")) == {b"b"}
-
-    db.delete(b"a", b"c")
-    assert set(db.fetch(b"a")) == {b"d"}
-
-
-@given(lists(nodes()))
-# covering examples
-@example(nodes_inline(True))
-@example(nodes_inline(1))
-@example(nodes_inline(0.0))
-@example(nodes_inline(-0.0))
-@example(nodes_inline("a"))
-@example(nodes_inline(b"a"))
-@example(nodes_inline(b"a" * 50))
-@example(nodes_inline(b"1" * 100_000))  # really long bytes
-def test_nodes_roundtrips(nodes1):
-    s1 = choices_to_bytes([n.value for n in nodes1])
-    assert isinstance(s1, bytes)
-    ir2 = choices_from_bytes(s1)
-    assert len(nodes1) == len(ir2)
-
-    for n1, v2 in zip(nodes1, ir2):
-        assert choice_equal(n1.value, v2)
-
-    s2 = choices_to_bytes(ir2)
-    assert s1 == s2
-
-
-@given(st.integers(min_value=0))
-def test_uleb_128_roundtrips(n1):
-    buffer1 = _pack_uleb128(n1)
-    idx, n2 = _unpack_uleb128(buffer1)
-    assert idx == len(buffer1)
-    assert n1 == n2
-
-
 def _database_conforms_to_listener_api(
     create_db,
     *,
@@ -667,15 +738,6 @@ def test_database_listener_memory():
     _database_conforms_to_listener_api(lambda path: InMemoryExampleDatabase())
 
 
-@skipif_emscripten
-@pytest.mark.skipif(settings._current_profile == "crosshair", reason="takes ages")
-def test_database_listener_background_write():
-    _database_conforms_to_listener_api(
-        lambda path: BackgroundWriteDatabase(InMemoryExampleDatabase()),
-        flush=lambda db: db._join(),
-    )
-
-
 def test_can_remove_nonexistent_listener():
     db = InMemoryExampleDatabase()
     db.remove_listener(lambda event: event)
@@ -793,68 +855,6 @@ def test_start_end_listening():
 
     db.clear_listeners()
     assert db.ends == 1
-
-
-@checks_deprecated_behaviour
-def test_deprecated_example_database_path(tmp_path):
-    ExampleDatabase(tmp_path)
-
-
-@checks_deprecated_behaviour
-def test_deprecated_example_database_memory():
-    ExampleDatabase(":memory:")
-
-
-@checks_deprecated_behaviour
-def test_deprecated_example_database_no_args():
-    ExampleDatabase()
-
-
-@pytest.mark.parametrize(
-    "db1, db2",
-    [
-        (DirectoryBasedExampleDatabase("a"), DirectoryBasedExampleDatabase("a")),
-        (
-            MultiplexedDatabase(
-                DirectoryBasedExampleDatabase("a"), DirectoryBasedExampleDatabase("b")
-            ),
-            MultiplexedDatabase(
-                DirectoryBasedExampleDatabase("a"), DirectoryBasedExampleDatabase("b")
-            ),
-        ),
-        (
-            ReadOnlyDatabase(DirectoryBasedExampleDatabase("a")),
-            ReadOnlyDatabase(DirectoryBasedExampleDatabase("a")),
-        ),
-        (
-            GitHubArtifactDatabase("owner1", "repo1"),
-            GitHubArtifactDatabase("owner1", "repo1"),
-        ),
-    ],
-)
-def test_database_equal(db1, db2):
-    assert db1 == db2
-
-
-@pytest.mark.parametrize(
-    "db1, db2",
-    [
-        (InMemoryExampleDatabase(), InMemoryExampleDatabase()),
-        (InMemoryExampleDatabase(), DirectoryBasedExampleDatabase("a")),
-        (BackgroundWriteDatabase(InMemoryExampleDatabase()), InMemoryExampleDatabase()),
-        (DirectoryBasedExampleDatabase("a"), DirectoryBasedExampleDatabase("b")),
-        (
-            ReadOnlyDatabase(DirectoryBasedExampleDatabase("a")),
-            ReadOnlyDatabase(DirectoryBasedExampleDatabase("b")),
-        ),
-        (
-            GitHubArtifactDatabase("owner1", "repo1"),
-            GitHubArtifactDatabase("owner2", "repo2"),
-        ),
-    ],
-)
-def test_database_not_equal(db1, db2):
-    assert db1 != db2
 
 
 def test_directory_db_removes_empty_dirs(tmp_path):
