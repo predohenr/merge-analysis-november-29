@@ -870,6 +870,18 @@ def _retryable_test_with_exception_type_custom_attempt_limit(thing):
     return thing.go()
 
 
+@contextmanager
+def reports_deprecation_warning():
+    __tracebackhide__ = True
+    oldfilters = copy(warnings.filters)
+    warnings.simplefilter('always')
+    try:
+        with pytest.warns(DeprecationWarning):
+            yield
+    finally:
+        warnings.filters = oldfilters
+
+
 class TestDecoratorWrapper(unittest.TestCase):
 
     def test_with_wait(self):
@@ -1324,18 +1336,6 @@ class TestRetryErrorCallback(unittest.TestCase):
         self.assertEqual(retry_error_callback.called_times, 1)
         self.assertEqual(num_attempts, self._attempt_number)
         self.assertIsInstance(result, tenacity.Future)
-
-
-@contextmanager
-def reports_deprecation_warning():
-    __tracebackhide__ = True
-    oldfilters = copy(warnings.filters)
-    warnings.simplefilter('always')
-    try:
-        with pytest.warns(DeprecationWarning):
-            yield
-    finally:
-        warnings.filters = oldfilters
 
 
 if __name__ == '__main__':
