@@ -40,14 +40,14 @@ def _global_func(x):
     return x + 1
 
 
-# to be overloaded
-def _global_defn(x):
-    return x + 1
-
-
 @overload(_global_defn, inline='always')
 def _global_overload(x):
     return _global_defn
+
+
+# to be overloaded
+def _global_defn(x):
+    return x + 1
 
 
 class InliningBase(TestCase):
