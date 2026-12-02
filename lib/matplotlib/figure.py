@@ -397,11 +397,6 @@ default: %(va)s
                 'size': 'figure.titlesize', 'weight': 'figure.titleweight'}
         return self._suplabels(t, info, **kwargs)
 
-    def get_suptitle(self):
-        """Return the suptitle as string or an empty string if not set."""
-        text_obj = self._suptitle
-        return "" if text_obj is None else text_obj.get_text()
-
     @_docstring.Substitution(x0=0.5, y0=0.01, name='super xlabel', ha='center',
                              va='bottom', rc='label')
     @_docstring.copy(_suplabels)
@@ -411,11 +406,6 @@ default: %(va)s
                 'ha': 'center', 'va': 'bottom', 'rotation': 0,
                 'size': 'figure.labelsize', 'weight': 'figure.labelweight'}
         return self._suplabels(t, info, **kwargs)
-
-    def get_supxlabel(self):
-        """Return the supxlabel as string or an empty string if not set."""
-        text_obj = self._supxlabel
-        return "" if text_obj is None else text_obj.get_text()
 
     @_docstring.Substitution(x0=0.02, y0=0.5, name='super ylabel', ha='left',
                              va='center', rc='label')
@@ -427,113 +417,6 @@ default: %(va)s
                 'rotation_mode': 'anchor', 'size': 'figure.labelsize',
                 'weight': 'figure.labelweight'}
         return self._suplabels(t, info, **kwargs)
-
-    def get_supylabel(self):
-        """Return the supylabel as string or an empty string if not set."""
-        text_obj = self._supylabel
-        return "" if text_obj is None else text_obj.get_text()
-
-    def get_edgecolor(self):
-        """Get the edge color of the Figure rectangle."""
-        return self.patch.get_edgecolor()
-
-    def get_facecolor(self):
-        """Get the face color of the Figure rectangle."""
-        return self.patch.get_facecolor()
-
-    def get_frameon(self):
-        """
-        Return the figure's background patch visibility, i.e.
-        whether the figure background will be drawn. Equivalent to
-        ``Figure.patch.get_visible()``.
-        """
-        return self.patch.get_visible()
-
-    def set_linewidth(self, linewidth):
-        """
-        Set the line width of the Figure rectangle.
-
-        Parameters
-        ----------
-        linewidth : number
-        """
-        self.patch.set_linewidth(linewidth)
-
-    def get_linewidth(self):
-        """
-        Get the line width of the Figure rectangle.
-        """
-        return self.patch.get_linewidth()
-
-    def set_edgecolor(self, color):
-        """
-        Set the edge color of the Figure rectangle.
-
-        Parameters
-        ----------
-        color : :mpltype:`color`
-        """
-        self.patch.set_edgecolor(color)
-
-    def set_facecolor(self, color):
-        """
-        Set the face color of the Figure rectangle.
-
-        Parameters
-        ----------
-        color : :mpltype:`color`
-        """
-        self.patch.set_facecolor(color)
-
-    def set_frameon(self, b):
-        """
-        Set the figure's background patch visibility, i.e.
-        whether the figure background will be drawn. Equivalent to
-        ``Figure.patch.set_visible()``.
-
-        Parameters
-        ----------
-        b : bool
-        """
-        self.patch.set_visible(b)
-        self.stale = True
-
-    frameon = property(get_frameon, set_frameon)
-
-    def add_artist(self, artist, clip=False):
-        """
-        Add an `.Artist` to the figure.
-
-        Usually artists are added to `~.axes.Axes` objects using
-        `.Axes.add_artist`; this method can be used in the rare cases where
-        one needs to add artists directly to the figure instead.
-
-        Parameters
-        ----------
-        artist : `~matplotlib.artist.Artist`
-            The artist to add to the figure. If the added artist has no
-            transform previously set, its transform will be set to
-            ``figure.transSubfigure``.
-        clip : bool, default: False
-            Whether the added artist should be clipped by the figure patch.
-
-        Returns
-        -------
-        `~matplotlib.artist.Artist`
-            The added artist.
-        """
-        artist.set_figure(self)
-        self.artists.append(artist)
-        artist._remove_method = self.artists.remove
-
-        if not artist.is_transform_set():
-            artist.set_transform(self.transSubfigure)
-
-        if clip and artist.get_clip_path() is None:
-            artist.set_clip_path(self.patch)
-
-        self.stale = True
-        return artist
 
     @_docstring.interpd
     def add_axes(self, *args, **kwargs):
@@ -775,259 +658,6 @@ default: %(va)s
             ax = projection_class(self, *args, **pkw)
             key = (projection_class, pkw)
         return self._add_axes_internal(ax, key)
-
-    def _add_axes_internal(self, ax, key):
-        """Private helper for `add_axes` and `add_subplot`."""
-        self._axstack.add(ax)
-        if ax not in self._localaxes:
-            self._localaxes.append(ax)
-        self.sca(ax)
-        ax._remove_method = self.delaxes
-        # this is to support plt.subplot's re-selection logic
-        ax._projection_init = key
-        self.stale = True
-        ax.stale_callback = _stale_figure_callback
-        return ax
-
-    def subplots(self, nrows=1, ncols=1, *, sharex=False, sharey=False,
-                 squeeze=True, width_ratios=None, height_ratios=None,
-                 subplot_kw=None, gridspec_kw=None):
-        """
-        Add a set of subplots to this figure.
-
-        This utility wrapper makes it convenient to create common layouts of
-        subplots in a single call.
-
-        Parameters
-        ----------
-        nrows, ncols : int, default: 1
-            Number of rows/columns of the subplot grid.
-
-        sharex, sharey : bool or {'none', 'all', 'row', 'col'}, default: False
-            Controls sharing of x-axis (*sharex*) or y-axis (*sharey*):
-
-            - True or 'all': x- or y-axis will be shared among all subplots.
-            - False or 'none': each subplot x- or y-axis will be independent.
-            - 'row': each subplot row will share an x- or y-axis.
-            - 'col': each subplot column will share an x- or y-axis.
-
-            When subplots have a shared x-axis along a column, only the x tick
-            labels of the bottom subplot are created. Similarly, when subplots
-            have a shared y-axis along a row, only the y tick labels of the
-            first column subplot are created. To later turn other subplots'
-            ticklabels on, use `~matplotlib.axes.Axes.tick_params`.
-
-            When subplots have a shared axis that has units, calling
-            `.Axis.set_units` will update each axis with the new units.
-
-            Note that it is not possible to unshare axes.
-
-        squeeze : bool, default: True
-            - If True, extra dimensions are squeezed out from the returned
-              array of Axes:
-
-              - if only one subplot is constructed (nrows=ncols=1), the
-                resulting single Axes object is returned as a scalar.
-              - for Nx1 or 1xM subplots, the returned object is a 1D numpy
-                object array of Axes objects.
-              - for NxM, subplots with N>1 and M>1 are returned as a 2D array.
-
-            - If False, no squeezing at all is done: the returned Axes object
-              is always a 2D array containing Axes instances, even if it ends
-              up being 1x1.
-
-        width_ratios : array-like of length *ncols*, optional
-            Defines the relative widths of the columns. Each column gets a
-            relative width of ``width_ratios[i] / sum(width_ratios)``.
-            If not given, all columns will have the same width.  Equivalent
-            to ``gridspec_kw={'width_ratios': [...]}``.
-
-        height_ratios : array-like of length *nrows*, optional
-            Defines the relative heights of the rows. Each row gets a
-            relative height of ``height_ratios[i] / sum(height_ratios)``.
-            If not given, all rows will have the same height. Equivalent
-            to ``gridspec_kw={'height_ratios': [...]}``.
-
-        subplot_kw : dict, optional
-            Dict with keywords passed to the `.Figure.add_subplot` call used to
-            create each subplot.
-
-        gridspec_kw : dict, optional
-            Dict with keywords passed to the
-            `~matplotlib.gridspec.GridSpec` constructor used to create
-            the grid the subplots are placed on.
-
-        Returns
-        -------
-        `~.axes.Axes` or array of Axes
-            Either a single `~matplotlib.axes.Axes` object or an array of Axes
-            objects if more than one subplot was created. The dimensions of the
-            resulting array can be controlled with the *squeeze* keyword, see
-            above.
-
-        See Also
-        --------
-        .pyplot.subplots
-        .Figure.add_subplot
-        .pyplot.subplot
-
-        Examples
-        --------
-        ::
-
-            # First create some toy data:
-            x = np.linspace(0, 2*np.pi, 400)
-            y = np.sin(x**2)
-
-            # Create a figure
-            fig = plt.figure()
-
-            # Create a subplot
-            ax = fig.subplots()
-            ax.plot(x, y)
-            ax.set_title('Simple plot')
-
-            # Create two subplots and unpack the output array immediately
-            ax1, ax2 = fig.subplots(1, 2, sharey=True)
-            ax1.plot(x, y)
-            ax1.set_title('Sharing Y axis')
-            ax2.scatter(x, y)
-
-            # Create four polar Axes and access them through the returned array
-            axes = fig.subplots(2, 2, subplot_kw=dict(projection='polar'))
-            axes[0, 0].plot(x, y)
-            axes[1, 1].scatter(x, y)
-
-            # Share an X-axis with each column of subplots
-            fig.subplots(2, 2, sharex='col')
-
-            # Share a Y-axis with each row of subplots
-            fig.subplots(2, 2, sharey='row')
-
-            # Share both X- and Y-axes with all subplots
-            fig.subplots(2, 2, sharex='all', sharey='all')
-
-            # Note that this is the same as
-            fig.subplots(2, 2, sharex=True, sharey=True)
-        """
-        gridspec_kw = dict(gridspec_kw or {})
-        if height_ratios is not None:
-            if 'height_ratios' in gridspec_kw:
-                raise ValueError("'height_ratios' must not be defined both as "
-                                 "parameter and as key in 'gridspec_kw'")
-            gridspec_kw['height_ratios'] = height_ratios
-        if width_ratios is not None:
-            if 'width_ratios' in gridspec_kw:
-                raise ValueError("'width_ratios' must not be defined both as "
-                                 "parameter and as key in 'gridspec_kw'")
-            gridspec_kw['width_ratios'] = width_ratios
-
-        gs = self.add_gridspec(nrows, ncols, figure=self, **gridspec_kw)
-        axs = gs.subplots(sharex=sharex, sharey=sharey, squeeze=squeeze,
-                          subplot_kw=subplot_kw)
-        return axs
-
-    def delaxes(self, ax):
-        """
-        Remove the `~.axes.Axes` *ax* from the figure; update the current Axes.
-        """
-        self._remove_axes(ax, owners=[self._axstack, self._localaxes])
-
-    def _remove_axes(self, ax, owners):
-        """
-        Common helper for removal of standard Axes (via delaxes) and of child Axes.
-
-        Parameters
-        ----------
-        ax : `~.AxesBase`
-            The Axes to remove.
-        owners
-            List of objects (list or _AxesStack) "owning" the Axes, from which the Axes
-            will be remove()d.
-        """
-        for owner in owners:
-            owner.remove(ax)
-
-        self._axobservers.process("_axes_change_event", self)
-        self.stale = True
-        self._root_figure.canvas.release_mouse(ax)
-
-        for name in ax._axis_names:  # Break link between any shared Axes
-            grouper = ax._shared_axes[name]
-            siblings = grouper.get_siblings(ax, include_self=False)
-            if not siblings:  # Axes was not shared along this axis; we're done.
-                continue
-            grouper.remove(ax)
-            # Formatters and locators may previously have been associated with the now
-            # removed axis.  Update them to point to an axis still there (we can pick
-            # any of them, and use the first sibling).
-            remaining_axis = siblings[0]._axis_map[name]
-            remaining_axis.get_major_formatter().set_axis(remaining_axis)
-            remaining_axis.get_major_locator().set_axis(remaining_axis)
-            remaining_axis.get_minor_formatter().set_axis(remaining_axis)
-            remaining_axis.get_minor_locator().set_axis(remaining_axis)
-
-        ax._twinned_axes.remove(ax)  # Break link between any twinned Axes.
-
-    def clear(self, keep_observers=False):
-        """
-        Clear the figure.
-
-        Parameters
-        ----------
-        keep_observers : bool, default: False
-            Set *keep_observers* to True if, for example,
-            a gui widget is tracking the Axes in the figure.
-        """
-        self.suppressComposite = None
-
-        # first clear the Axes in any subfigures
-        for subfig in self.subfigs:
-            subfig.clear(keep_observers=keep_observers)
-        self.subfigs = []
-
-        for ax in tuple(self.axes):  # Iterate over the copy.
-            ax.clear()
-            self.delaxes(ax)  # Remove ax from self._axstack.
-
-        self.artists = []
-        self.lines = []
-        self.patches = []
-        self.texts = []
-        self.images = []
-        self.legends = []
-        self.subplotpars.reset()
-        if not keep_observers:
-            self._axobservers = cbook.CallbackRegistry()
-        self._suptitle = None
-        self._supxlabel = None
-        self._supylabel = None
-
-        self.stale = True
-
-    # synonym for `clear`.
-    def clf(self, keep_observers=False):
-        """
-        [*Discouraged*] Alias for the `clear()` method.
-
-        .. admonition:: Discouraged
-
-            The use of ``clf()`` is discouraged. Use ``clear()`` instead.
-
-        Parameters
-        ----------
-        keep_observers : bool, default: False
-            Set *keep_observers* to True if, for example,
-            a gui widget is tracking the Axes in the figure.
-        """
-        return self.clear(keep_observers=keep_observers)
-
-    # Note: the docstring below is modified with replace for the pyplot
-    # version of this function because the method name differs (plt.figlegend)
-    # the replacements are:
-    #    " legend(" -> " figlegend(" for the signatures
-    #    "fig.legend(" -> "plt.figlegend" for the code examples
-    #    "ax.plot" -> "plt.plot" for consistency in using pyplot when able
     @_docstring.interpd
     def legend(self, *args, **kwargs):
         """
@@ -1318,6 +948,401 @@ default: %(va)s
             k: v for k, v in kwargs.items() if k not in NON_COLORBAR_KEYS})
         cax.get_figure(root=False).stale = True
         return cb
+
+    @staticmethod
+    def _norm_per_subplot_kw(per_subplot_kw):
+        expanded = {}
+        for k, v in per_subplot_kw.items():
+            if isinstance(k, tuple):
+                for sub_key in k:
+                    if sub_key in expanded:
+                        raise ValueError(f'The key {sub_key!r} appears multiple times.')
+                    expanded[sub_key] = v
+            else:
+                if k in expanded:
+                    raise ValueError(f'The key {k!r} appears multiple times.')
+                expanded[k] = v
+        return expanded
+
+    @staticmethod
+    def _normalize_grid_string(layout):
+        if '\n' not in layout:
+            # single-line string
+            return [list(ln) for ln in layout.split(';')]
+        else:
+            # multi-line string
+            layout = inspect.cleandoc(layout)
+            return [list(ln) for ln in layout.strip('\n').split('\n')]
+
+    def get_suptitle(self):
+        """Return the suptitle as string or an empty string if not set."""
+        text_obj = self._suptitle
+        return "" if text_obj is None else text_obj.get_text()
+
+    def get_supxlabel(self):
+        """Return the supxlabel as string or an empty string if not set."""
+        text_obj = self._supxlabel
+        return "" if text_obj is None else text_obj.get_text()
+
+    def get_supylabel(self):
+        """Return the supylabel as string or an empty string if not set."""
+        text_obj = self._supylabel
+        return "" if text_obj is None else text_obj.get_text()
+
+    def get_edgecolor(self):
+        """Get the edge color of the Figure rectangle."""
+        return self.patch.get_edgecolor()
+
+    def get_facecolor(self):
+        """Get the face color of the Figure rectangle."""
+        return self.patch.get_facecolor()
+
+    def get_frameon(self):
+        """
+        Return the figure's background patch visibility, i.e.
+        whether the figure background will be drawn. Equivalent to
+        ``Figure.patch.get_visible()``.
+        """
+        return self.patch.get_visible()
+
+    def set_linewidth(self, linewidth):
+        """
+        Set the line width of the Figure rectangle.
+
+        Parameters
+        ----------
+        linewidth : number
+        """
+        self.patch.set_linewidth(linewidth)
+
+    def get_linewidth(self):
+        """
+        Get the line width of the Figure rectangle.
+        """
+        return self.patch.get_linewidth()
+
+    def set_edgecolor(self, color):
+        """
+        Set the edge color of the Figure rectangle.
+
+        Parameters
+        ----------
+        color : :mpltype:`color`
+        """
+        self.patch.set_edgecolor(color)
+
+    def set_facecolor(self, color):
+        """
+        Set the face color of the Figure rectangle.
+
+        Parameters
+        ----------
+        color : :mpltype:`color`
+        """
+        self.patch.set_facecolor(color)
+
+    def set_frameon(self, b):
+        """
+        Set the figure's background patch visibility, i.e.
+        whether the figure background will be drawn. Equivalent to
+        ``Figure.patch.set_visible()``.
+
+        Parameters
+        ----------
+        b : bool
+        """
+        self.patch.set_visible(b)
+        self.stale = True
+
+    frameon = property(get_frameon, set_frameon)
+
+    def add_artist(self, artist, clip=False):
+        """
+        Add an `.Artist` to the figure.
+
+        Usually artists are added to `~.axes.Axes` objects using
+        `.Axes.add_artist`; this method can be used in the rare cases where
+        one needs to add artists directly to the figure instead.
+
+        Parameters
+        ----------
+        artist : `~matplotlib.artist.Artist`
+            The artist to add to the figure. If the added artist has no
+            transform previously set, its transform will be set to
+            ``figure.transSubfigure``.
+        clip : bool, default: False
+            Whether the added artist should be clipped by the figure patch.
+
+        Returns
+        -------
+        `~matplotlib.artist.Artist`
+            The added artist.
+        """
+        artist.set_figure(self)
+        self.artists.append(artist)
+        artist._remove_method = self.artists.remove
+
+        if not artist.is_transform_set():
+            artist.set_transform(self.transSubfigure)
+
+        if clip and artist.get_clip_path() is None:
+            artist.set_clip_path(self.patch)
+
+        self.stale = True
+        return artist
+
+    def _add_axes_internal(self, ax, key):
+        """Private helper for `add_axes` and `add_subplot`."""
+        self._axstack.add(ax)
+        if ax not in self._localaxes:
+            self._localaxes.append(ax)
+        self.sca(ax)
+        ax._remove_method = self.delaxes
+        # this is to support plt.subplot's re-selection logic
+        ax._projection_init = key
+        self.stale = True
+        ax.stale_callback = _stale_figure_callback
+        return ax
+
+    def subplots(self, nrows=1, ncols=1, *, sharex=False, sharey=False,
+                 squeeze=True, width_ratios=None, height_ratios=None,
+                 subplot_kw=None, gridspec_kw=None):
+        """
+        Add a set of subplots to this figure.
+
+        This utility wrapper makes it convenient to create common layouts of
+        subplots in a single call.
+
+        Parameters
+        ----------
+        nrows, ncols : int, default: 1
+            Number of rows/columns of the subplot grid.
+
+        sharex, sharey : bool or {'none', 'all', 'row', 'col'}, default: False
+            Controls sharing of x-axis (*sharex*) or y-axis (*sharey*):
+
+            - True or 'all': x- or y-axis will be shared among all subplots.
+            - False or 'none': each subplot x- or y-axis will be independent.
+            - 'row': each subplot row will share an x- or y-axis.
+            - 'col': each subplot column will share an x- or y-axis.
+
+            When subplots have a shared x-axis along a column, only the x tick
+            labels of the bottom subplot are created. Similarly, when subplots
+            have a shared y-axis along a row, only the y tick labels of the
+            first column subplot are created. To later turn other subplots'
+            ticklabels on, use `~matplotlib.axes.Axes.tick_params`.
+
+            When subplots have a shared axis that has units, calling
+            `.Axis.set_units` will update each axis with the new units.
+
+            Note that it is not possible to unshare axes.
+
+        squeeze : bool, default: True
+            - If True, extra dimensions are squeezed out from the returned
+              array of Axes:
+
+              - if only one subplot is constructed (nrows=ncols=1), the
+                resulting single Axes object is returned as a scalar.
+              - for Nx1 or 1xM subplots, the returned object is a 1D numpy
+                object array of Axes objects.
+              - for NxM, subplots with N>1 and M>1 are returned as a 2D array.
+
+            - If False, no squeezing at all is done: the returned Axes object
+              is always a 2D array containing Axes instances, even if it ends
+              up being 1x1.
+
+        width_ratios : array-like of length *ncols*, optional
+            Defines the relative widths of the columns. Each column gets a
+            relative width of ``width_ratios[i] / sum(width_ratios)``.
+            If not given, all columns will have the same width.  Equivalent
+            to ``gridspec_kw={'width_ratios': [...]}``.
+
+        height_ratios : array-like of length *nrows*, optional
+            Defines the relative heights of the rows. Each row gets a
+            relative height of ``height_ratios[i] / sum(height_ratios)``.
+            If not given, all rows will have the same height. Equivalent
+            to ``gridspec_kw={'height_ratios': [...]}``.
+
+        subplot_kw : dict, optional
+            Dict with keywords passed to the `.Figure.add_subplot` call used to
+            create each subplot.
+
+        gridspec_kw : dict, optional
+            Dict with keywords passed to the
+            `~matplotlib.gridspec.GridSpec` constructor used to create
+            the grid the subplots are placed on.
+
+        Returns
+        -------
+        `~.axes.Axes` or array of Axes
+            Either a single `~matplotlib.axes.Axes` object or an array of Axes
+            objects if more than one subplot was created. The dimensions of the
+            resulting array can be controlled with the *squeeze* keyword, see
+            above.
+
+        See Also
+        --------
+        .pyplot.subplots
+        .Figure.add_subplot
+        .pyplot.subplot
+
+        Examples
+        --------
+        ::
+
+            # First create some toy data:
+            x = np.linspace(0, 2*np.pi, 400)
+            y = np.sin(x**2)
+
+            # Create a figure
+            fig = plt.figure()
+
+            # Create a subplot
+            ax = fig.subplots()
+            ax.plot(x, y)
+            ax.set_title('Simple plot')
+
+            # Create two subplots and unpack the output array immediately
+            ax1, ax2 = fig.subplots(1, 2, sharey=True)
+            ax1.plot(x, y)
+            ax1.set_title('Sharing Y axis')
+            ax2.scatter(x, y)
+
+            # Create four polar Axes and access them through the returned array
+            axes = fig.subplots(2, 2, subplot_kw=dict(projection='polar'))
+            axes[0, 0].plot(x, y)
+            axes[1, 1].scatter(x, y)
+
+            # Share an X-axis with each column of subplots
+            fig.subplots(2, 2, sharex='col')
+
+            # Share a Y-axis with each row of subplots
+            fig.subplots(2, 2, sharey='row')
+
+            # Share both X- and Y-axes with all subplots
+            fig.subplots(2, 2, sharex='all', sharey='all')
+
+            # Note that this is the same as
+            fig.subplots(2, 2, sharex=True, sharey=True)
+        """
+        gridspec_kw = dict(gridspec_kw or {})
+        if height_ratios is not None:
+            if 'height_ratios' in gridspec_kw:
+                raise ValueError("'height_ratios' must not be defined both as "
+                                 "parameter and as key in 'gridspec_kw'")
+            gridspec_kw['height_ratios'] = height_ratios
+        if width_ratios is not None:
+            if 'width_ratios' in gridspec_kw:
+                raise ValueError("'width_ratios' must not be defined both as "
+                                 "parameter and as key in 'gridspec_kw'")
+            gridspec_kw['width_ratios'] = width_ratios
+
+        gs = self.add_gridspec(nrows, ncols, figure=self, **gridspec_kw)
+        axs = gs.subplots(sharex=sharex, sharey=sharey, squeeze=squeeze,
+                          subplot_kw=subplot_kw)
+        return axs
+
+    def delaxes(self, ax):
+        """
+        Remove the `~.axes.Axes` *ax* from the figure; update the current Axes.
+        """
+        self._remove_axes(ax, owners=[self._axstack, self._localaxes])
+
+    def _remove_axes(self, ax, owners):
+        """
+        Common helper for removal of standard Axes (via delaxes) and of child Axes.
+
+        Parameters
+        ----------
+        ax : `~.AxesBase`
+            The Axes to remove.
+        owners
+            List of objects (list or _AxesStack) "owning" the Axes, from which the Axes
+            will be remove()d.
+        """
+        for owner in owners:
+            owner.remove(ax)
+
+        self._axobservers.process("_axes_change_event", self)
+        self.stale = True
+        self._root_figure.canvas.release_mouse(ax)
+
+        for name in ax._axis_names:  # Break link between any shared Axes
+            grouper = ax._shared_axes[name]
+            siblings = grouper.get_siblings(ax, include_self=False)
+            if not siblings:  # Axes was not shared along this axis; we're done.
+                continue
+            grouper.remove(ax)
+            # Formatters and locators may previously have been associated with the now
+            # removed axis.  Update them to point to an axis still there (we can pick
+            # any of them, and use the first sibling).
+            remaining_axis = siblings[0]._axis_map[name]
+            remaining_axis.get_major_formatter().set_axis(remaining_axis)
+            remaining_axis.get_major_locator().set_axis(remaining_axis)
+            remaining_axis.get_minor_formatter().set_axis(remaining_axis)
+            remaining_axis.get_minor_locator().set_axis(remaining_axis)
+
+        ax._twinned_axes.remove(ax)  # Break link between any twinned Axes.
+
+    def clear(self, keep_observers=False):
+        """
+        Clear the figure.
+
+        Parameters
+        ----------
+        keep_observers : bool, default: False
+            Set *keep_observers* to True if, for example,
+            a gui widget is tracking the Axes in the figure.
+        """
+        self.suppressComposite = None
+
+        # first clear the Axes in any subfigures
+        for subfig in self.subfigs:
+            subfig.clear(keep_observers=keep_observers)
+        self.subfigs = []
+
+        for ax in tuple(self.axes):  # Iterate over the copy.
+            ax.clear()
+            self.delaxes(ax)  # Remove ax from self._axstack.
+
+        self.artists = []
+        self.lines = []
+        self.patches = []
+        self.texts = []
+        self.images = []
+        self.legends = []
+        self.subplotpars.reset()
+        if not keep_observers:
+            self._axobservers = cbook.CallbackRegistry()
+        self._suptitle = None
+        self._supxlabel = None
+        self._supylabel = None
+
+        self.stale = True
+
+    # synonym for `clear`.
+    def clf(self, keep_observers=False):
+        """
+        [*Discouraged*] Alias for the `clear()` method.
+
+        .. admonition:: Discouraged
+
+            The use of ``clf()`` is discouraged. Use ``clear()`` instead.
+
+        Parameters
+        ----------
+        keep_observers : bool, default: False
+            Set *keep_observers* to True if, for example,
+            a gui widget is tracking the Axes in the figure.
+        """
+        return self.clear(keep_observers=keep_observers)
+
+    # Note: the docstring below is modified with replace for the pyplot
+    # version of this function because the method name differs (plt.figlegend)
+    # the replacements are:
+    #    " legend(" -> " figlegend(" for the signatures
+    #    "fig.legend(" -> "plt.figlegend" for the code examples
+    #    "ax.plot" -> "plt.plot" for consistency in using pyplot when able
 
     def subplots_adjust(self, left=None, bottom=None, right=None, top=None,
                         wspace=None, hspace=None):
@@ -1877,31 +1902,6 @@ default: %(va)s
             _bbox = TransformedBbox(_bbox, self.dpi_scale_trans.inverted())
 
         return _bbox
-
-    @staticmethod
-    def _norm_per_subplot_kw(per_subplot_kw):
-        expanded = {}
-        for k, v in per_subplot_kw.items():
-            if isinstance(k, tuple):
-                for sub_key in k:
-                    if sub_key in expanded:
-                        raise ValueError(f'The key {sub_key!r} appears multiple times.')
-                    expanded[sub_key] = v
-            else:
-                if k in expanded:
-                    raise ValueError(f'The key {k!r} appears multiple times.')
-                expanded[k] = v
-        return expanded
-
-    @staticmethod
-    def _normalize_grid_string(layout):
-        if '\n' not in layout:
-            # single-line string
-            return [list(ln) for ln in layout.split(';')]
-        else:
-            # multi-line string
-            layout = inspect.cleandoc(layout)
-            return [list(ln) for ln in layout.strip('\n').split('\n')]
 
     def subplot_mosaic(self, mosaic, *, sharex=False, sharey=False,
                        width_ratios=None, height_ratios=None,
