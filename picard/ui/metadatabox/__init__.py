@@ -267,11 +267,9 @@ class MetadataBox(QtWidgets.QTableWidget):
             super().keyPressEvent(event)
 
     def _copy_value(self):
-        def get_value_as_string(item):
+        item = self.currentItem()
+        if item:
             column = item.column()
-            if column == self.COLUMN_TAG:
-                return ''
-
             tag = self.tag_diff.tag_names[item.row()]
             value = None
             if column == self.COLUMN_ORIG:
@@ -280,54 +278,17 @@ class MetadataBox(QtWidgets.QTableWidget):
                 value = self.tag_diff.new[tag]
 
             if tag == '~length':
-                value = [format_time(value), ]
-            return value
+                try:
+                    value = [format_time(value or 0), ]
+                except (TypeError, ValueError) as why:
+                    log.warning(why)
+                    value = ['']
 
-        # We can't handle copying data from multiple files
-        #if self.tag_diff.objects > 1:
-        #    return
-        
-        items = self.selectedItems()
-        if len(items) > 1:
-            data = {}
-            for item in items:
-                key = self.tag_diff.tag_names[item.row()]
-                if key not in data:
-                    data[key] = {}
-              
-                fieldnames = { self.COLUMN_TAG : 'tag_name', self.COLUMN_ORIG : 'original_value', self.COLUMN_NEW : 'new_value' }
-                fieldname = fieldnames[item.column()]
-
-                value = get_value_as_string(item)
-                if value and fieldname:
-                    data[key] = { fieldname: value } | data[key]
-            self.tagger.clipboard().setText(json.dumps(data))
-            self.clipboard = value
-        else:
-            item = self.currentItem()
-            if item:
-                value = get_value_as_string(item)
-                if value is not None:
-                    self.tagger.clipboard().setText(MULTI_VALUED_JOINER.join(value))
-                    self.clipboard = value
-
-
+            if value is not None:
+                self.tagger.clipboard().setText(MULTI_VALUED_JOINER.join(value))
+                self.clipboard = value
 
     def _paste_value(self):
-        # do we have JSON in the clipboard?
-        # loop over tags in JSON then set self._set_tag_values(tag, value)
-        # loop over all original values then set self._set_tag_values(tag, original value)
-        try:
-            fieldnames = { self.COLUMN_TAG : 'tag_name', self.COLUMN_ORIG : 'original_value', self.COLUMN_NEW : 'new_value' }
-            text = self.tagger.clipboard().text()
-            data = json.loads(text)
-            for tag, values in data.items():
-                if self._tag_is_editable(tag):
-                    self._set_tag_values(tag, values['new_value'])
-            return
-        except:
-            pass
-         
         item = self.currentItem()
         if item:
             column = item.column()
