@@ -316,6 +316,130 @@ def asc(
 ) -> Union[OrderByList, UnaryExpression[_T]]: ...
 
 
+@overload
+def not_(clause: BinaryExpression[_T]) -> BinaryExpression[_T]: ...
+
+
+@overload
+def not_(clause: _ColumnExpressionArgument[_T]) -> ColumnElement[_T]: ...
+
+
+@overload
+def desc(
+    column: Union[str, "ColumnElement[_T]"],
+) -> UnaryExpression[_T]: ...
+
+
+@overload
+def desc(
+    column: _ColumnExpressionOrStrLabelArgument[_T],
+) -> Union[OrderByList, UnaryExpression[_T]]: ...
+
+
+@overload
+def nulls_first(
+    column: "ColumnElement[_T]",
+) -> UnaryExpression[_T]: ...
+
+
+@overload
+def nulls_first(
+    column: _ColumnExpressionArgument[_T],
+) -> Union[OrderByList, UnaryExpression[_T]]: ...
+
+
+@overload
+def nulls_last(
+    column: "ColumnElement[_T]",
+) -> UnaryExpression[_T]: ...
+
+
+@overload
+def nulls_last(
+    column: _ColumnExpressionArgument[_T],
+) -> Union[OrderByList, UnaryExpression[_T]]: ...
+
+
+@_document_text_coercion("text", ":func:`.text`", ":paramref:`.text.text`")
+def text(text: str) -> TextClause:
+    r"""Construct a new :class:`_expression.TextClause` clause,
+    representing
+    a textual SQL string directly.
+
+    E.g.::
+
+        from sqlalchemy import text
+
+        t = text("SELECT * FROM users")
+        result = connection.execute(t)
+
+    The advantages :func:`_expression.text`
+    provides over a plain string are
+    backend-neutral support for bind parameters, per-statement
+    execution options, as well as
+    bind parameter and result-column typing behavior, allowing
+    SQLAlchemy type constructs to play a role when executing
+    a statement that is specified literally.  The construct can also
+    be provided with a ``.c`` collection of column elements, allowing
+    it to be embedded in other SQL expression constructs as a subquery.
+
+    Bind parameters are specified by name, using the format ``:name``.
+    E.g.::
+
+        t = text("SELECT * FROM users WHERE id=:user_id")
+        result = connection.execute(t, {"user_id": 12})
+
+    For SQL statements where a colon is required verbatim, as within
+    an inline string, use a backslash to escape::
+
+        t = text(r"SELECT * FROM users WHERE name='\:username'")
+
+    The :class:`_expression.TextClause`
+    construct includes methods which can
+    provide information about the bound parameters as well as the column
+    values which would be returned from the textual statement, assuming
+    it's an executable SELECT type of statement.  The
+    :meth:`_expression.TextClause.bindparams`
+    method is used to provide bound
+    parameter detail, and :meth:`_expression.TextClause.columns`
+    method allows
+    specification of return columns including names and types::
+
+        t = (
+            text("SELECT * FROM users WHERE id=:user_id")
+            .bindparams(user_id=7)
+            .columns(id=Integer, name=String)
+        )
+
+        for id, name in connection.execute(t):
+            print(id, name)
+
+    The :func:`_expression.text` construct is used in cases when
+    a literal string SQL fragment is specified as part of a larger query,
+    such as for the WHERE clause of a SELECT statement::
+
+        s = select(users.c.id, users.c.name).where(text("id=:user_id"))
+        result = connection.execute(s, {"user_id": 12})
+
+    :func:`_expression.text` is also used for the construction
+    of a full, standalone statement using plain text.
+    As such, SQLAlchemy refers
+    to it as an :class:`.Executable` object and may be used
+    like any other statement passed to an ``.execute()`` method.
+
+    :param text:
+      the text of the SQL statement to be created.  Use ``:<param>``
+      to specify bind parameters; they will be compiled to their
+      engine-specific format.
+
+    .. seealso::
+
+        :ref:`tutorial_select_arbitrary_text`
+
+    """
+    return TextClause(text)
+
+
 def asc(
     column: _ColumnExpressionOrStrLabelArgument[_T],
 ) -> Union[OrderByList, UnaryExpression[_T]]:
@@ -465,14 +589,6 @@ def outparam(
 
     """
     return BindParameter(key, None, type_=type_, unique=False, isoutparam=True)
-
-
-@overload
-def not_(clause: BinaryExpression[_T]) -> BinaryExpression[_T]: ...
-
-
-@overload
-def not_(clause: _ColumnExpressionArgument[_T]) -> ColumnElement[_T]: ...
 
 
 def not_(clause: _ColumnExpressionArgument[_T]) -> ColumnElement[_T]:
@@ -1109,18 +1225,6 @@ def column(
     return ColumnClause(text, type_, is_literal, _selectable)
 
 
-@overload
-def desc(
-    column: Union[str, "ColumnElement[_T]"],
-) -> UnaryExpression[_T]: ...
-
-
-@overload
-def desc(
-    column: _ColumnExpressionOrStrLabelArgument[_T],
-) -> Union[OrderByList, UnaryExpression[_T]]: ...
-
-
 def desc(
     column: _ColumnExpressionOrStrLabelArgument[_T],
 ) -> Union[OrderByList, UnaryExpression[_T]]:
@@ -1382,18 +1486,6 @@ def null() -> Null:
     return Null._instance()
 
 
-@overload
-def nulls_first(
-    column: "ColumnElement[_T]",
-) -> UnaryExpression[_T]: ...
-
-
-@overload
-def nulls_first(
-    column: _ColumnExpressionArgument[_T],
-) -> Union[OrderByList, UnaryExpression[_T]]: ...
-
-
 def nulls_first(
     column: _ColumnExpressionArgument[_T],
 ) -> Union[OrderByList, UnaryExpression[_T]]:
@@ -1443,18 +1535,6 @@ def nulls_first(
         return column.nulls_first()
     else:
         return UnaryExpression._create_nulls_first(column)
-
-
-@overload
-def nulls_last(
-    column: "ColumnElement[_T]",
-) -> UnaryExpression[_T]: ...
-
-
-@overload
-def nulls_last(
-    column: _ColumnExpressionArgument[_T],
-) -> Union[OrderByList, UnaryExpression[_T]]: ...
 
 
 def nulls_last(
@@ -1735,86 +1815,6 @@ def over(
 
     """  # noqa: E501
     return Over(element, partition_by, order_by, range_, rows, groups)
-
-
-@_document_text_coercion("text", ":func:`.text`", ":paramref:`.text.text`")
-def text(text: str) -> TextClause:
-    r"""Construct a new :class:`_expression.TextClause` clause,
-    representing
-    a textual SQL string directly.
-
-    E.g.::
-
-        from sqlalchemy import text
-
-        t = text("SELECT * FROM users")
-        result = connection.execute(t)
-
-    The advantages :func:`_expression.text`
-    provides over a plain string are
-    backend-neutral support for bind parameters, per-statement
-    execution options, as well as
-    bind parameter and result-column typing behavior, allowing
-    SQLAlchemy type constructs to play a role when executing
-    a statement that is specified literally.  The construct can also
-    be provided with a ``.c`` collection of column elements, allowing
-    it to be embedded in other SQL expression constructs as a subquery.
-
-    Bind parameters are specified by name, using the format ``:name``.
-    E.g.::
-
-        t = text("SELECT * FROM users WHERE id=:user_id")
-        result = connection.execute(t, {"user_id": 12})
-
-    For SQL statements where a colon is required verbatim, as within
-    an inline string, use a backslash to escape::
-
-        t = text(r"SELECT * FROM users WHERE name='\:username'")
-
-    The :class:`_expression.TextClause`
-    construct includes methods which can
-    provide information about the bound parameters as well as the column
-    values which would be returned from the textual statement, assuming
-    it's an executable SELECT type of statement.  The
-    :meth:`_expression.TextClause.bindparams`
-    method is used to provide bound
-    parameter detail, and :meth:`_expression.TextClause.columns`
-    method allows
-    specification of return columns including names and types::
-
-        t = (
-            text("SELECT * FROM users WHERE id=:user_id")
-            .bindparams(user_id=7)
-            .columns(id=Integer, name=String)
-        )
-
-        for id, name in connection.execute(t):
-            print(id, name)
-
-    The :func:`_expression.text` construct is used in cases when
-    a literal string SQL fragment is specified as part of a larger query,
-    such as for the WHERE clause of a SELECT statement::
-
-        s = select(users.c.id, users.c.name).where(text("id=:user_id"))
-        result = connection.execute(s, {"user_id": 12})
-
-    :func:`_expression.text` is also used for the construction
-    of a full, standalone statement using plain text.
-    As such, SQLAlchemy refers
-    to it as an :class:`.Executable` object and may be used
-    like any other statement passed to an ``.execute()`` method.
-
-    :param text:
-      the text of the SQL statement to be created.  Use ``:<param>``
-      to specify bind parameters; they will be compiled to their
-      engine-specific format.
-
-    .. seealso::
-
-        :ref:`tutorial_select_arbitrary_text`
-
-    """
-    return TextClause(text)
 
 
 def true() -> True_:
