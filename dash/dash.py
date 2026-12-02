@@ -806,15 +806,6 @@ class Dash(ObsoleteChecker):
             _validate.validate_layout(value, layout_value)
             self.validation_layout = layout_value
 
-    def _layout_value(self):
-        layout = self._layout() if self._layout_is_function else self._layout
-
-        # Add any extra components
-        if self._extra_components:
-            layout = html.Div(children=[layout] + self._extra_components)
-
-        return layout
-
     @property
     def index_string(self):
         return self._index_string
@@ -824,6 +815,50 @@ class Dash(ObsoleteChecker):
         checks = (_re_index_entry, _re_index_config, _re_index_scripts)
         _validate.validate_index("index string", checks, value)
         self._index_string = value
+
+    @staticmethod
+    def _invalid_resources_handler(err):
+        return err.args[0], 404
+
+    @staticmethod
+    def _serve_default_favicon():
+        return flask.Response(
+            pkgutil.get_data("dash", "favicon.ico"), content_type="image/x-icon"
+        )
+
+    @staticmethod
+    def add_startup_route(name, view_func, methods):
+        """
+        Add a route to the app to be initialized at the end of Dash initialization.
+        Use this if the package requires a route to be added to the app, and you will not need to worry about at what point to add it.
+
+        :param name: The name of the route. eg "my-new-url/path".
+        :param view_func: The function to call when the route is requested. The function should return a JSON serializable object.
+        :param methods: The HTTP methods that the route should respond to. eg ["GET", "POST"] or either one.
+        """
+        if not isinstance(name, str) or name.startswith("/"):
+            raise ValueError("name must be a string and should not start with '/'")
+
+        if not callable(view_func):
+            raise ValueError("view_func must be callable")
+
+        valid_methods = {"POST", "GET"}
+        if not set(methods).issubset(valid_methods):
+            raise ValueError(f"methods should only contain {valid_methods}")
+
+        if any(route[0] == name for route in Dash.STARTUP_ROUTES):
+            raise ValueError(f"Route name '{name}' is already in use.")
+
+        Dash.STARTUP_ROUTES.append((name, view_func, methods))
+
+    def _layout_value(self):
+        layout = self._layout() if self._layout_is_function else self._layout
+
+        # Add any extra components
+        if self._extra_components:
+            layout = html.Div(children=[layout] + self._extra_components)
+
+        return layout
 
     def serve_layout(self):
         layout = self._layout_value()
@@ -1587,16 +1622,6 @@ class Dash(ObsoleteChecker):
                 elif f == "favicon.ico":
                     self._favicon = path
 
-    @staticmethod
-    def _invalid_resources_handler(err):
-        return err.args[0], 404
-
-    @staticmethod
-    def _serve_default_favicon():
-        return flask.Response(
-            pkgutil.get_data("dash", "favicon.ico"), content_type="image/x-icon"
-        )
-
     def csp_hashes(self, hash_algorithm="sha256"):
         """Calculates CSP hashes (sha + base64) of all inline scripts, such that
         one of the biggest benefits of CSP (disallowing general inline scripts)
@@ -1757,31 +1782,6 @@ class Dash(ObsoleteChecker):
         return _get_paths.app_strip_relative_path(
             self.config.requests_pathname_prefix, path
         )
-
-    @staticmethod
-    def add_startup_route(name, view_func, methods):
-        """
-        Add a route to the app to be initialized at the end of Dash initialization.
-        Use this if the package requires a route to be added to the app, and you will not need to worry about at what point to add it.
-
-        :param name: The name of the route. eg "my-new-url/path".
-        :param view_func: The function to call when the route is requested. The function should return a JSON serializable object.
-        :param methods: The HTTP methods that the route should respond to. eg ["GET", "POST"] or either one.
-        """
-        if not isinstance(name, str) or name.startswith("/"):
-            raise ValueError("name must be a string and should not start with '/'")
-
-        if not callable(view_func):
-            raise ValueError("view_func must be callable")
-
-        valid_methods = {"POST", "GET"}
-        if not set(methods).issubset(valid_methods):
-            raise ValueError(f"methods should only contain {valid_methods}")
-
-        if any(route[0] == name for route in Dash.STARTUP_ROUTES):
-            raise ValueError(f"Route name '{name}' is already in use.")
-
-        Dash.STARTUP_ROUTES.append((name, view_func, methods))
 
     def setup_startup_routes(self):
         """
