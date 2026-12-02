@@ -85,6 +85,46 @@ async def test_open_tcp_listeners_ipv6_v6only() -> None:
             await open_tcp_stream("127.0.0.1", port)
 
 
+@pytest.mark.parametrize(
+    "try_families",
+    [{tsocket.AF_INET}, {tsocket.AF_INET6}, {tsocket.AF_INET, tsocket.AF_INET6}],
+)
+@pytest.mark.parametrize(
+    "fail_families",
+    [{tsocket.AF_INET}, {tsocket.AF_INET6}, {tsocket.AF_INET, tsocket.AF_INET6}],
+)
+async def test_open_tcp_listeners_some_address_families_unavailable(
+    try_families: set[AddressFamily],
+    fail_families: set[AddressFamily],
+) -> None:
+    fsf = FakeSocketFactory(
+        10,
+        raise_on_family=dict.fromkeys(fail_families, errno.EAFNOSUPPORT),
+    )
+    tsocket.set_custom_socket_factory(fsf)
+    tsocket.set_custom_hostname_resolver(
+        FakeHostnameResolver([(family, "foo") for family in try_families]),
+    )
+
+    should_succeed = try_families - fail_families
+
+    if not should_succeed:
+        with pytest.raises(OSError, match="This system doesn't support") as exc_info:
+            await open_tcp_listeners(80, host="example.org")
+
+        # open_listeners always creates an exceptiongroup with the
+        # unsupported address families, regardless of the value of
+        # strict_exception_groups or number of unsupported families.
+        assert isinstance(exc_info.value.__cause__, BaseExceptionGroup)
+        for subexc in exc_info.value.__cause__.exceptions:
+            assert "nope" in str(subexc)
+    else:
+        listeners = await open_tcp_listeners(80)
+        for listener in listeners:
+            should_succeed.remove(listener.socket.family)
+        assert not should_succeed
+
+
 async def test_open_tcp_listeners_rebind() -> None:
     (l1,) = await open_tcp_listeners(0, host="127.0.0.1")
     sockaddr1 = l1.socket.getsockname()
@@ -315,46 +355,6 @@ async def test_serve_tcp() -> None:
         async with stream:
             assert await stream.receive_some(1) == b"x"
             nursery.cancel_scope.cancel()
-
-
-@pytest.mark.parametrize(
-    "try_families",
-    [{tsocket.AF_INET}, {tsocket.AF_INET6}, {tsocket.AF_INET, tsocket.AF_INET6}],
-)
-@pytest.mark.parametrize(
-    "fail_families",
-    [{tsocket.AF_INET}, {tsocket.AF_INET6}, {tsocket.AF_INET, tsocket.AF_INET6}],
-)
-async def test_open_tcp_listeners_some_address_families_unavailable(
-    try_families: set[AddressFamily],
-    fail_families: set[AddressFamily],
-) -> None:
-    fsf = FakeSocketFactory(
-        10,
-        raise_on_family=dict.fromkeys(fail_families, errno.EAFNOSUPPORT),
-    )
-    tsocket.set_custom_socket_factory(fsf)
-    tsocket.set_custom_hostname_resolver(
-        FakeHostnameResolver([(family, "foo") for family in try_families]),
-    )
-
-    should_succeed = try_families - fail_families
-
-    if not should_succeed:
-        with pytest.raises(OSError, match="This system doesn't support") as exc_info:
-            await open_tcp_listeners(80, host="example.org")
-
-        # open_listeners always creates an exceptiongroup with the
-        # unsupported address families, regardless of the value of
-        # strict_exception_groups or number of unsupported families.
-        assert isinstance(exc_info.value.__cause__, BaseExceptionGroup)
-        for subexc in exc_info.value.__cause__.exceptions:
-            assert "nope" in str(subexc)
-    else:
-        listeners = await open_tcp_listeners(80)
-        for listener in listeners:
-            should_succeed.remove(listener.socket.family)
-        assert not should_succeed
 
 
 async def test_open_tcp_listeners_socket_fails_not_afnosupport() -> None:
