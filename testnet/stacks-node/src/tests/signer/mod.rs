@@ -454,7 +454,7 @@ impl<S: Signer<T> + Send + 'static, T: SignerEventTrait + 'static> SignerTest<Sp
 
     /// Submit a contract deploy and return (txid, sender_nonce)
     pub fn submit_contract_deploy(
-        &self,
+        &mut self,
         sender_sk: &StacksPrivateKey,
         contract_code: &str,
         contract_name: &str,
@@ -476,7 +476,7 @@ impl<S: Signer<T> + Send + 'static, T: SignerEventTrait + 'static> SignerTest<Sp
 
     /// Submit a contract call and return (txid, sender_nonce)
     pub fn submit_contract_call(
-        &self,
+        &mut self,
         sender_sk: &StacksPrivateKey,
         contract_name: &str,
         contract_func: &str,
@@ -499,7 +499,7 @@ impl<S: Signer<T> + Send + 'static, T: SignerEventTrait + 'static> SignerTest<Sp
     }
 
     pub fn wait_for_nonce_increase(
-        &self,
+        &mut self,
         sender_addr: &StacksAddress,
         sender_nonce: u64,
     ) -> Result<(), String> {
