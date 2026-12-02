@@ -24,6 +24,13 @@ import (
 
 	"github.com/stretchr/testify/assert"
 )
+import (
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
 
 func TestDetect(t *testing.T) {
 	defer func(shell string) { os.Setenv("SHELL", shell) }(os.Getenv("SHELL"))
