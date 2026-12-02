@@ -28,6 +28,56 @@ def app():
     yield app
 
 
+@pytest.mark.filterwarnings("ignore:unclosed file:ResourceWarning")
+def test_baseview_urls(admin):
+    view = MockView()
+    admin.add_view(view)
+
+    assert len(view._urls) == 2  # type: ignore[attr-defined]
+
+
+@pytest.mark.filterwarnings("ignore:unclosed file:ResourceWarning")
+def test_add_views(admin):
+    admin.add_views(MockView(endpoint="test1"), MockView(endpoint="test2"))
+
+    assert len(admin.menu()) == 3
+
+
+@pytest.mark.filterwarnings("ignore:unclosed file:ResourceWarning")
+def test_add_category(admin):
+    admin.add_category("Category1", "class-name", "icon-type", "icon-value")
+    admin.add_view(MockView(name="Test 1", endpoint="test1", category="Category1"))
+    admin.add_view(MockView(name="Test 2", endpoint="test2", category="Category2"))
+
+    assert len(admin.menu()) == 3
+
+    # Test 1 should be underneath Category1
+    assert admin.menu()[1].name == "Category1"
+    assert admin.menu()[1].get_class_name() == "class-name"
+    assert admin.menu()[1].get_icon_type() == "icon-type"
+    assert admin.menu()[1].get_icon_value() == "icon-value"
+    assert len(admin.menu()[1].get_children()) == 1
+    assert admin.menu()[1].get_children()[0].name == "Test 1"
+
+    # Test 2 should be underneath Category2
+    assert admin.menu()[2].name == "Category2"
+    assert admin.menu()[2].get_class_name() is None
+    assert admin.menu()[2].get_icon_type() is None
+    assert admin.menu()[2].get_icon_value() is None
+    assert len(admin.menu()[2].get_children()) == 1
+    assert admin.menu()[2].get_children()[0].name == "Test 2"
+
+
+@pytest.mark.xfail(raises=Exception)
+def test_no_default(admin):
+    admin.add_view(base.BaseView())
+
+
+@pytest.mark.xfail(raises=Exception)
+def test_double_init(app, admin):
+    admin.init_app(app)
+
+
 class MockView(base.BaseView):
     # Various properties
     allow_call = True
@@ -232,51 +282,6 @@ def test_baseview_registration():
     assert view.blueprint.static_url_path == "/static/my/test"
 
 
-@pytest.mark.filterwarnings("ignore:unclosed file:ResourceWarning")
-def test_baseview_urls(admin):
-    view = MockView()
-    admin.add_view(view)
-
-    assert len(view._urls) == 2  # type: ignore[attr-defined]
-
-
-@pytest.mark.filterwarnings("ignore:unclosed file:ResourceWarning")
-def test_add_views(admin):
-    admin.add_views(MockView(endpoint="test1"), MockView(endpoint="test2"))
-
-    assert len(admin.menu()) == 3
-
-
-@pytest.mark.filterwarnings("ignore:unclosed file:ResourceWarning")
-def test_add_category(admin):
-    admin.add_category("Category1", "class-name", "icon-type", "icon-value")
-    admin.add_view(MockView(name="Test 1", endpoint="test1", category="Category1"))
-    admin.add_view(MockView(name="Test 2", endpoint="test2", category="Category2"))
-
-    assert len(admin.menu()) == 3
-
-    # Test 1 should be underneath Category1
-    assert admin.menu()[1].name == "Category1"
-    assert admin.menu()[1].get_class_name() == "class-name"
-    assert admin.menu()[1].get_icon_type() == "icon-type"
-    assert admin.menu()[1].get_icon_value() == "icon-value"
-    assert len(admin.menu()[1].get_children()) == 1
-    assert admin.menu()[1].get_children()[0].name == "Test 1"
-
-    # Test 2 should be underneath Category2
-    assert admin.menu()[2].name == "Category2"
-    assert admin.menu()[2].get_class_name() is None
-    assert admin.menu()[2].get_icon_type() is None
-    assert admin.menu()[2].get_icon_value() is None
-    assert len(admin.menu()[2].get_children()) == 1
-    assert admin.menu()[2].get_children()[0].name == "Test 2"
-
-
-@pytest.mark.xfail(raises=Exception)
-def test_no_default(admin):
-    admin.add_view(base.BaseView())
-
-
 def test_call(app, admin):
     view = MockView()
     admin.add_view(view)
@@ -405,11 +410,6 @@ def test_multi_instances_init(app, admin):
         pass
 
     _ = base.Admin(app, index_view=ManageIndex(url="/manage", endpoint="manage"))  # noqa: F841
-
-
-@pytest.mark.xfail(raises=Exception)
-def test_double_init(app, admin):
-    admin.init_app(app)
 
 
 def test_nested_flask_views(app, admin):
