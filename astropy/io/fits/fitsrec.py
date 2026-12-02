@@ -503,6 +503,84 @@ class FITS_rec(np.recarray):
 
         return data
 
+    @property
+    def columns(self):
+        """A user-visible accessor for the coldefs."""
+        return self._coldefs
+
+    @property
+    def _coldefs(self):
+        # This used to be a normal internal attribute, but it was changed to a
+        # property as a quick and transparent way to work around the reference
+        # leak bug fixed in https://github.com/astropy/astropy/pull/4539
+        #
+        # See the long comment in the Column.array property for more details
+        # on this.  But in short, FITS_rec now has a ._col_weakrefs attribute
+        # which is a WeakSet of weakrefs to each Column in _coldefs.
+        #
+        # So whenever ._coldefs is set we also add each Column in the ColDefs
+        # to the weakrefs set.  This is an easy way to find out if a Column has
+        # any references to it external to the FITS_rec (i.e. a user assigned a
+        # column to a variable).  If the column is still in _col_weakrefs then
+        # there are other references to it external to this FITS_rec.  We use
+        # that information in __del__ to save off copies of the array data
+        # for those columns to their Column.array property before our memory
+        # is freed.
+        return self.__dict__.get("_coldefs")
+
+    @_coldefs.setter
+    def _coldefs(self, cols):
+        self.__dict__["_coldefs"] = cols
+        if isinstance(cols, ColDefs):
+            for col in cols.columns:
+                self._col_weakrefs.add(col)
+
+    @_coldefs.deleter
+    def _coldefs(self):
+        try:
+            del self.__dict__["_coldefs"]
+        except KeyError as exc:
+            raise AttributeError(exc.args[0])
+
+    @property
+    def names(self):
+        """List of column names."""
+        if self.dtype.fields:
+            return list(self.dtype.names)
+        elif getattr(self, "_coldefs", None) is not None:
+            return self._coldefs.names
+        else:
+            return None
+
+    @property
+    def formats(self):
+        """List of column FITS formats."""
+        if getattr(self, "_coldefs", None) is not None:
+            return self._coldefs.formats
+
+        return None
+
+    @property
+    def _raw_itemsize(self):
+        """
+        Returns the size of row items that would be written to the raw FITS
+        file, taking into account the possibility of unicode columns being
+        compactified.
+
+        Currently for internal use only.
+        """
+        if _has_unicode_fields(self):
+            total_itemsize = 0
+            for field in self.dtype.fields.values():
+                itemsize = field[0].itemsize
+                if field[0].kind == "U":
+                    itemsize = itemsize // 4
+                total_itemsize += itemsize
+            return total_itemsize
+        else:
+            # Just return the normal itemsize
+            return self.itemsize
+
     def __repr__(self):
         # recarray.__repr__ hard-codes the name of the class, so we overwrite.
         # The following is mostly a straight copy except for the name change
@@ -641,45 +719,6 @@ class FITS_rec(np.recarray):
         new._col_weakrefs = weakref.WeakSet()
         return new
 
-    @property
-    def columns(self):
-        """A user-visible accessor for the coldefs."""
-        return self._coldefs
-
-    @property
-    def _coldefs(self):
-        # This used to be a normal internal attribute, but it was changed to a
-        # property as a quick and transparent way to work around the reference
-        # leak bug fixed in https://github.com/astropy/astropy/pull/4539
-        #
-        # See the long comment in the Column.array property for more details
-        # on this.  But in short, FITS_rec now has a ._col_weakrefs attribute
-        # which is a WeakSet of weakrefs to each Column in _coldefs.
-        #
-        # So whenever ._coldefs is set we also add each Column in the ColDefs
-        # to the weakrefs set.  This is an easy way to find out if a Column has
-        # any references to it external to the FITS_rec (i.e. a user assigned a
-        # column to a variable).  If the column is still in _col_weakrefs then
-        # there are other references to it external to this FITS_rec.  We use
-        # that information in __del__ to save off copies of the array data
-        # for those columns to their Column.array property before our memory
-        # is freed.
-        return self.__dict__.get("_coldefs")
-
-    @_coldefs.setter
-    def _coldefs(self, cols):
-        self.__dict__["_coldefs"] = cols
-        if isinstance(cols, ColDefs):
-            for col in cols.columns:
-                self._col_weakrefs.add(col)
-
-    @_coldefs.deleter
-    def _coldefs(self):
-        try:
-            del self.__dict__["_coldefs"]
-        except KeyError as exc:
-            raise AttributeError(exc.args[0])
-
     def __del__(self):
         try:
             del self._coldefs
@@ -691,45 +730,6 @@ class FITS_rec(np.recarray):
         # See issues #4690 and #4912
         except (AttributeError, TypeError):  # pragma: no cover
             pass
-
-    @property
-    def names(self):
-        """List of column names."""
-        if self.dtype.fields:
-            return list(self.dtype.names)
-        elif getattr(self, "_coldefs", None) is not None:
-            return self._coldefs.names
-        else:
-            return None
-
-    @property
-    def formats(self):
-        """List of column FITS formats."""
-        if getattr(self, "_coldefs", None) is not None:
-            return self._coldefs.formats
-
-        return None
-
-    @property
-    def _raw_itemsize(self):
-        """
-        Returns the size of row items that would be written to the raw FITS
-        file, taking into account the possibility of unicode columns being
-        compactified.
-
-        Currently for internal use only.
-        """
-        if _has_unicode_fields(self):
-            total_itemsize = 0
-            for field in self.dtype.fields.values():
-                itemsize = field[0].itemsize
-                if field[0].kind == "U":
-                    itemsize = itemsize // 4
-                total_itemsize += itemsize
-            return total_itemsize
-        else:
-            # Just return the normal itemsize
-            return self.itemsize
 
     def field(self, key):
         """
