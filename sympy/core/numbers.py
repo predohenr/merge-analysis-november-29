@@ -3469,6 +3469,11 @@ def _eval_is_eq(a, b): # noqa:F811
     return False
 
 
+@dispatch(Tuple, Number) # type:ignore
+def _eval_is_eq(self, other): # noqa: F811
+    return False
+
+
 class ComplexInfinity(AtomicExpr, metaclass=Singleton):
     r"""Complex infinity.
 
@@ -4422,11 +4427,6 @@ def all_close(expr1, expr2, rtol=1e-5, atol=1e-8):
         return True
 
     return _all_close(expr1, expr2)
-
-
-@dispatch(Tuple, Number) # type:ignore
-def _eval_is_eq(self, other): # noqa: F811
-    return False
 
 
 def sympify_fractions(f):
