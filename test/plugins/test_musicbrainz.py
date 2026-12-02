@@ -15,8 +15,8 @@
 """Tests for MusicBrainz API wrapper."""
 
 import unittest
+from typing import Any, ClassVar
 import uuid
-from typing import ClassVar
 from unittest import mock
 
 import pytest
