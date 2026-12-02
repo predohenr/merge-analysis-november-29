@@ -528,8 +528,6 @@ class ScalarFormatter(Formatter):
         """Set whether to use TeX's math mode for rendering numbers in the formatter."""
         self._usetex = mpl._val_or_rc(val, 'text.usetex')
 
-    usetex = property(fget=get_usetex, fset=set_usetex)
-
     def get_useOffset(self):
         """
         Return whether automatic mode for offset notation is active.
@@ -577,8 +575,6 @@ class ScalarFormatter(Formatter):
             self._useOffset = False
             self.offset = val
 
-    useOffset = property(fget=get_useOffset, fset=set_useOffset)
-
     def get_useLocale(self):
         """
         Return whether locale settings are used for formatting.
@@ -599,8 +595,6 @@ class ScalarFormatter(Formatter):
             *None* resets to :rc:`axes.formatter.use_locale`.
         """
         self._useLocale = mpl._val_or_rc(val, 'axes.formatter.use_locale')
-
-    useLocale = property(fget=get_useLocale, fset=set_useLocale)
 
     def _format_maybe_minus_and_locale(self, fmt, arg):
         """
@@ -657,8 +651,6 @@ class ScalarFormatter(Formatter):
                     )
         else:
             self._useMathText = val
-
-    useMathText = property(fget=get_useMathText, fset=set_useMathText)
 
     def __call__(self, x, pos=None):
         """
@@ -901,6 +893,14 @@ class ScalarFormatter(Formatter):
         self.format = f'%1.{sigfigs}f'
         if self._usetex or self._useMathText:
             self.format = r'$\mathdefault{%s}$' % self.format
+
+    usetex = property(fget=get_usetex, fset=set_usetex)
+
+    useOffset = property(fget=get_useOffset, fset=set_useOffset)
+
+    useLocale = property(fget=get_useLocale, fset=set_useLocale)
+
+    useMathText = property(fget=get_useMathText, fset=set_useMathText)
 
 
 class LogFormatter(Formatter):
@@ -1516,12 +1516,6 @@ class EngFormatter(ScalarFormatter):
             # Use log1000 to use engineers' oom standards
             self.orderOfMagnitude = math.floor(math.log(vmax - vmin, 1000))*3
             self._set_format()
-
-    # Simplify a bit ScalarFormatter.get_offset: We always want to use
-    # self.format_data. Also we want to return a non-empty string only if there
-    # is an offset, no matter what is self.orderOfMagnitude. If there _is_ an
-    # offset, self.orderOfMagnitude is consulted. This behavior is verified
-    # in `test_ticker.py`.
     def get_offset(self):
         # docstring inherited
         if len(self.locs) == 0:
@@ -1597,6 +1591,12 @@ class EngFormatter(ScalarFormatter):
             return f"${mant:{fmt}}${suffix}"
         else:
             return f"{mant:{fmt}}{suffix}"
+
+    # Simplify a bit ScalarFormatter.get_offset: We always want to use
+    # self.format_data. Also we want to return a non-empty string only if there
+    # is an offset, no matter what is self.orderOfMagnitude. If there _is_ an
+    # offset, self.orderOfMagnitude is consulted. This behavior is verified
+    # in `test_ticker.py`.
 
 
 class PercentFormatter(Formatter):
@@ -2055,6 +2055,73 @@ def scale_range(vmin, vmax, n=1, threshold=100):
     return scale, offset
 
 
+def _is_decade(x, *, base=10, rtol=None):
+    """Return True if *x* is an integer power of *base*."""
+    if not np.isfinite(x):
+        return False
+    if x == 0.0:
+        return True
+    lx = np.log(abs(x)) / np.log(base)
+    if rtol is None:
+        return np.isclose(lx, np.round(lx))
+    else:
+        return np.isclose(lx, np.round(lx), rtol=rtol)
+
+
+def _decade_less_equal(x, base):
+    """
+    Return the largest integer power of *base* that's less or equal to *x*.
+
+    If *x* is negative, the exponent will be *greater*.
+    """
+    return (x if x == 0 else
+            -_decade_greater_equal(-x, base) if x < 0 else
+            base ** np.floor(np.log(x) / np.log(base)))
+
+
+def _decade_greater_equal(x, base):
+    """
+    Return the smallest integer power of *base* that's greater or equal to *x*.
+
+    If *x* is negative, the exponent will be *smaller*.
+    """
+    return (x if x == 0 else
+            -_decade_less_equal(-x, base) if x < 0 else
+            base ** np.ceil(np.log(x) / np.log(base)))
+
+
+def _decade_less(x, base):
+    """
+    Return the largest integer power of *base* that's less than *x*.
+
+    If *x* is negative, the exponent will be *greater*.
+    """
+    if x < 0:
+        return -_decade_greater(-x, base)
+    less = _decade_less_equal(x, base)
+    if less == x:
+        less /= base
+    return less
+
+
+def _decade_greater(x, base):
+    """
+    Return the smallest integer power of *base* that's greater than *x*.
+
+    If *x* is negative, the exponent will be *smaller*.
+    """
+    if x < 0:
+        return -_decade_less(-x, base)
+    greater = _decade_greater_equal(x, base)
+    if greater == x:
+        greater *= base
+    return greater
+
+
+def _is_close_to_int(x):
+    return math.isclose(x, round(x))
+
+
 class _Edge_integer:
     """
     Helper for `.MaxNLocator`, `.MultipleLocator`, etc.
@@ -2322,73 +2389,6 @@ class MaxNLocator(Locator):
             return self._raw_ticks(dmin, dmax)[[0, -1]]
         else:
             return dmin, dmax
-
-
-def _is_decade(x, *, base=10, rtol=None):
-    """Return True if *x* is an integer power of *base*."""
-    if not np.isfinite(x):
-        return False
-    if x == 0.0:
-        return True
-    lx = np.log(abs(x)) / np.log(base)
-    if rtol is None:
-        return np.isclose(lx, np.round(lx))
-    else:
-        return np.isclose(lx, np.round(lx), rtol=rtol)
-
-
-def _decade_less_equal(x, base):
-    """
-    Return the largest integer power of *base* that's less or equal to *x*.
-
-    If *x* is negative, the exponent will be *greater*.
-    """
-    return (x if x == 0 else
-            -_decade_greater_equal(-x, base) if x < 0 else
-            base ** np.floor(np.log(x) / np.log(base)))
-
-
-def _decade_greater_equal(x, base):
-    """
-    Return the smallest integer power of *base* that's greater or equal to *x*.
-
-    If *x* is negative, the exponent will be *smaller*.
-    """
-    return (x if x == 0 else
-            -_decade_less_equal(-x, base) if x < 0 else
-            base ** np.ceil(np.log(x) / np.log(base)))
-
-
-def _decade_less(x, base):
-    """
-    Return the largest integer power of *base* that's less than *x*.
-
-    If *x* is negative, the exponent will be *greater*.
-    """
-    if x < 0:
-        return -_decade_greater(-x, base)
-    less = _decade_less_equal(x, base)
-    if less == x:
-        less /= base
-    return less
-
-
-def _decade_greater(x, base):
-    """
-    Return the smallest integer power of *base* that's greater than *x*.
-
-    If *x* is negative, the exponent will be *smaller*.
-    """
-    if x < 0:
-        return -_decade_less(-x, base)
-    greater = _decade_greater_equal(x, base)
-    if greater == x:
-        greater *= base
-    return greater
-
-
-def _is_close_to_int(x):
-    return math.isclose(x, round(x))
 
 
 class LogLocator(Locator):
