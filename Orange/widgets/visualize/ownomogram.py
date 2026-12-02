@@ -931,6 +931,99 @@ class OWNomogram(OWWidget):
         self.old_target_class_index = self.target_class_index
         self.update_scene()
 
+    @staticmethod
+    def _adjust_scale(attributes, points, max_width, diff, attr_inds,
+                      log_reg_cont_data_extremes, cls_index):
+        if not diff:
+            return max_width
+
+        def offset(name, point):
+            text_ = QGraphicsTextItem(name).boundingRect()
+            return scale * point + text_.width() / 2
+
+        lr = log_reg_cont_data_extremes
+        scale = max_width / diff
+        names = list(chain.from_iterable(
+            [_get_labels(a, lr and lr[i] and lr[i][0] and lr[i][cls_index],
+                         OWNomogram.get_ruler_values(p.min(), p.max(),
+                                                     scale * np.ptp(p), False))
+             for i, a, p in zip(attr_inds, attributes, points)]))
+        points = list(chain.from_iterable(points))
+
+        old_scale = scale + 1
+        while old_scale > scale:
+            old_scale = scale
+            offsets = [offset(n, p) for n, p in zip(names, points)]
+            most_right_name = names[np.argmax(offsets)]
+            text = QGraphicsTextItem(most_right_name).boundingRect()
+            scale = (max_width - text.width() / 2) / diff
+        return scale
+
+    @staticmethod
+    def reconstruct_domain(classifier: Model, preprocessed: Domain) -> Domain:
+        # abuse dict to make "in" comparisons faster
+        original = classifier.original_domain
+        attrs = OrderedDict()
+        for attr in preprocessed.attributes:
+            cv = attr._compute_value.variable._compute_value
+            if cv and isinstance(getattr(cv, "variable", None), Variable):
+                var = cv.variable
+            else:
+                var = original[attr.name]
+            var = original[var.name] if var.name in original else attr
+            if var in attrs:    # the reason for OrderedDict
+                continue
+            attrs[var] = None   # we only need keys
+        attrs = list(attrs.keys())
+
+        orig_clv = original.class_var
+        orig_data = classifier.original_data
+        values = (orig_clv.values[int(i)]
+                  for i in np.unique(orig_data.get_column(orig_clv)))
+        class_var = DiscreteVariable(original.class_var.name, values)
+        return Domain(attrs, class_var, original.metas)
+
+    @staticmethod
+    def get_ruler_values(start, stop, max_width, round_to_nearest=True):
+        if max_width == 0:
+            return [0]
+        diff = np.nan_to_num((stop - start) / max_width)
+        if diff <= 0:
+            return [0]
+        decimals = int(np.floor(np.log10(diff)))
+        if diff > 4 * pow(10, decimals):
+            step = 5 * pow(10, decimals + 2)
+        elif diff > 2 * pow(10, decimals):
+            step = 2 * pow(10, decimals + 2)
+        elif diff > 1 * pow(10, decimals):
+            step = 1 * pow(10, decimals + 2)
+        else:
+            step = 5 * pow(10, decimals + 1)
+        round_by = int(- np.floor(np.log10(step)))
+        r = start % step
+        if not round_to_nearest:
+            _range = np.arange(start + step, stop + r, step) - r
+            start, stop = np.floor(start * 100) / 100, np.ceil(stop * 100) / 100
+            return np.round(np.hstack((start, _range, stop)), 2)
+        return np.round(np.arange(start, stop + r + step, step) - r, round_by)
+
+    @staticmethod
+    def get_points_from_coeffs(current_value, coefficients, possible_values):
+        if np.isnan(possible_values).any():
+            return 0
+        # pylint: disable=undefined-loop-variable
+        indices = np.argsort(possible_values)
+        sorted_values = possible_values[indices]
+        sorted_coefficients = coefficients[indices]
+        for i, val in enumerate(sorted_values):
+            if current_value < val:
+                break
+        diff = sorted_values[i] - sorted_values[i - 1]
+        k = 0 if diff < 1e-6 else (sorted_values[i] - current_value) / \
+                                  (sorted_values[i] - sorted_values[i - 1])
+        return sorted_coefficients[i - 1] * sorted_values[i - 1] * k + \
+               sorted_coefficients[i] * sorted_values[i] * (1 - k)
+
     def calculate_log_odds_ratios(self):
         self.log_odds_ratios = []
         self.p = None
@@ -1072,34 +1165,6 @@ class OWNomogram(OWWidget):
         # is not a problem due to clipped scene content still being drawn
         self.top_view.setSceneRect(rect.x(), rect.y() + 3, rect.width() - 10, 20)
         self.bottom_view.setSceneRect(rect.x(), rect.height() - 110, rect.width() - 10, 30)
-
-    @staticmethod
-    def _adjust_scale(attributes, points, max_width, diff, attr_inds,
-                      log_reg_cont_data_extremes, cls_index):
-        if not diff:
-            return max_width
-
-        def offset(name, point):
-            text_ = QGraphicsTextItem(name).boundingRect()
-            return scale * point + text_.width() / 2
-
-        lr = log_reg_cont_data_extremes
-        scale = max_width / diff
-        names = list(chain.from_iterable(
-            [_get_labels(a, lr and lr[i] and lr[i][0] and lr[i][cls_index],
-                         OWNomogram.get_ruler_values(p.min(), p.max(),
-                                                     scale * np.ptp(p), False))
-             for i, a, p in zip(attr_inds, attributes, points)]))
-        points = list(chain.from_iterable(points))
-
-        old_scale = scale + 1
-        while old_scale > scale:
-            old_scale = scale
-            offsets = [offset(n, p) for n, p in zip(names, points)]
-            most_right_name = names[np.argmax(offsets)]
-            text = QGraphicsTextItem(most_right_name).boundingRect()
-            scale = (max_width - text.width() / 2) / diff
-        return scale
 
     def create_main_nomogram(self, attributes, attr_inds, name_items, points,
                              max_width, point_text, name_offset):
@@ -1349,71 +1414,6 @@ class OWNomogram(OWWidget):
         self.report_plot(name="", plot=self.top_view)
         self.report_plot(name="", plot=self.view)
         self.report_plot(name="", plot=self.bottom_view)
-
-    @staticmethod
-    def reconstruct_domain(classifier: Model, preprocessed: Domain) -> Domain:
-        # abuse dict to make "in" comparisons faster
-        original = classifier.original_domain
-        attrs = OrderedDict()
-        for attr in preprocessed.attributes:
-            cv = attr._compute_value.variable._compute_value
-            if cv and isinstance(getattr(cv, "variable", None), Variable):
-                var = cv.variable
-            else:
-                var = original[attr.name]
-            var = original[var.name] if var.name in original else attr
-            if var in attrs:    # the reason for OrderedDict
-                continue
-            attrs[var] = None   # we only need keys
-        attrs = list(attrs.keys())
-
-        orig_clv = original.class_var
-        orig_data = classifier.original_data
-        values = (orig_clv.values[int(i)]
-                  for i in np.unique(orig_data.get_column(orig_clv)))
-        class_var = DiscreteVariable(original.class_var.name, values)
-        return Domain(attrs, class_var, original.metas)
-
-    @staticmethod
-    def get_ruler_values(start, stop, max_width, round_to_nearest=True):
-        if max_width == 0:
-            return [0]
-        diff = np.nan_to_num((stop - start) / max_width)
-        if diff <= 0:
-            return [0]
-        decimals = int(np.floor(np.log10(diff)))
-        if diff > 4 * pow(10, decimals):
-            step = 5 * pow(10, decimals + 2)
-        elif diff > 2 * pow(10, decimals):
-            step = 2 * pow(10, decimals + 2)
-        elif diff > 1 * pow(10, decimals):
-            step = 1 * pow(10, decimals + 2)
-        else:
-            step = 5 * pow(10, decimals + 1)
-        round_by = int(- np.floor(np.log10(step)))
-        r = start % step
-        if not round_to_nearest:
-            _range = np.arange(start + step, stop + r, step) - r
-            start, stop = np.floor(start * 100) / 100, np.ceil(stop * 100) / 100
-            return np.round(np.hstack((start, _range, stop)), 2)
-        return np.round(np.arange(start, stop + r + step, step) - r, round_by)
-
-    @staticmethod
-    def get_points_from_coeffs(current_value, coefficients, possible_values):
-        if np.isnan(possible_values).any():
-            return 0
-        # pylint: disable=undefined-loop-variable
-        indices = np.argsort(possible_values)
-        sorted_values = possible_values[indices]
-        sorted_coefficients = coefficients[indices]
-        for i, val in enumerate(sorted_values):
-            if current_value < val:
-                break
-        diff = sorted_values[i] - sorted_values[i - 1]
-        k = 0 if diff < 1e-6 else (sorted_values[i] - current_value) / \
-                                  (sorted_values[i] - sorted_values[i - 1])
-        return sorted_coefficients[i - 1] * sorted_values[i - 1] * k + \
-               sorted_coefficients[i] * sorted_values[i] * (1 - k)
 
     def reset_settings(self):
         with warnings.catch_warnings():
