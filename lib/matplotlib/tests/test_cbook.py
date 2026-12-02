@@ -506,6 +506,74 @@ def test_callbackregistry_custom_exception_handler(monkeypatch, cb, excp):
         cb.process('foo')
 
 
+@pytest.mark.parametrize('line, result', [
+    ('a : no_comment', 'a : no_comment'),
+    ('a : "quoted str"', 'a : "quoted str"'),
+    ('a : "quoted str" # comment', 'a : "quoted str"'),
+    ('a : "#000000"', 'a : "#000000"'),
+    ('a : "#000000" # comment', 'a : "#000000"'),
+    ('a : ["#000000", "#FFFFFF"]', 'a : ["#000000", "#FFFFFF"]'),
+    ('a : ["#000000", "#FFFFFF"] # comment', 'a : ["#000000", "#FFFFFF"]'),
+    ('a : val  # a comment "with quotes"', 'a : val'),
+    ('# only comment "with quotes" xx', ''),
+])
+def test_strip_comment(line, result):
+    """Strip everything from the first unquoted #."""
+    assert cbook._strip_comment(line) == result
+
+
+@pytest.mark.parametrize('inp, alias_def', fail_mapping)
+def test_normalize_kwargs_fail(inp, alias_def):
+
+    @_api.define_aliases(alias_def)
+    class Type(mpl.artist.Artist):
+        def get_a(self): return None
+
+    with pytest.raises(TypeError):
+        cbook.normalize_kwargs(inp, Type)
+
+
+@pytest.mark.parametrize('inp, expected, alias_def', pass_mapping)
+def test_normalize_kwargs_pass(inp, expected, alias_def):
+
+    @_api.define_aliases(alias_def)
+    class Type(mpl.artist.Artist):
+        def get_a(self): return None
+
+    assert expected == cbook.normalize_kwargs(inp, Type)
+    old_alias_map = {}
+    for alias, prop in Type._alias_to_prop.items():
+        old_alias_map.setdefault(prop, []).append(alias)
+    with pytest.warns(mpl.MatplotlibDeprecationWarning):
+        assert expected == cbook.normalize_kwargs(inp, old_alias_map)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [(np.arange(12).reshape(3, 4), 'a'),
+     (np.arange(12), 'a'),
+     (np.arange(12), np.arange(3))])
+def test_step_fails(args):
+    with pytest.raises(ValueError):
+        cbook.pts_to_prestep(*args)
+
+
+@pytest.mark.parametrize('fmt, value, result', [
+    ('%.2f m', 0.2, '0.20 m'),
+    ('{:.2f} m', 0.2, '0.20 m'),
+    ('{} m', 0.2, '0.2 m'),
+    ('const', 0.2, 'const'),
+    ('%d or {}', 0.2, '0 or {}'),
+    ('{{{:,.0f}}}', 2e5, '{200,000}'),
+    ('{:.2%}', 2/3, '66.67%'),
+    ('$%g', 2.54, '$2.54'),
+])
+def test_auto_format_str(fmt, value, result):
+    """Apply *value* to the format string *fmt*."""
+    assert cbook._auto_format_str(fmt, value) == result
+    assert cbook._auto_format_str(fmt, np.float64(value)) == result
+
+
 def test_callbackregistry_signals():
     cr = cbook.CallbackRegistry(signals=["foo"])
     results = []
@@ -552,22 +620,6 @@ def test_callbackregistry_blocking():
         cb.process("test2")
 
 
-@pytest.mark.parametrize('line, result', [
-    ('a : no_comment', 'a : no_comment'),
-    ('a : "quoted str"', 'a : "quoted str"'),
-    ('a : "quoted str" # comment', 'a : "quoted str"'),
-    ('a : "#000000"', 'a : "#000000"'),
-    ('a : "#000000" # comment', 'a : "#000000"'),
-    ('a : ["#000000", "#FFFFFF"]', 'a : ["#000000", "#FFFFFF"]'),
-    ('a : ["#000000", "#FFFFFF"] # comment', 'a : ["#000000", "#FFFFFF"]'),
-    ('a : val  # a comment "with quotes"', 'a : val'),
-    ('# only comment "with quotes" xx', ''),
-])
-def test_strip_comment(line, result):
-    """Strip everything from the first unquoted #."""
-    assert cbook._strip_comment(line) == result
-
-
 def test_strip_comment_invalid():
     with pytest.raises(ValueError, match="Missing closing quote"):
         cbook._strip_comment('grid.color: "aa')
@@ -612,32 +664,6 @@ pass_mapping: list[tuple[Any, dict, dict]] = [
     ({"a": 1, "b": 2}, {"a": 1, "b": 2}, {}),
     ({"b": 2}, {"a": 2}, {"a": ["a", "b"]}),
 ]
-
-
-@pytest.mark.parametrize('inp, alias_def', fail_mapping)
-def test_normalize_kwargs_fail(inp, alias_def):
-
-    @_api.define_aliases(alias_def)
-    class Type(mpl.artist.Artist):
-        def get_a(self): return None
-
-    with pytest.raises(TypeError):
-        cbook.normalize_kwargs(inp, Type)
-
-
-@pytest.mark.parametrize('inp, expected, alias_def', pass_mapping)
-def test_normalize_kwargs_pass(inp, expected, alias_def):
-
-    @_api.define_aliases(alias_def)
-    class Type(mpl.artist.Artist):
-        def get_a(self): return None
-
-    assert expected == cbook.normalize_kwargs(inp, Type)
-    old_alias_map = {}
-    for alias, prop in Type._alias_to_prop.items():
-        old_alias_map.setdefault(prop, []).append(alias)
-    with pytest.warns(mpl.MatplotlibDeprecationWarning):
-        assert expected == cbook.normalize_kwargs(inp, old_alias_map)
 
 
 def test_warn_external(recwarn):
@@ -736,16 +762,6 @@ def test_to_midstep():
 def test_to_midstep_empty():
     steps = cbook.pts_to_midstep([], [])
     assert steps.shape == (2, 0)
-
-
-@pytest.mark.parametrize(
-    "args",
-    [(np.arange(12).reshape(3, 4), 'a'),
-     (np.arange(12), 'a'),
-     (np.arange(12), np.arange(3))])
-def test_step_fails(args):
-    with pytest.raises(ValueError):
-        cbook.pts_to_prestep(*args)
 
 
 def test_grouper():
@@ -1096,22 +1112,6 @@ def test_strip_math():
     assert strip_math(r'1 \times 2') == r'1 \times 2'
     assert strip_math(r'$1 \times 2$') == '1 x 2'
     assert strip_math(r'$\rm{hi}$') == 'hi'
-
-
-@pytest.mark.parametrize('fmt, value, result', [
-    ('%.2f m', 0.2, '0.20 m'),
-    ('{:.2f} m', 0.2, '0.20 m'),
-    ('{} m', 0.2, '0.2 m'),
-    ('const', 0.2, 'const'),
-    ('%d or {}', 0.2, '0 or {}'),
-    ('{{{:,.0f}}}', 2e5, '{200,000}'),
-    ('{:.2%}', 2/3, '66.67%'),
-    ('$%g', 2.54, '$2.54'),
-])
-def test_auto_format_str(fmt, value, result):
-    """Apply *value* to the format string *fmt*."""
-    assert cbook._auto_format_str(fmt, value) == result
-    assert cbook._auto_format_str(fmt, np.float64(value)) == result
 
 
 def test_unpack_to_numpy_from_torch():
