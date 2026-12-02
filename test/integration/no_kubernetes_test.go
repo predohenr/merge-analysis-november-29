@@ -30,6 +30,18 @@ import (
 	"testing"
 
 	"k8s.io/minikube/pkg/minikube/localpath"
+)
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
 	"k8s.io/minikube/pkg/minikube/constants"
 )
 
