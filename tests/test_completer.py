@@ -50,6 +50,158 @@ def jedi_status(status: bool):
         completer.use_jedi = old
 
 
+@contextmanager
+def greedy_completion():
+    ip = get_ipython()
+    greedy_original = ip.Completer.greedy
+    try:
+        ip.Completer.greedy = True
+        yield
+    finally:
+        ip.Completer.greedy = greedy_original
+
+
+@contextmanager
+def evaluation_policy(evaluation: str):
+    ip = get_ipython()
+    evaluation_original = ip.Completer.evaluation
+    try:
+        ip.Completer.evaluation = evaluation
+        yield
+    finally:
+        ip.Completer.evaluation = evaluation_original
+
+
+@contextmanager
+def custom_matchers(matchers):
+    ip = get_ipython()
+    try:
+        ip.Completer.custom_matchers.extend(matchers)
+        yield
+    finally:
+        ip.Completer.custom_matchers.clear()
+
+
+@pytest.mark.parametrize("s1,expected", pairs)
+def test_protect_filename(s1, expected):
+    assert completer.protect_filename(s1) == expected
+
+
+@pytest.mark.parametrize(
+    "line,expected",
+    [
+        # Basic test cases
+        ("np.ran", "attribute"),
+        ("np.random.rand(np.random.ran", "attribute"),
+        ("np.random.rand(n", "global"),
+        ("d['k.e.y.'](ran", "global"),
+        ("a = { 'a': np.ran", "attribute"),
+        ("n", "global"),
+        ("", "global"),
+        # Dots in string literals
+        ('some_var = "this is a string with a dot.', "global"),
+        ("text = 'another string with a dot.", "global"),
+        # Backslash escapes in strings
+        ('var = "string with \\"escaped quote and a dot.', "global"),
+        ("escaped = 'single \\'quote\\' with a dot.", "global"),
+        # Multi-line strings
+        ('multi = """This is line one\nwith a dot.', "global"),
+        ("multi_single = '''Another\nmulti-line\nwith a dot.", "global"),
+        # Inline comments with dots
+        ("x = 5  # This is a comment with a dot.", "global"),
+        ("y = obj.method()  # Comment after dot.method", "global"),
+        # Nested parentheses with dots
+        ("complex_expr = (func((obj.method(param.attr", "attribute"),
+        ("multiple_nesting = {key: [value.attr", "attribute"),
+        # Additional cases
+        ('str_with_code = "x.attr', "global"),
+        ('f"formatted {obj.attr', "attribute"),
+        ('f"formatted {obj.attr}', "global"),
+        ("dict_with_dots = {'key.with.dots': value.attr", "attribute"),
+    ],
+)
+def test_completion_context(line, expected):
+    """Test completion context"""
+    ip = get_ipython()
+    get_context = ip.Completer._determine_completion_context
+    result = get_context(line)
+    assert result.value == expected, f"Failed on input: '{line}'"
+
+
+@pytest.mark.parametrize(
+    "setup,code,expected,not_expected",
+    [
+        ('a="str"; b=1', "(a, b.", [".bit_count", ".conjugate"], [".count"]),
+        ('a="str"; b=1', "(a, b).", [".count"], [".bit_count", ".capitalize"]),
+        ('x="str"; y=1', "x = {1, y.", [".bit_count"], [".count"]),
+        ('x="str"; y=1', "x = [1, y.", [".bit_count"], [".count"]),
+        ('x="str"; y=1; fun=lambda x:x', "x = fun(1, y.", [".bit_count"], [".count"]),
+    ],
+)
+def test_misc_no_jedi_completions(setup, code, expected, not_expected):
+    ip = get_ipython()
+    c = ip.Completer
+    ip.ex(setup)
+    with provisionalcompleter(), jedi_status(False):
+        matches = c.all_completions(code)
+        assert set(expected) - set(matches) == set(), set(matches)
+        assert set(matches).intersection(set(not_expected)) == set()
+
+
+@pytest.mark.parametrize(
+    "code,expected",
+    [
+        (" (a, b", "b"),
+        ("(a, b", "b"),
+        ("(a, b)", ""),  # trim always start by trimming
+        (" (a, b)", "(a, b)"),
+        (" [a, b]", "[a, b]"),
+        (" a, b", "b"),
+        ("x = {1, y", "y"),
+        ("x = [1, y", "y"),
+        ("x = fun(1, y", "y"),
+    ],
+)
+def test_trim_expr(code, expected):
+    c = get_ipython().Completer
+    assert c._trim_expr(code) == expected
+
+
+@pytest.mark.parametrize(
+    "input, expected",
+    [
+        ["1.234", "1.234"],
+        # should match signed numbers
+        ["+1", "+1"],
+        ["-1", "-1"],
+        ["-1.0", "-1.0"],
+        ["-1.", "-1."],
+        ["+1.", "+1."],
+        [".1", ".1"],
+        # should not match non-numbers
+        ["1..", None],
+        ["..", None],
+        [".1.", None],
+        # should match after comma
+        [",1", "1"],
+        [", 1", "1"],
+        [", .1", ".1"],
+        [", +.1", "+.1"],
+        # should not match after trailing spaces
+        [".1 ", None],
+        # some complex cases
+        ["0b_0011_1111_0100_1110", "0b_0011_1111_0100_1110"],
+        ["0xdeadbeef", "0xdeadbeef"],
+        ["0b_1110_0101", "0b_1110_0101"],
+        # should not match if in an operation
+        ["1 + 1", None],
+        [", 1 + 1", None],
+    ],
+)
+def test_match_numeric_literal_for_dict_key(input, expected):
+    assert _match_number_in_dict_key_prefix(input) == expected
+
+
 # -----------------------------------------------------------------------------
 # Test functions
 # -----------------------------------------------------------------------------
@@ -129,38 +281,6 @@ def test_unicode_range():
     assert len_exp <= 143668, message
 
 
-@contextmanager
-def greedy_completion():
-    ip = get_ipython()
-    greedy_original = ip.Completer.greedy
-    try:
-        ip.Completer.greedy = True
-        yield
-    finally:
-        ip.Completer.greedy = greedy_original
-
-
-@contextmanager
-def evaluation_policy(evaluation: str):
-    ip = get_ipython()
-    evaluation_original = ip.Completer.evaluation
-    try:
-        ip.Completer.evaluation = evaluation
-        yield
-    finally:
-        ip.Completer.evaluation = evaluation_original
-
-
-@contextmanager
-def custom_matchers(matchers):
-    ip = get_ipython()
-    try:
-        ip.Completer.custom_matchers.extend(matchers)
-        yield
-    finally:
-        ip.Completer.custom_matchers.clear()
-
-
 if sys.platform == "win32":
     pairs = [
         ("abc", "abc"),
@@ -195,11 +315,6 @@ else:
         ("a^bc", r"a\^bc"),
         ("a&bc", r"a\&bc"),
     ]
-
-
-@pytest.mark.parametrize("s1,expected", pairs)
-def test_protect_filename(s1, expected):
-    assert completer.protect_filename(s1) == expected
 
 
 def check_line_split(splitter, test_specs):
@@ -1754,118 +1869,3 @@ class TestCompleter(unittest.TestCase):
             _(["completion_b"])
             a_matcher.matcher_priority = 3
             _(["completion_a"])
-
-
-@pytest.mark.parametrize(
-    "line,expected",
-    [
-        # Basic test cases
-        ("np.ran", "attribute"),
-        ("np.random.rand(np.random.ran", "attribute"),
-        ("np.random.rand(n", "global"),
-        ("d['k.e.y.'](ran", "global"),
-        ("a = { 'a': np.ran", "attribute"),
-        ("n", "global"),
-        ("", "global"),
-        # Dots in string literals
-        ('some_var = "this is a string with a dot.', "global"),
-        ("text = 'another string with a dot.", "global"),
-        # Backslash escapes in strings
-        ('var = "string with \\"escaped quote and a dot.', "global"),
-        ("escaped = 'single \\'quote\\' with a dot.", "global"),
-        # Multi-line strings
-        ('multi = """This is line one\nwith a dot.', "global"),
-        ("multi_single = '''Another\nmulti-line\nwith a dot.", "global"),
-        # Inline comments with dots
-        ("x = 5  # This is a comment with a dot.", "global"),
-        ("y = obj.method()  # Comment after dot.method", "global"),
-        # Nested parentheses with dots
-        ("complex_expr = (func((obj.method(param.attr", "attribute"),
-        ("multiple_nesting = {key: [value.attr", "attribute"),
-        # Additional cases
-        ('str_with_code = "x.attr', "global"),
-        ('f"formatted {obj.attr', "attribute"),
-        ('f"formatted {obj.attr}', "global"),
-        ("dict_with_dots = {'key.with.dots': value.attr", "attribute"),
-    ],
-)
-def test_completion_context(line, expected):
-    """Test completion context"""
-    ip = get_ipython()
-    get_context = ip.Completer._determine_completion_context
-    result = get_context(line)
-    assert result.value == expected, f"Failed on input: '{line}'"
-
-
-@pytest.mark.parametrize(
-    "setup,code,expected,not_expected",
-    [
-        ('a="str"; b=1', "(a, b.", [".bit_count", ".conjugate"], [".count"]),
-        ('a="str"; b=1', "(a, b).", [".count"], [".bit_count", ".capitalize"]),
-        ('x="str"; y=1', "x = {1, y.", [".bit_count"], [".count"]),
-        ('x="str"; y=1', "x = [1, y.", [".bit_count"], [".count"]),
-        ('x="str"; y=1; fun=lambda x:x', "x = fun(1, y.", [".bit_count"], [".count"]),
-    ],
-)
-def test_misc_no_jedi_completions(setup, code, expected, not_expected):
-    ip = get_ipython()
-    c = ip.Completer
-    ip.ex(setup)
-    with provisionalcompleter(), jedi_status(False):
-        matches = c.all_completions(code)
-        assert set(expected) - set(matches) == set(), set(matches)
-        assert set(matches).intersection(set(not_expected)) == set()
-
-
-@pytest.mark.parametrize(
-    "code,expected",
-    [
-        (" (a, b", "b"),
-        ("(a, b", "b"),
-        ("(a, b)", ""),  # trim always start by trimming
-        (" (a, b)", "(a, b)"),
-        (" [a, b]", "[a, b]"),
-        (" a, b", "b"),
-        ("x = {1, y", "y"),
-        ("x = [1, y", "y"),
-        ("x = fun(1, y", "y"),
-    ],
-)
-def test_trim_expr(code, expected):
-    c = get_ipython().Completer
-    assert c._trim_expr(code) == expected
-
-
-@pytest.mark.parametrize(
-    "input, expected",
-    [
-        ["1.234", "1.234"],
-        # should match signed numbers
-        ["+1", "+1"],
-        ["-1", "-1"],
-        ["-1.0", "-1.0"],
-        ["-1.", "-1."],
-        ["+1.", "+1."],
-        [".1", ".1"],
-        # should not match non-numbers
-        ["1..", None],
-        ["..", None],
-        [".1.", None],
-        # should match after comma
-        [",1", "1"],
-        [", 1", "1"],
-        [", .1", ".1"],
-        [", +.1", "+.1"],
-        # should not match after trailing spaces
-        [".1 ", None],
-        # some complex cases
-        ["0b_0011_1111_0100_1110", "0b_0011_1111_0100_1110"],
-        ["0xdeadbeef", "0xdeadbeef"],
-        ["0b_1110_0101", "0b_1110_0101"],
-        # should not match if in an operation
-        ["1 + 1", None],
-        [", 1 + 1", None],
-    ],
-)
-def test_match_numeric_literal_for_dict_key(input, expected):
-    assert _match_number_in_dict_key_prefix(input) == expected
