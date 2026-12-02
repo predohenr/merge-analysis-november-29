@@ -80,9 +80,6 @@ class Widget:
         """Get whether the widget is active."""
         return self._active
 
-    # set_active is overridden by SelectorWidgets.
-    active = property(get_active, set_active, doc="Is the widget active?")
-
     def ignore(self, event):
         """
         Return whether *event* should be ignored.
@@ -90,6 +87,9 @@ class Widget:
         This method should be called at the beginning of any event callback.
         """
         return not self.active
+
+    # set_active is overridden by SelectorWidgets.
+    active = property(get_active, set_active, doc="Is the widget active?")
 
 
 class AxesWidget(Widget):
@@ -118,10 +118,6 @@ class AxesWidget(Widget):
         self.ax = ax
         self._cids = []
         self._blit_background_id = None
-
-    canvas = property(
-        lambda self: getattr(self.ax.get_figure(root=True), 'canvas', None)
-    )
 
     def connect_event(self, event, callback):
         """
@@ -168,6 +164,10 @@ class AxesWidget(Widget):
         """Load a blit background; may be None at any time."""
         return self.canvas._blit_backgrounds.get(self._blit_background_id)
 
+    canvas = property(
+        lambda self: getattr(self.ax.get_figure(root=True), 'canvas', None)
+    )
+
 
 def _call_with_reparented_event(func):
     """
@@ -193,6 +193,11 @@ def _call_with_reparented_event(func):
         return func(self, event)
 
     return wrapper
+
+
+def _expand_text_props(props):
+    props = cbook.normalize_kwargs(props, mtext.Text)
+    return cycler(**props)() if props else itertools.repeat({})
 
 
 class Button(AxesWidget):
@@ -1029,11 +1034,6 @@ class RangeSlider(SliderBase):
             Connection id (which can be used to disconnect *func*).
         """
         return self._observers.connect('changed', lambda val: func(val))
-
-
-def _expand_text_props(props):
-    props = cbook.normalize_kwargs(props, mtext.Text)
-    return cycler(**props)() if props else itertools.repeat({})
 
 
 class _Buttons(AxesWidget):
