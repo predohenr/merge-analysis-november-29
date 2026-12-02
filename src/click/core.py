@@ -2275,6 +2275,19 @@ class Parameter(ABC):
         """
         return self.name
 
+    @t.overload
+    def get_default(
+        self, ctx: Context, call: t.Literal[True] = True
+    ) -> t.Any | None: ...
+
+    @t.overload
+    def get_default(
+        self, ctx: Context, call: bool = ...
+    ) -> t.Any | t.Callable[[], t.Any] | None: ...
+
+    @abstractmethod
+    def add_to_parser(self, parser: _OptionParser, ctx: Context) -> None: ...
+
     def make_metavar(self, ctx: Context) -> str:
         if self.metavar is not None:
             return self.metavar
@@ -2288,16 +2301,6 @@ class Parameter(ABC):
             metavar += "..."
 
         return metavar
-
-    @t.overload
-    def get_default(
-        self, ctx: Context, call: t.Literal[True] = True
-    ) -> t.Any | None: ...
-
-    @t.overload
-    def get_default(
-        self, ctx: Context, call: bool = ...
-    ) -> t.Any | t.Callable[[], t.Any] | None: ...
 
     def get_default(
         self, ctx: Context, call: bool = True
@@ -2331,9 +2334,6 @@ class Parameter(ABC):
             value = value()
 
         return value
-
-    @abstractmethod
-    def add_to_parser(self, parser: _OptionParser, ctx: Context) -> None: ...
 
     def consume_value(
         self, ctx: Context, opts: cabc.Mapping[str, t.Any]
