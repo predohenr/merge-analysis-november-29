@@ -1357,6 +1357,33 @@ def fake_subTest(self, msg=None, **__):
     yield
 
 
+@overload
+def given(
+    _: EllipsisType, /
+) -> Callable[
+    [Callable[..., Optional[Coroutine[Any, Any, None]]]], Callable[[], None]
+]:  # pragma: no cover
+    ...
+
+
+@overload
+def given(
+    *_given_arguments: SearchStrategy[Any],
+) -> Callable[
+    [Callable[..., Optional[Coroutine[Any, Any, None]]]], Callable[..., None]
+]:  # pragma: no cover
+    ...
+
+
+@overload
+def given(
+    **_given_kwargs: Union[SearchStrategy[Any], EllipsisType],
+) -> Callable[
+    [Callable[..., Optional[Coroutine[Any, Any, None]]]], Callable[..., None]
+]:  # pragma: no cover
+    ...
+
+
 @attr.s()
 class HypothesisHandle:
     """This object is provided as the .hypothesis attribute on @given tests.
@@ -1395,33 +1422,6 @@ class HypothesisHandle:
         except AttributeError:
             self.__cached_target = self._get_fuzz_target()
             return self.__cached_target
-
-
-@overload
-def given(
-    _: EllipsisType, /
-) -> Callable[
-    [Callable[..., Optional[Coroutine[Any, Any, None]]]], Callable[[], None]
-]:  # pragma: no cover
-    ...
-
-
-@overload
-def given(
-    *_given_arguments: SearchStrategy[Any],
-) -> Callable[
-    [Callable[..., Optional[Coroutine[Any, Any, None]]]], Callable[..., None]
-]:  # pragma: no cover
-    ...
-
-
-@overload
-def given(
-    **_given_kwargs: Union[SearchStrategy[Any], EllipsisType],
-) -> Callable[
-    [Callable[..., Optional[Coroutine[Any, Any, None]]]], Callable[..., None]
-]:  # pragma: no cover
-    ...
 
 
 def given(
