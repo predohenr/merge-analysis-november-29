@@ -415,6 +415,35 @@ class WebService(QtCore.QObject):
             QUrl.UrlFormattingOption.RemoveUserInfo | QUrl.ComponentFormattingOption.EncodeSpaces
         )
 
+    @staticmethod
+    def urls_equivalent(leftUrl: QUrl, rightUrl: QUrl) -> bool:
+        """
+        Lazy method to determine whether two QUrls are equivalent. At the moment it assumes that if ports are unset
+        that they are port 80 - in absence of a URL normalization function in QUrl or ability to use qHash
+        from QT 4.7
+        """
+        return leftUrl.port(80) == rightUrl.port(80) and leftUrl.toString(
+            QUrl.UrlFormattingOption.RemovePort
+        ) == rightUrl.toString(QUrl.UrlFormattingOption.RemovePort)
+
+    @classmethod
+    def add_parser(cls, response_type: str, mimetype: str, parser: Callable[[QNetworkReply], Any]):
+        cls.PARSERS[response_type] = Parser(mimetype=mimetype, parser=parser)
+
+    @classmethod
+    def get_response_mimetype(cls, response_type: str) -> str:
+        if response_type in cls.PARSERS:
+            return cls.PARSERS[response_type].mimetype
+        else:
+            raise UnknownResponseParserError(response_type)
+
+    @classmethod
+    def get_response_parser(cls, response_type: str) -> Callable[[QNetworkReply], Any]:
+        if response_type in cls.PARSERS:
+            return cls.PARSERS[response_type].parser
+        else:
+            raise UnknownResponseParserError(response_type)
+
     def _init_queues(self):
         self._active_requests = {}
         self._task_to_reply: dict[PendingRequest, QNetworkReply] = {}
@@ -515,17 +544,6 @@ class WebService(QtCore.QObject):
             self.oauth_manager.get_access_token(partial(self._send_request, request, task))
         else:
             self._send_request(request, task)
-
-    @staticmethod
-    def urls_equivalent(leftUrl: QUrl, rightUrl: QUrl) -> bool:
-        """
-        Lazy method to determine whether two QUrls are equivalent. At the moment it assumes that if ports are unset
-        that they are port 80 - in absence of a URL normalization function in QUrl or ability to use qHash
-        from QT 4.7
-        """
-        return leftUrl.port(80) == rightUrl.port(80) and leftUrl.toString(
-            QUrl.UrlFormattingOption.RemovePort
-        ) == rightUrl.toString(QUrl.UrlFormattingOption.RemovePort)
 
     def _handle_redirect(self, reply: QNetworkReply, request: WSRequest, redirect: QUrl):
         # merge with base url (to cover the possibility of the URL being relative)
@@ -776,24 +794,6 @@ class WebService(QtCore.QObject):
         self._queue.remove_task(task)
         if not self._timer_count_pending_requests.isActive():
             self._timer_count_pending_requests.start(0)
-
-    @classmethod
-    def add_parser(cls, response_type: str, mimetype: str, parser: Callable[[QNetworkReply], Any]):
-        cls.PARSERS[response_type] = Parser(mimetype=mimetype, parser=parser)
-
-    @classmethod
-    def get_response_mimetype(cls, response_type: str) -> str:
-        if response_type in cls.PARSERS:
-            return cls.PARSERS[response_type].mimetype
-        else:
-            raise UnknownResponseParserError(response_type)
-
-    @classmethod
-    def get_response_parser(cls, response_type: str) -> Callable[[QNetworkReply], Any]:
-        if response_type in cls.PARSERS:
-            return cls.PARSERS[response_type].parser
-        else:
-            raise UnknownResponseParserError(response_type)
 
 
 WebService.add_parser('xml', 'application/xml', parse_xml)
