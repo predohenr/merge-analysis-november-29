@@ -1823,17 +1823,20 @@ class PDFDocument {
         if (!formInfo.hasFields) {
           return null;
         }
-        const annotationGlobals = await this.annotationGlobals;
+
+        const [annotationGlobals, acroForm] = await Promise.all([
+          this.pdfManager.ensureDoc("annotationGlobals"),
+          this.pdfManager.ensureCatalog("acroForm"),
+        ]);
         if (!annotationGlobals) {
           return null;
         }
-        const { acroForm } = annotationGlobals;
 
         const visitedRefs = new RefSet();
         const allFields = Object.create(null);
         const fieldPromises = new Map();
         const orphanFields = new RefSetCache();
-        for (const fieldRef of acroForm.get("Fields")) {
+        for (const fieldRef of await acroForm.getAsync("Fields")) {
           await this.#collectFieldObjects(
             "",
             null,
