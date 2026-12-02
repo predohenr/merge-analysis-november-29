@@ -2302,121 +2302,10 @@ class ArchiveResult(ModelWithOutputDir, ModelWithConfig, ModelWithNotes, ModelWi
         plugins = [get_plugin_name(e) for e in get_plugins()]
         return tuple((e, e) for e in plugins)
 
-    # Keep AutoField for backward compatibility with 0.7.x databases
-    # UUID field is added separately by migration for new records
-    id = models.AutoField(primary_key=True, editable=False)
-    # Note: unique constraint is added by migration 0027 - don't set unique=True here
-    # or SQLite table recreation in earlier migrations will fail
-    uuid = models.UUIDField(default=uuid7, null=True, blank=True, db_index=True)
-    created_at = models.DateTimeField(default=timezone.now, db_index=True)
-    modified_at = models.DateTimeField(auto_now=True)
-
-    snapshot: Snapshot = models.ForeignKey(Snapshot, on_delete=models.CASCADE)  # type: ignore
-    # No choices= constraint - plugin names come from plugin system and can be any string
-    plugin = models.CharField(max_length=32, blank=False, null=False, db_index=True, default='')
-    hook_name = models.CharField(max_length=255, blank=True, default='', db_index=True, help_text='Full filename of the hook that executed (e.g., on_Snapshot__50_wget.py)')
-
-    # Process FK - tracks execution details (cmd, pwd, stdout, stderr, etc.)
-    # Required - every ArchiveResult must have a Process
-    process = models.OneToOneField(
-        'machine.Process',
-        on_delete=models.PROTECT,
-        null=False,
-        related_name='archiveresult',
-        help_text='Process execution details for this archive result'
-    )
-
-    # New output fields (replacing old 'output' field)
-    output_str = models.TextField(blank=True, default='', help_text='Human-readable output summary')
-    output_json = models.JSONField(null=True, blank=True, default=None, help_text='Structured metadata (headers, redirects, etc.)')
-    output_files = models.JSONField(default=dict, help_text='Dict of {relative_path: {metadata}}')
-    output_size = models.BigIntegerField(default=0, help_text='Total bytes of all output files')
-    output_mimetypes = models.CharField(max_length=512, blank=True, default='', help_text='CSV of mimetypes sorted by size')
-
-    start_ts = models.DateTimeField(default=None, null=True, blank=True)
-    end_ts = models.DateTimeField(default=None, null=True, blank=True)
-
-    status = ModelWithStateMachine.StatusField(choices=StatusChoices.choices, default=StatusChoices.QUEUED)
-    retry_at = ModelWithStateMachine.RetryAtField(default=timezone.now)
-    notes = models.TextField(blank=True, null=False, default='')
-    # output_dir is computed via @property from snapshot.output_dir / plugin
-
-    state_machine_name = 'archivebox.core.models.ArchiveResultMachine'
-    retry_at_field_name = 'retry_at'
-    state_field_name = 'status'
-    active_state = StatusChoices.STARTED
-
-    class Meta(TypedModelMeta):
-        app_label = 'core'
-        verbose_name = 'Archive Result'
-        verbose_name_plural = 'Archive Results Log'
-
-    def __str__(self):
-        return f'[{self.id}] {self.snapshot.url[:64]} -> {self.plugin}'
-
     @property
     def created_by(self):
         """Convenience property to access the user who created this archive result via its snapshot's crawl."""
         return self.snapshot.crawl.created_by
-
-    def to_json(self) -> dict:
-        """
-        Convert ArchiveResult model instance to a JSON-serializable dict.
-        """
-        from archivebox.config import VERSION
-        record = {
-            'type': self.JSONL_TYPE,
-            'schema_version': VERSION,
-            'id': str(self.id),
-            'snapshot_id': str(self.snapshot_id),
-            'plugin': self.plugin,
-            'hook_name': self.hook_name,
-            'status': self.status,
-            'output_str': self.output_str,
-            'start_ts': self.start_ts.isoformat() if self.start_ts else None,
-            'end_ts': self.end_ts.isoformat() if self.end_ts else None,
-        }
-        # Include optional fields if set
-        if self.output_json:
-            record['output_json'] = self.output_json
-        if self.output_files:
-            record['output_files'] = self.output_files
-        if self.output_size:
-            record['output_size'] = self.output_size
-        if self.output_mimetypes:
-            record['output_mimetypes'] = self.output_mimetypes
-        if self.cmd:
-            record['cmd'] = self.cmd
-        if self.cmd_version:
-            record['cmd_version'] = self.cmd_version
-        if self.process_id:
-            record['process_id'] = str(self.process_id)
-        return record
-
-    def to_jsonl(self, seen: Set[tuple] = None, process: bool = True, **kwargs) -> Iterator[dict]:
-        """
-        Yield this ArchiveResult and optionally related objects as JSON records.
-
-        Args:
-            seen: Set of (type, id) tuples already emitted (for deduplication)
-            process: Include related Process and its children (default: True)
-            **kwargs: Passed to Process.to_jsonl() (e.g., binary=True, machine=False)
-
-        Yields:
-            dict: JSON-serializable records
-        """
-        if seen is None:
-            seen = set()
-
-        key = (self.JSONL_TYPE, str(self.id))
-        if key in seen:
-            return
-        seen.add(key)
-
-        yield self.to_json()
-
-        if process and self.process:
-            yield from self.process.to_jsonl(seen=seen, **kwargs)
 
     @classmethod
     def from_jsonl(cls, records, overrides: Dict[str, Any] = None) -> list['ArchiveResult']:
@@ -2508,6 +2397,182 @@ class ArchiveResult(ModelWithOutputDir, ModelWithConfig, ModelWithNotes, ModelWi
         result.save()
         return result
 
+    @cached_property
+    def snapshot_dir(self):
+        return Path(self.snapshot.output_dir)
+
+    @cached_property
+    def url(self):
+        return self.snapshot.url
+
+    @property
+    def api_url(self) -> str:
+        return reverse_lazy('api-1:get_archiveresult', args=[self.id])
+
+    @property
+    def plugin_module(self) -> Any | None:
+        # Hook scripts are now used instead of Python plugin modules
+        # The plugin name maps to hooks in archivebox/plugins/{plugin}/
+        return None
+
+    @property
+    def output_dir_name(self) -> str:
+        return self.plugin
+
+    @property
+    def output_dir_parent(self) -> str:
+        return str(self.snapshot.OUTPUT_DIR.relative_to(CONSTANTS.DATA_DIR))
+    @property
+    def pwd(self) -> str:
+        """Working directory (from Process)."""
+        return self.process.pwd if self.process_id else ''
+
+    @property
+    def cmd(self) -> list:
+        """Command array (from Process)."""
+        return self.process.cmd if self.process_id else []
+
+    @property
+    def cmd_version(self) -> str:
+        """Command version (from Process.binary)."""
+        return self.process.cmd_version if self.process_id else ''
+
+    @property
+    def binary(self):
+        """Binary FK (from Process)."""
+        return self.process.binary if self.process_id else None
+
+    @property
+    def iface(self):
+        """Network interface FK (from Process)."""
+        return self.process.iface if self.process_id else None
+
+    @property
+    def machine(self):
+        """Machine FK (from Process)."""
+        return self.process.machine if self.process_id else None
+
+    @property
+    def timeout(self) -> int:
+        """Timeout in seconds (from Process)."""
+        return self.process.timeout if self.process_id else 120
+
+    @property
+    def output_dir(self) -> Path:
+        """Get the output directory for this plugin's results."""
+        return Path(self.snapshot.output_dir) / self.plugin
+
+    # Keep AutoField for backward compatibility with 0.7.x databases
+    # UUID field is added separately by migration for new records
+    id = models.AutoField(primary_key=True, editable=False)
+    # Note: unique constraint is added by migration 0027 - don't set unique=True here
+    # or SQLite table recreation in earlier migrations will fail
+    uuid = models.UUIDField(default=uuid7, null=True, blank=True, db_index=True)
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+    modified_at = models.DateTimeField(auto_now=True)
+
+    snapshot: Snapshot = models.ForeignKey(Snapshot, on_delete=models.CASCADE)  # type: ignore
+    # No choices= constraint - plugin names come from plugin system and can be any string
+    plugin = models.CharField(max_length=32, blank=False, null=False, db_index=True, default='')
+    hook_name = models.CharField(max_length=255, blank=True, default='', db_index=True, help_text='Full filename of the hook that executed (e.g., on_Snapshot__50_wget.py)')
+
+    # Process FK - tracks execution details (cmd, pwd, stdout, stderr, etc.)
+    # Required - every ArchiveResult must have a Process
+    process = models.OneToOneField(
+        'machine.Process',
+        on_delete=models.PROTECT,
+        null=False,
+        related_name='archiveresult',
+        help_text='Process execution details for this archive result'
+    )
+
+    # New output fields (replacing old 'output' field)
+    output_str = models.TextField(blank=True, default='', help_text='Human-readable output summary')
+    output_json = models.JSONField(null=True, blank=True, default=None, help_text='Structured metadata (headers, redirects, etc.)')
+    output_files = models.JSONField(default=dict, help_text='Dict of {relative_path: {metadata}}')
+    output_size = models.BigIntegerField(default=0, help_text='Total bytes of all output files')
+    output_mimetypes = models.CharField(max_length=512, blank=True, default='', help_text='CSV of mimetypes sorted by size')
+
+    start_ts = models.DateTimeField(default=None, null=True, blank=True)
+    end_ts = models.DateTimeField(default=None, null=True, blank=True)
+
+    status = ModelWithStateMachine.StatusField(choices=StatusChoices.choices, default=StatusChoices.QUEUED)
+    retry_at = ModelWithStateMachine.RetryAtField(default=timezone.now)
+    notes = models.TextField(blank=True, null=False, default='')
+    # output_dir is computed via @property from snapshot.output_dir / plugin
+
+    state_machine_name = 'archivebox.core.models.ArchiveResultMachine'
+    retry_at_field_name = 'retry_at'
+    state_field_name = 'status'
+    active_state = StatusChoices.STARTED
+
+    class Meta(TypedModelMeta):
+        app_label = 'core'
+        verbose_name = 'Archive Result'
+        verbose_name_plural = 'Archive Results Log'
+
+    def __str__(self):
+        return f'[{self.id}] {self.snapshot.url[:64]} -> {self.plugin}'
+
+    def to_json(self) -> dict:
+        """
+        Convert ArchiveResult model instance to a JSON-serializable dict.
+        """
+        from archivebox.config import VERSION
+        record = {
+            'type': self.JSONL_TYPE,
+            'schema_version': VERSION,
+            'id': str(self.id),
+            'snapshot_id': str(self.snapshot_id),
+            'plugin': self.plugin,
+            'hook_name': self.hook_name,
+            'status': self.status,
+            'output_str': self.output_str,
+            'start_ts': self.start_ts.isoformat() if self.start_ts else None,
+            'end_ts': self.end_ts.isoformat() if self.end_ts else None,
+        }
+        # Include optional fields if set
+        if self.output_json:
+            record['output_json'] = self.output_json
+        if self.output_files:
+            record['output_files'] = self.output_files
+        if self.output_size:
+            record['output_size'] = self.output_size
+        if self.output_mimetypes:
+            record['output_mimetypes'] = self.output_mimetypes
+        if self.cmd:
+            record['cmd'] = self.cmd
+        if self.cmd_version:
+            record['cmd_version'] = self.cmd_version
+        if self.process_id:
+            record['process_id'] = str(self.process_id)
+        return record
+
+    def to_jsonl(self, seen: Set[tuple] = None, process: bool = True, **kwargs) -> Iterator[dict]:
+        """
+        Yield this ArchiveResult and optionally related objects as JSON records.
+
+        Args:
+            seen: Set of (type, id) tuples already emitted (for deduplication)
+            process: Include related Process and its children (default: True)
+            **kwargs: Passed to Process.to_jsonl() (e.g., binary=True, machine=False)
+
+        Yields:
+            dict: JSON-serializable records
+        """
+        if seen is None:
+            seen = set()
+
+        key = (self.JSONL_TYPE, str(self.id))
+        if key in seen:
+            return
+        seen.add(key)
+
+        yield self.to_json()
+
+        if process and self.process:
+            yield from self.process.to_jsonl(seen=seen, **kwargs)
+
     def save(self, *args, **kwargs):
         is_new = self._state.adding
 
@@ -2544,26 +2609,8 @@ class ArchiveResult(ModelWithOutputDir, ModelWithConfig, ModelWithNotes, ModelWi
                 },
             )
 
-    @cached_property
-    def snapshot_dir(self):
-        return Path(self.snapshot.output_dir)
-
-    @cached_property
-    def url(self):
-        return self.snapshot.url
-
-    @property
-    def api_url(self) -> str:
-        return reverse_lazy('api-1:get_archiveresult', args=[self.id])
-
     def get_absolute_url(self):
         return f'/{self.snapshot.archive_path}/{self.plugin}'
-
-    @property
-    def plugin_module(self) -> Any | None:
-        # Hook scripts are now used instead of Python plugin modules
-        # The plugin name maps to hooks in archivebox/plugins/{plugin}/
-        return None
 
     def output_exists(self) -> bool:
         return os.path.exists(Path(self.snapshot_dir) / self.plugin)
@@ -2600,14 +2647,6 @@ class ArchiveResult(ModelWithOutputDir, ModelWithConfig, ModelWithNotes, ModelWi
         output_dir.mkdir(parents=True, exist_ok=True)
         return output_dir
 
-    @property
-    def output_dir_name(self) -> str:
-        return self.plugin
-
-    @property
-    def output_dir_parent(self) -> str:
-        return str(self.snapshot.OUTPUT_DIR.relative_to(CONSTANTS.DATA_DIR))
-
     # Properties that delegate to Process model (for backwards compatibility)
     # These properties will replace the direct fields after migration is complete
     # They allow existing code to continue using archiveresult.pwd, .cmd, etc.
@@ -2616,40 +2655,6 @@ class ArchiveResult(ModelWithOutputDir, ModelWithConfig, ModelWithNotes, ModelWi
     # these properties provide seamless access to Process data through ArchiveResult
 
     # Uncommented after migration 3 completed - properties now active
-    @property
-    def pwd(self) -> str:
-        """Working directory (from Process)."""
-        return self.process.pwd if self.process_id else ''
-
-    @property
-    def cmd(self) -> list:
-        """Command array (from Process)."""
-        return self.process.cmd if self.process_id else []
-
-    @property
-    def cmd_version(self) -> str:
-        """Command version (from Process.binary)."""
-        return self.process.cmd_version if self.process_id else ''
-
-    @property
-    def binary(self):
-        """Binary FK (from Process)."""
-        return self.process.binary if self.process_id else None
-
-    @property
-    def iface(self):
-        """Network interface FK (from Process)."""
-        return self.process.iface if self.process_id else None
-
-    @property
-    def machine(self):
-        """Machine FK (from Process)."""
-        return self.process.machine if self.process_id else None
-
-    @property
-    def timeout(self) -> int:
-        """Timeout in seconds (from Process)."""
-        return self.process.timeout if self.process_id else 120
 
     def save_search_index(self):
         pass
@@ -3049,11 +3054,6 @@ class ArchiveResult(ModelWithOutputDir, ModelWithConfig, ModelWithNotes, ModelWi
             return False  # No allowlist patterns matched
 
         return True  # No filters or passed filters
-
-    @property
-    def output_dir(self) -> Path:
-        """Get the output directory for this plugin's results."""
-        return Path(self.snapshot.output_dir) / self.plugin
 
     def is_background_hook(self) -> bool:
         """Check if this ArchiveResult is for a background hook."""
