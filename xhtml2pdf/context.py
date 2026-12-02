@@ -1084,22 +1084,13 @@ class pisaContext:
 
             # XXX Problems with unicode here
             fontAlias = [str(x) for x in fontAlias]
+
             fontName = fontAlias[0]
+            parts = src.split(".")
+            baseName, suffix = ".".join(parts[:-1]), parts[-1]
+            suffix = suffix.lower()
 
-            font_type = None
-            if isinstance(file.instance, B64InlineURI):
-                if file.getMimeType() == "font/ttf":
-                    font_type = "ttf"
-            else:
-                parts = src.split(".")
-                baseName, suffix = ".".join(parts[:-1]), parts[-1]
-                suffix = suffix.lower()
-                if suffix in ("ttf", "ttc"):
-                    font_type = "ttf"
-                elif suffix in ("afm", "pfb"):
-                    font_type = suffix
-
-            if font_type == "ttf":
+            if suffix in {"ttc", "ttf"}:
                 # determine full font name according to weight and style
                 fullFontName = "%s_%d%d" % (fontName, bold, italic)
 
@@ -1127,8 +1118,8 @@ class pisaContext:
                     # Register "normal" name and the place holder for style
                     self.registerFont(fontName, [*fontAlias, fullFontName])
 
-            elif font_type in ("afm", ""):
-                if font_type == "afm":
+            elif suffix in {"afm", "pfb"}:
+                if suffix == "afm":
                     afm = file.getNamedFile()
                     tfile = pisaFileObject(baseName + ".pfb", basepath=file.basepath)
                     pfb = tfile.getNamedFile()
