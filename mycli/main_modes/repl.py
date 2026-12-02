@@ -112,6 +112,83 @@ def complete_while_typing_filter() -> bool:
         return not bool(re.search(r'[\s!-/:-@\[-^\{-~]', last_word))
 
 
+@functools.lru_cache(maxsize=256)
+def get_prompt(
+    mycli: 'MyCli',
+    string: str,
+    _render_counter: int,
+) -> str:
+    sqlexecute = mycli.sqlexecute
+    assert sqlexecute is not None
+    assert sqlexecute.server_info is not None
+    assert sqlexecute.server_info.species is not None
+    if mycli.login_path and mycli.login_path_as_host:
+        prompt_host = mycli.login_path
+    elif sqlexecute.host is not None:
+        prompt_host = sqlexecute.host
+    else:
+        prompt_host = DEFAULT_HOST
+    short_prompt_host, _, _ = prompt_host.partition('.')
+    if re.match(r'^[\d\.]+$', short_prompt_host):
+        short_prompt_host = prompt_host
+    now = datetime.now()
+    backslash_placeholder = '\ufffc_backslash'
+    string = string.replace('\\\\', backslash_placeholder)
+    string = string.replace('\\u', sqlexecute.user or '(none)')
+    string = string.replace('\\h', prompt_host or '(none)')
+    string = string.replace('\\H', short_prompt_host or '(none)')
+    string = string.replace('\\d', sqlexecute.dbname or '(none)')
+    string = string.replace('\\t', sqlexecute.server_info.species.name)
+    string = string.replace('\\n', '\n')
+    string = string.replace('\\D', now.strftime('%a %b %d %H:%M:%S %Y'))
+    string = string.replace('\\m', now.strftime('%M'))
+    string = string.replace('\\P', now.strftime('%p'))
+    string = string.replace('\\R', now.strftime('%H'))
+    string = string.replace('\\r', now.strftime('%I'))
+    string = string.replace('\\s', now.strftime('%S'))
+    string = string.replace('\\p', str(sqlexecute.port))
+    string = string.replace('\\j', os.path.basename(sqlexecute.socket or '(none)'))
+    string = string.replace('\\J', sqlexecute.socket or '(none)')
+    string = string.replace('\\k', os.path.basename(sqlexecute.socket or str(sqlexecute.port)))
+    string = string.replace('\\K', sqlexecute.socket or str(sqlexecute.port))
+    string = string.replace('\\A', mycli.dsn_alias or '(none)')
+    string = string.replace('\\_', ' ')
+    string = string.replace(backslash_placeholder, '\\')
+
+    if hasattr(sqlexecute, 'conn') and sqlexecute.conn is not None:
+        if '\\y' in string:
+            with sqlexecute.conn.cursor() as cur:
+                string = string.replace('\\y', str(get_uptime(cur)) or '(none)')
+        if '\\Y' in string:
+            with sqlexecute.conn.cursor() as cur:
+                string = string.replace('\\Y', format_uptime(str(get_uptime(cur))) or '(none)')
+    else:
+        string = string.replace('\\y', '(none)')
+        string = string.replace('\\Y', '(none)')
+
+    if hasattr(sqlexecute, 'conn') and sqlexecute.conn is not None:
+        if '\\T' in string:
+            with sqlexecute.conn.cursor() as cur:
+                string = string.replace('\\T', get_ssl_version(cur) or '(none)')
+    else:
+        string = string.replace('\\T', '(none)')
+
+    if hasattr(sqlexecute, 'conn') and sqlexecute.conn is not None:
+        if '\\w' in string:
+            with sqlexecute.conn.cursor() as cur:
+                string = string.replace('\\w', str(get_warning_count(cur) or '(none)'))
+    else:
+        string = string.replace('\\w', '(none)')
+    if hasattr(sqlexecute, 'conn') and sqlexecute.conn is not None:
+        if '\\W' in string:
+            with sqlexecute.conn.cursor() as cur:
+                string = string.replace('\\W', str(get_warning_count(cur) or ''))
+    else:
+        string = string.replace('\\W', '')
+
+    return string
+
+
 def _create_history(mycli: 'MyCli') -> FileHistoryWithTimestamp | None:
     history_file = os.path.expanduser(os.environ.get('MYCLI_HISTFILE', mycli.config.get('history_file', '~/.mycli-history')))
     if dir_path_exists(history_file):
@@ -222,83 +299,6 @@ def get_custom_toolbar(
     toolbar = toolbar.replace('\\x1b', '\x1b')
     mycli.last_custom_toolbar_message = ANSI(toolbar)
     return mycli.last_custom_toolbar_message
-
-
-@functools.lru_cache(maxsize=256)
-def get_prompt(
-    mycli: 'MyCli',
-    string: str,
-    _render_counter: int,
-) -> str:
-    sqlexecute = mycli.sqlexecute
-    assert sqlexecute is not None
-    assert sqlexecute.server_info is not None
-    assert sqlexecute.server_info.species is not None
-    if mycli.login_path and mycli.login_path_as_host:
-        prompt_host = mycli.login_path
-    elif sqlexecute.host is not None:
-        prompt_host = sqlexecute.host
-    else:
-        prompt_host = DEFAULT_HOST
-    short_prompt_host, _, _ = prompt_host.partition('.')
-    if re.match(r'^[\d\.]+$', short_prompt_host):
-        short_prompt_host = prompt_host
-    now = datetime.now()
-    backslash_placeholder = '\ufffc_backslash'
-    string = string.replace('\\\\', backslash_placeholder)
-    string = string.replace('\\u', sqlexecute.user or '(none)')
-    string = string.replace('\\h', prompt_host or '(none)')
-    string = string.replace('\\H', short_prompt_host or '(none)')
-    string = string.replace('\\d', sqlexecute.dbname or '(none)')
-    string = string.replace('\\t', sqlexecute.server_info.species.name)
-    string = string.replace('\\n', '\n')
-    string = string.replace('\\D', now.strftime('%a %b %d %H:%M:%S %Y'))
-    string = string.replace('\\m', now.strftime('%M'))
-    string = string.replace('\\P', now.strftime('%p'))
-    string = string.replace('\\R', now.strftime('%H'))
-    string = string.replace('\\r', now.strftime('%I'))
-    string = string.replace('\\s', now.strftime('%S'))
-    string = string.replace('\\p', str(sqlexecute.port))
-    string = string.replace('\\j', os.path.basename(sqlexecute.socket or '(none)'))
-    string = string.replace('\\J', sqlexecute.socket or '(none)')
-    string = string.replace('\\k', os.path.basename(sqlexecute.socket or str(sqlexecute.port)))
-    string = string.replace('\\K', sqlexecute.socket or str(sqlexecute.port))
-    string = string.replace('\\A', mycli.dsn_alias or '(none)')
-    string = string.replace('\\_', ' ')
-    string = string.replace(backslash_placeholder, '\\')
-
-    if hasattr(sqlexecute, 'conn') and sqlexecute.conn is not None:
-        if '\\y' in string:
-            with sqlexecute.conn.cursor() as cur:
-                string = string.replace('\\y', str(get_uptime(cur)) or '(none)')
-        if '\\Y' in string:
-            with sqlexecute.conn.cursor() as cur:
-                string = string.replace('\\Y', format_uptime(str(get_uptime(cur))) or '(none)')
-    else:
-        string = string.replace('\\y', '(none)')
-        string = string.replace('\\Y', '(none)')
-
-    if hasattr(sqlexecute, 'conn') and sqlexecute.conn is not None:
-        if '\\T' in string:
-            with sqlexecute.conn.cursor() as cur:
-                string = string.replace('\\T', get_ssl_version(cur) or '(none)')
-    else:
-        string = string.replace('\\T', '(none)')
-
-    if hasattr(sqlexecute, 'conn') and sqlexecute.conn is not None:
-        if '\\w' in string:
-            with sqlexecute.conn.cursor() as cur:
-                string = string.replace('\\w', str(get_warning_count(cur) or '(none)'))
-    else:
-        string = string.replace('\\w', '(none)')
-    if hasattr(sqlexecute, 'conn') and sqlexecute.conn is not None:
-        if '\\W' in string:
-            with sqlexecute.conn.cursor() as cur:
-                string = string.replace('\\W', str(get_warning_count(cur) or ''))
-    else:
-        string = string.replace('\\W', '')
-
-    return string
 
 
 def _get_prompt_message(
