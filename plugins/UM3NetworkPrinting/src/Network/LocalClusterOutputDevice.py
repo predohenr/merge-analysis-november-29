@@ -106,6 +106,14 @@ class LocalClusterOutputDevice(UltimakerNetworkedPrinterOutputDevice):
     def forceSendJob(self, print_job_uuid: str) -> None:
         self.getApiClient().forcePrintJob(print_job_uuid)
 
+    @pyqtSlot(str, name="selectTargetPrinter")
+    def selectTargetPrinter(self, unique_name: str = "") -> None:
+        """Allows the user to choose a printer to print with from the printer selection dialogue.
+
+        :param unique_name: The unique name of the printer to target.
+        """
+        self._startPrintJobUpload(unique_name if unique_name != "" else None)
+
     def setJobState(self, print_job_uuid: str, action: str) -> None:
         """Set the remote print job state.
 
@@ -156,14 +164,6 @@ class LocalClusterOutputDevice(UltimakerNetworkedPrinterOutputDevice):
         )
         job.finished.connect(self._onPrintJobCreated)
         job.start()
-
-    @pyqtSlot(str, name="selectTargetPrinter")
-    def selectTargetPrinter(self, unique_name: str = "") -> None:
-        """Allows the user to choose a printer to print with from the printer selection dialogue.
-
-        :param unique_name: The unique name of the printer to target.
-        """
-        self._startPrintJobUpload(unique_name if unique_name != "" else None)
 
     def _onPrintJobCreated(self, job: ExportFileJob) -> None:
         """Handler for when the print job was created locally.
