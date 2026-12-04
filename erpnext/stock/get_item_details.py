@@ -166,6 +166,652 @@ def get_item_details(
 	return out
 
 
+@erpnext.normalize_ctx_input(ItemDetailsCtx)
+def get_item_warehouse_(ctx: ItemDetailsCtx, item, overwrite_warehouse, defaults=None):
+	if not defaults:
+		defaults = frappe._dict(
+			{
+				"item_defaults": get_item_defaults(item.name, ctx.company),
+				"item_group_defaults": get_item_group_defaults(item.name, ctx.company),
+				"brand_defaults": get_brand_defaults(item.name, ctx.company),
+			}
+		)
+
+	if overwrite_warehouse or not ctx.warehouse:
+		warehouse = (
+			ctx.set_warehouse
+			or defaults.item_defaults.get("default_warehouse")
+			or defaults.item_group_defaults.get("default_warehouse")
+			or defaults.brand_defaults.get("default_warehouse")
+			or ctx.warehouse
+		)
+
+	else:
+		warehouse = ctx.warehouse
+
+	if not warehouse:
+		default_warehouse = frappe.get_single_value("Stock Settings", "default_warehouse")
+		if (
+			default_warehouse
+			and frappe.get_cached_value("Warehouse", default_warehouse, "company") == ctx.company
+		):
+			return default_warehouse
+
+	return warehouse
+
+
+@frappe.whitelist()
+def get_item_tax_info(doc, tax_category, item_codes, item_rates=None, item_tax_templates=None):
+	out = {}
+
+	if item_tax_templates is None:
+		item_tax_templates = {}
+
+	if item_rates is None:
+		item_rates = {}
+
+	doc = parse_json(doc)
+	item_codes = parse_json(item_codes)
+	item_rates = parse_json(item_rates)
+	item_tax_templates = parse_json(item_tax_templates)
+
+	for item_code in item_codes:
+		if not item_code or item_code[1] in out or not item_tax_templates.get(item_code[1]):
+			continue
+
+		out[item_code[1]] = ItemDetails()
+		item = frappe.get_cached_doc("Item", item_code[0])
+		ctx: ItemDetailsCtx = {
+			"company": doc.company,
+			"tax_category": tax_category,
+			"base_net_rate": item_rates.get(item_code[1]),
+		}
+
+		if item_tax_templates:
+			ctx.update({"item_tax_template": item_tax_templates.get(item_code[1])})
+
+		get_item_tax_template(ctx, item, out[item_code[1]])
+		out[item_code[1]]["item_tax_rate"] = get_item_tax_map(
+			doc=doc,
+			tax_template=out[item_code[1]].get("item_tax_template"),
+			as_json=True,
+		)
+
+	return out
+
+
+@frappe.whitelist()
+@erpnext.normalize_ctx_input(ItemDetailsCtx)
+def get_item_tax_template(ctx: ItemDetailsCtx, item=None, out: ItemDetails | None = None):
+	"""
+	Determines item_tax template from item or parent item groups.
+
+	Accesses:
+	        ctx = {
+	        "child_doctype": str
+	        }
+	Passes:
+	        ctx = {
+	                "company": str
+	                "bill_date": str
+	                "transaction_date": str
+	        "tax_category": None
+	        "item_tax_template": None
+	        "base_net_rate": float
+	        }
+	"""
+	if not item:
+		if not ctx.get("item_code"):
+			frappe.throw(_("Item/Item Code required to get Item Tax Template."))
+		else:
+			item = frappe.get_cached_doc("Item", ctx.item_code)
+
+	item_tax_template = None
+	if item.taxes:
+		item_tax_template = _get_item_tax_template(ctx, item.taxes, out)
+
+	if not item_tax_template:
+		item_group = item.item_group
+		while item_group and not item_tax_template:
+			item_group_doc = frappe.get_cached_doc("Item Group", item_group)
+			item_tax_template = _get_item_tax_template(ctx, item_group_doc.taxes, out)
+			item_group = item_group_doc.parent_item_group
+
+	if out and ctx.get("child_doctype") and item_tax_template:
+		out.update(get_fetch_values(ctx.get("child_doctype"), "item_tax_template", item_tax_template))
+
+	return item_tax_template
+
+
+@erpnext.normalize_ctx_input(ItemDetailsCtx)
+def _get_item_tax_template(
+	ctx: ItemDetailsCtx, taxes, out: ItemDetails | None = None, for_validate=False
+) -> None | str | list[str]:
+	"""
+	Accesses:
+	        ctx = {
+	                "company": str
+	                "bill_date": str
+	                "transaction_date": str
+	        "tax_category": None
+	        "item_tax_template": None
+	        }
+	Passes:
+	        ctx = {
+	        "base_net_rate": float
+	        }
+	"""
+	if out is None:
+		out = ItemDetails()
+	taxes_with_validity = []
+	taxes_with_no_validity = []
+
+	for tax in taxes:
+		tax_company = frappe.get_cached_value("Item Tax Template", tax.item_tax_template, "company")
+		if tax_company == ctx["company"]:
+			if tax.valid_from or tax.maximum_net_rate:
+				# In purchase Invoice first preference will be given to supplier invoice date
+				# if supplier date is not present then posting date
+				validation_date = (
+					ctx.get("bill_date") or ctx.get("posting_date") or ctx.get("transaction_date")
+				)
+
+				if getdate(tax.valid_from) <= getdate(validation_date) and is_within_valid_range(ctx, tax):
+					taxes_with_validity.append(tax)
+			else:
+				taxes_with_no_validity.append(tax)
+
+	if taxes_with_validity:
+		taxes = sorted(taxes_with_validity, key=lambda i: i.valid_from or tax.maximum_net_rate, reverse=True)
+	else:
+		taxes = taxes_with_no_validity
+
+	if for_validate:
+		return [
+			tax.item_tax_template
+			for tax in taxes
+			if (
+				cstr(tax.tax_category) == cstr(ctx.get("tax_category"))
+				and (tax.item_tax_template not in taxes)
+			)
+		]
+
+	# all templates have validity and no template is valid
+	if not taxes_with_validity and (not taxes_with_no_validity):
+		return None
+
+	# do not change if already a valid template
+	if ctx.get("item_tax_template") in {t.item_tax_template for t in taxes}:
+		out.item_tax_template = ctx.get("item_tax_template")
+		return ctx.get("item_tax_template")
+
+	for tax in taxes:
+		if cstr(tax.tax_category) == cstr(ctx.get("tax_category")):
+			out.item_tax_template = tax.item_tax_template
+			return tax.item_tax_template
+	return None
+
+
+@erpnext.normalize_ctx_input(ItemDetailsCtx)
+def is_within_valid_range(ctx: ItemDetailsCtx, tax) -> bool:
+	"""
+	Accesses:
+	        ctx = {
+	        "base_net_rate": float
+	        }
+	"""
+
+	if not flt(tax.maximum_net_rate):
+		# No range specified, just ignore
+		return True
+	elif flt(tax.minimum_net_rate) <= flt(ctx.get("base_net_rate")) <= flt(tax.maximum_net_rate):
+		return True
+
+	return False
+
+
+@frappe.whitelist()
+def get_item_tax_map(*, doc: str | dict | Document, tax_template: str | None = None, as_json=True):
+	doc = parse_json(doc)
+	item_tax_map = {}
+	for t in (t for t in (doc.get("taxes") or []) if not t.get("set_by_item_tax_template")):
+		item_tax_map[t.get("account_head")] = t.get("rate")
+
+	if tax_template:
+		template = frappe.get_cached_doc("Item Tax Template", tax_template)
+		for d in template.taxes:
+			if frappe.get_cached_value("Account", d.tax_type, "company") == doc.get("company"):
+				item_tax_map[d.tax_type] = d.tax_rate
+
+	return json.dumps(item_tax_map) if as_json else item_tax_map
+
+
+@frappe.whitelist()
+@erpnext.normalize_ctx_input(ItemDetailsCtx)
+def calculate_service_end_date(ctx: ItemDetailsCtx, item=None):
+	_preprocess_ctx(ctx)
+	if not item:
+		item = frappe.get_cached_doc("Item", ctx.item_code)
+
+	doctype = ctx.parenttype or ctx.doctype
+	if doctype == "Sales Invoice":
+		enable_deferred = "enable_deferred_revenue"
+		no_of_months = "no_of_months"
+		account = "deferred_revenue_account"
+	else:
+		enable_deferred = "enable_deferred_expense"
+		no_of_months = "no_of_months_exp"
+		account = "deferred_expense_account"
+
+	service_start_date = ctx.service_start_date if ctx.service_start_date else ctx.transaction_date
+	service_end_date = add_months(service_start_date, item.get(no_of_months))
+	deferred_detail = {"service_start_date": service_start_date, "service_end_date": service_end_date}
+	deferred_detail[enable_deferred] = item.get(enable_deferred)
+	deferred_detail[account] = get_default_deferred_account(ctx, item, fieldname=account)
+
+	return deferred_detail
+
+
+@erpnext.normalize_ctx_input(ItemDetailsCtx)
+def get_default_cost_center(ctx: ItemDetailsCtx, item=None, item_group=None, brand=None, company=None):
+	cost_center = None
+
+	if not company and ctx.get("company"):
+		company = ctx.get("company")
+
+	if ctx.get("project"):
+		cost_center = frappe.db.get_value("Project", ctx.get("project"), "cost_center", cache=True)
+
+	if not cost_center and (item and item_group and brand):
+		if ctx.get("customer"):
+			cost_center = (
+				item.get("selling_cost_center")
+				or item_group.get("selling_cost_center")
+				or brand.get("selling_cost_center")
+			)
+		else:
+			cost_center = (
+				item.get("buying_cost_center")
+				or item_group.get("buying_cost_center")
+				or brand.get("buying_cost_center")
+			)
+
+	elif not cost_center and ctx.get("item_code") and company:
+		for method in ["get_item_defaults", "get_item_group_defaults", "get_brand_defaults"]:
+			path = f"erpnext.stock.get_item_details.{method}"
+			data = frappe.get_attr(path)(ctx.get("item_code"), company)
+
+			if data and (data.selling_cost_center or data.buying_cost_center):
+				if ctx.get("customer") and data.selling_cost_center:
+					return data.selling_cost_center
+
+				elif ctx.get("supplier") and data.buying_cost_center:
+					return data.buying_cost_center
+
+				return data.selling_cost_center or data.buying_cost_center
+
+	if not cost_center and ctx.get("cost_center"):
+		cost_center = ctx.get("cost_center")
+
+	if company and cost_center and frappe.get_cached_value("Cost Center", cost_center, "company") != company:
+		return None
+
+	if not cost_center and company:
+		cost_center = frappe.get_cached_value("Company", company, "cost_center")
+
+	return cost_center
+
+
+@frappe.whitelist()
+def get_batch_based_item_price(pctx: ItemPriceCtx | dict | str, item_code) -> float:
+	pctx = parse_json(pctx)
+
+	item_price = get_item_price(pctx, item_code, force_batch_no=True)
+	if not item_price:
+		item_price = get_item_price(pctx, item_code, ignore_party=True, force_batch_no=True)
+
+	is_free_item = pctx.get("items", [{}])[0].get("is_free_item")
+
+	if item_price and item_price[0].uom == pctx.uom and not is_free_item:
+		return item_price[0].price_list_rate
+
+	return 0.0
+
+
+@erpnext.normalize_ctx_input(ItemDetailsCtx)
+def get_price_list_rate_for(ctx: ItemDetailsCtx, item_code):
+	"""
+	:param customer: link to Customer DocType
+	:param supplier: link to Supplier DocType
+	:param price_list: str (Standard Buying or Standard Selling)
+	:param item_code: str, Item Doctype field item_code
+	:param qty: Desired Qty
+	:param transaction_date: Date of the price
+	"""
+	pctx = ItemPriceCtx(
+		{
+			"item_code": item_code,
+			"price_list": ctx.get("price_list"),
+			"customer": ctx.get("customer"),
+			"supplier": ctx.get("supplier"),
+			"uom": ctx.get("uom"),
+			"transaction_date": ctx.get("transaction_date"),
+			"batch_no": ctx.get("batch_no"),
+		}
+	)
+
+	item_price_data = 0
+	price_list_rate = get_item_price(pctx, item_code)
+	if price_list_rate:
+		desired_qty = ctx.get("qty")
+		if desired_qty and check_packing_list(price_list_rate[0].name, desired_qty, item_code):
+			item_price_data = price_list_rate
+	else:
+		for field in ["customer", "supplier"]:
+			del pctx[field]
+
+		general_price_list_rate = get_item_price(pctx, item_code, ignore_party=ctx.get("ignore_party"))
+
+		if not general_price_list_rate and ctx.get("uom") != ctx.get("stock_uom"):
+			pctx.uom = ctx.get("stock_uom")
+			general_price_list_rate = get_item_price(pctx, item_code, ignore_party=ctx.get("ignore_party"))
+
+		if general_price_list_rate:
+			item_price_data = general_price_list_rate
+
+	if item_price_data:
+		if item_price_data[0].uom == ctx.get("uom"):
+			return item_price_data[0].price_list_rate
+		elif not ctx.get("price_list_uom_dependant"):
+			return flt(item_price_data[0].price_list_rate * flt(ctx.get("conversion_factor", 1)))
+		else:
+			return item_price_data[0].price_list_rate
+
+
+@erpnext.normalize_ctx_input(ItemDetailsCtx)
+def get_pos_profile_item_details_(ctx: ItemDetailsCtx, company, pos_profile=None, update_data=False):
+	res = frappe._dict()
+
+	if not frappe.flags.pos_profile and not pos_profile:
+		pos_profile = frappe.flags.pos_profile = get_pos_profile(company, ctx.pos_profile)
+
+	if pos_profile:
+		for fieldname in ("income_account", "cost_center", "warehouse", "expense_account"):
+			if (not ctx.get(fieldname) or update_data) and pos_profile.get(fieldname):
+				res[fieldname] = pos_profile.get(fieldname)
+
+		if res.get("warehouse"):
+			res.actual_qty = get_bin_details(ctx.item_code, res.warehouse, include_child_warehouses=True).get(
+				"actual_qty"
+			)
+
+	return res
+
+
+@frappe.whitelist()
+def get_pos_profile(company, pos_profile=None, user=None):
+	if pos_profile:
+		return frappe.get_cached_doc("POS Profile", pos_profile)
+
+	if not user:
+		user = frappe.session["user"]
+
+	pf = frappe.qb.DocType("POS Profile")
+	pfu = frappe.qb.DocType("POS Profile User")
+
+	query = (
+		frappe.qb.from_(pf)
+		.left_join(pfu)
+		.on(pf.name == pfu.parent)
+		.select(pf.star)
+		.where((pfu.user == user) & (pfu.default == 1))
+	)
+
+	if company:
+		query = query.where(pf.company == company)
+
+	pos_profile = query.run(as_dict=True)
+
+	if not pos_profile and company:
+		pos_profile = (
+			frappe.qb.from_(pf)
+			.left_join(pfu)
+			.on(pf.name == pfu.parent)
+			.select(pf.star)
+			.where((pf.company == company) & (pf.disabled == 0))
+		).run(as_dict=True)
+
+	return pos_profile and pos_profile[0] or None
+
+
+@frappe.whitelist()
+def get_conversion_factor(item_code, uom):
+	item = frappe.get_cached_value("Item", item_code, ["variant_of", "stock_uom"], as_dict=True)
+	if not item_code or not item or uom == item.stock_uom:
+		return {"conversion_factor": 1.0}
+
+	item_codes = [item_code]
+	if item.variant_of:
+		item_codes.append(item.variant_of)
+
+	parent = frappe.qb.DocType("Item")
+	child = frappe.qb.DocType("UOM Conversion Detail")
+	query = (
+		frappe.qb.from_(parent)
+		.join(child)
+		.on(parent.name == child.parent)
+		.select(child.conversion_factor)
+		.where((parent.name.isin(item_codes)) & (child.uom == uom))
+		.orderby(parent.has_variants)
+		.limit(1)
+	)
+	conversion_factor = query.run(pluck="conversion_factor")
+
+	if not conversion_factor:
+		conversion_factor = get_uom_conv_factor(uom, item.stock_uom)
+	else:
+		conversion_factor = conversion_factor[0]
+
+	return {"conversion_factor": conversion_factor or 1.0}
+
+
+@frappe.whitelist()
+def get_projected_qty(item_code, warehouse):
+	return {
+		"projected_qty": frappe.db.get_value(
+			"Bin", {"item_code": item_code, "warehouse": warehouse}, "projected_qty"
+		)
+	}
+
+
+@frappe.whitelist()
+def get_bin_details(item_code, warehouse, company=None, include_child_warehouses=False):
+	bin_details = {"projected_qty": 0, "actual_qty": 0, "reserved_qty": 0}
+
+	if warehouse:
+		from frappe.query_builder.functions import Coalesce, Sum
+
+		from erpnext.stock.doctype.warehouse.warehouse import get_child_warehouses
+
+		warehouses = get_child_warehouses(warehouse) if include_child_warehouses else [warehouse]
+
+		bin = frappe.qb.DocType("Bin")
+		bin_details = (
+			frappe.qb.from_(bin)
+			.select(
+				Coalesce(Sum(bin.projected_qty), 0).as_("projected_qty"),
+				Coalesce(Sum(bin.actual_qty), 0).as_("actual_qty"),
+				Coalesce(Sum(bin.reserved_qty), 0).as_("reserved_qty"),
+			)
+			.where((bin.item_code == item_code) & (bin.warehouse.isin(warehouses)))
+		).run(as_dict=True)[0]
+
+	if company:
+		bin_details["company_total_stock"] = get_company_total_stock(item_code, company)
+
+	return bin_details
+
+
+@frappe.whitelist()
+def get_batch_qty(batch_no, warehouse, item_code):
+	from erpnext.stock.doctype.batch import batch
+
+	if batch_no:
+		return {"actual_batch_qty": batch.get_batch_qty(batch_no, warehouse)}
+
+
+@frappe.whitelist()
+@erpnext.normalize_ctx_input(ItemDetailsCtx)
+def apply_price_list(ctx: ItemDetailsCtx, as_doc=False, doc=None):
+	"""Apply pricelist on a document-like dict object and return as
+	{'parent': dict, 'children': list}
+
+	:param ctx: See below
+	:param as_doc: Updates value in the passed dict
+
+	        ctx = {
+	                "doctype": "",
+	                "name": "",
+	                "items": [{"doctype": "", "name": "", "item_code": "", "brand": "", "item_group": ""}, ...],
+	                "conversion_rate": 1.0,
+	                "selling_price_list": None,
+	                "price_list_currency": None,
+	                "price_list_uom_dependant": None,
+	                "plc_conversion_rate": 1.0,
+	                "doctype": "",
+	                "name": "",
+	                "supplier": None,
+	                "transaction_date": None,
+	                "conversion_rate": 1.0,
+	                "buying_price_list": None,
+	                "ignore_pricing_rule": 0/1
+	        }
+	"""
+	_preprocess_ctx(ctx)
+	parent = get_price_list_currency_and_exchange_rate(ctx)
+	ctx.update(parent)
+
+	children = []
+
+	if "items" in ctx:
+		item_list = ctx.get("items")
+		ctx.update(parent)
+
+		for item in item_list:
+			ctx_copy = ItemDetailsCtx(ctx.copy())
+			ctx_copy.update(item)
+			item_details = apply_price_list_on_item(ctx_copy, doc=doc)
+			children.append(item_details)
+
+	if as_doc:
+		ctx.price_list_currency = (parent.price_list_currency,)
+		ctx.plc_conversion_rate = parent.plc_conversion_rate
+		if ctx.get("items"):
+			for i, item in enumerate(ctx.get("items")):
+				for fieldname in children[i]:
+					# if the field exists in the original doc
+					# update the value
+					if fieldname in item and fieldname not in ("name", "doctype"):
+						item[fieldname] = children[i][fieldname]
+		return ctx
+	else:
+		return {"parent": parent, "children": children}
+
+
+@frappe.whitelist()
+def get_default_bom(item_code=None):
+	def _get_bom(item):
+		bom = frappe.get_all("BOM", dict(item=item, is_active=True, is_default=True, docstatus=1), limit=1)
+		return bom[0].name if bom else None
+
+	if not item_code:
+		return
+
+	bom_name = _get_bom(item_code)
+
+	template_item = frappe.db.get_value("Item", item_code, "variant_of")
+	if not bom_name and template_item:
+		bom_name = _get_bom(template_item)
+
+	return bom_name
+
+
+@frappe.whitelist()
+def get_valuation_rate(item_code, company, warehouse=None):
+	if frappe.get_cached_value("Warehouse", warehouse, "is_group"):
+		return {"valuation_rate": 0.0}
+
+	item = get_item_defaults(item_code, company)
+	item_group = get_item_group_defaults(item_code, company)
+	brand = get_brand_defaults(item_code, company)
+	if item.get("is_stock_item"):
+		if not warehouse:
+			warehouse = (
+				item.get("default_warehouse")
+				or item_group.get("default_warehouse")
+				or brand.get("default_warehouse")
+			)
+
+		return frappe.db.get_value(
+			"Bin", {"item_code": item_code, "warehouse": warehouse}, ["valuation_rate"], as_dict=True
+		) or {"valuation_rate": item.get("valuation_rate") or 0}
+
+	elif not item.get("is_stock_item"):
+		pi_item = frappe.qb.DocType("Purchase Invoice Item")
+		valuation_rate = (
+			frappe.qb.from_(pi_item)
+			.select(Sum(pi_item.base_net_amount) / Sum(pi_item.qty * pi_item.conversion_factor))
+			.where((pi_item.docstatus == 1) & (pi_item.item_code == item_code))
+		).run()
+
+		if valuation_rate:
+			return {"valuation_rate": valuation_rate[0][0] or 0.0}
+	else:
+		return {"valuation_rate": 0.0}
+
+
+@frappe.whitelist()
+def get_serial_no(_args, serial_nos=None, sales_order=None):
+	serial_nos = serial_nos or []
+	return serial_nos
+
+
+@frappe.whitelist()
+@erpnext.normalize_ctx_input(ItemDetailsCtx)
+def get_blanket_order_details(ctx: ItemDetailsCtx):
+	blanket_order_details = None
+
+	if ctx.item_code:
+		bo = frappe.qb.DocType("Blanket Order")
+		bo_item = frappe.qb.DocType("Blanket Order Item")
+
+		query = (
+			frappe.qb.from_(bo)
+			.from_(bo_item)
+			.select(bo_item.rate.as_("blanket_order_rate"), bo.name.as_("blanket_order"))
+			.where(
+				(bo.company == ctx.company)
+				& (bo_item.item_code == ctx.item_code)
+				& (bo.docstatus == 1)
+				& (bo.name == bo_item.parent)
+			)
+		)
+
+		if ctx.customer and ctx.doctype == "Sales Order":
+			query = query.where(bo.customer == ctx.customer)
+		elif ctx.supplier and ctx.doctype == "Purchase Order":
+			query = query.where(bo.supplier == ctx.supplier)
+		if ctx.blanket_order:
+			query = query.where(bo.name == ctx.blanket_order)
+		if ctx.transaction_date:
+			query = query.where(bo.to_date >= ctx.transaction_date)
+
+		blanket_order_details = query.run(as_dict=True)
+		blanket_order_details = blanket_order_details[0] if blanket_order_details else ""
+
+	return blanket_order_details
+
+
 def remove_standard_fields(out: ItemDetails):
 	for key in child_table_fields + default_fields:
 		out.pop(key, None)
@@ -578,40 +1224,6 @@ def get_basic_details(ctx: ItemDetailsCtx, item, overwrite_warehouse=True) -> It
 from erpnext.deprecation_dumpster import get_item_warehouse
 
 
-@erpnext.normalize_ctx_input(ItemDetailsCtx)
-def get_item_warehouse_(ctx: ItemDetailsCtx, item, overwrite_warehouse, defaults=None):
-	if not defaults:
-		defaults = frappe._dict(
-			{
-				"item_defaults": get_item_defaults(item.name, ctx.company),
-				"item_group_defaults": get_item_group_defaults(item.name, ctx.company),
-				"brand_defaults": get_brand_defaults(item.name, ctx.company),
-			}
-		)
-
-	if overwrite_warehouse or not ctx.warehouse:
-		warehouse = (
-			ctx.set_warehouse
-			or defaults.item_defaults.get("default_warehouse")
-			or defaults.item_group_defaults.get("default_warehouse")
-			or defaults.brand_defaults.get("default_warehouse")
-			or ctx.warehouse
-		)
-
-	else:
-		warehouse = ctx.warehouse
-
-	if not warehouse:
-		default_warehouse = frappe.get_single_value("Stock Settings", "default_warehouse")
-		if (
-			default_warehouse
-			and frappe.get_cached_value("Warehouse", default_warehouse, "company") == ctx.company
-		):
-			return default_warehouse
-
-	return warehouse
-
-
 def update_barcode_value(out):
 	barcode_data = get_barcode_data([out])
 
@@ -644,218 +1256,6 @@ def get_barcode_data(items_list=None, item_code=None):
 			itemwise_barcode[item.item_code].append(barcode.get("barcode"))
 
 	return itemwise_barcode
-
-
-@frappe.whitelist()
-def get_item_tax_info(doc, tax_category, item_codes, item_rates=None, item_tax_templates=None):
-	out = {}
-
-	if item_tax_templates is None:
-		item_tax_templates = {}
-
-	if item_rates is None:
-		item_rates = {}
-
-	doc = parse_json(doc)
-	item_codes = parse_json(item_codes)
-	item_rates = parse_json(item_rates)
-	item_tax_templates = parse_json(item_tax_templates)
-
-	for item_code in item_codes:
-		if not item_code or item_code[1] in out or not item_tax_templates.get(item_code[1]):
-			continue
-
-		out[item_code[1]] = ItemDetails()
-		item = frappe.get_cached_doc("Item", item_code[0])
-		ctx: ItemDetailsCtx = {
-			"company": doc.company,
-			"tax_category": tax_category,
-			"base_net_rate": item_rates.get(item_code[1]),
-		}
-
-		if item_tax_templates:
-			ctx.update({"item_tax_template": item_tax_templates.get(item_code[1])})
-
-		get_item_tax_template(ctx, item, out[item_code[1]])
-		out[item_code[1]]["item_tax_rate"] = get_item_tax_map(
-			doc=doc,
-			tax_template=out[item_code[1]].get("item_tax_template"),
-			as_json=True,
-		)
-
-	return out
-
-
-@frappe.whitelist()
-@erpnext.normalize_ctx_input(ItemDetailsCtx)
-def get_item_tax_template(ctx: ItemDetailsCtx, item=None, out: ItemDetails | None = None):
-	"""
-	Determines item_tax template from item or parent item groups.
-
-	Accesses:
-	        ctx = {
-	        "child_doctype": str
-	        }
-	Passes:
-	        ctx = {
-	                "company": str
-	                "bill_date": str
-	                "transaction_date": str
-	        "tax_category": None
-	        "item_tax_template": None
-	        "base_net_rate": float
-	        }
-	"""
-	if not item:
-		if not ctx.get("item_code"):
-			frappe.throw(_("Item/Item Code required to get Item Tax Template."))
-		else:
-			item = frappe.get_cached_doc("Item", ctx.item_code)
-
-	item_tax_template = None
-	if item.taxes:
-		item_tax_template = _get_item_tax_template(ctx, item.taxes, out)
-
-	if not item_tax_template:
-		item_group = item.item_group
-		while item_group and not item_tax_template:
-			item_group_doc = frappe.get_cached_doc("Item Group", item_group)
-			item_tax_template = _get_item_tax_template(ctx, item_group_doc.taxes, out)
-			item_group = item_group_doc.parent_item_group
-
-	if out and ctx.get("child_doctype") and item_tax_template:
-		out.update(get_fetch_values(ctx.get("child_doctype"), "item_tax_template", item_tax_template))
-
-	return item_tax_template
-
-
-@erpnext.normalize_ctx_input(ItemDetailsCtx)
-def _get_item_tax_template(
-	ctx: ItemDetailsCtx, taxes, out: ItemDetails | None = None, for_validate=False
-) -> None | str | list[str]:
-	"""
-	Accesses:
-	        ctx = {
-	                "company": str
-	                "bill_date": str
-	                "transaction_date": str
-	        "tax_category": None
-	        "item_tax_template": None
-	        }
-	Passes:
-	        ctx = {
-	        "base_net_rate": float
-	        }
-	"""
-	if out is None:
-		out = ItemDetails()
-	taxes_with_validity = []
-	taxes_with_no_validity = []
-
-	for tax in taxes:
-		tax_company = frappe.get_cached_value("Item Tax Template", tax.item_tax_template, "company")
-		if tax_company == ctx["company"]:
-			if tax.valid_from or tax.maximum_net_rate:
-				# In purchase Invoice first preference will be given to supplier invoice date
-				# if supplier date is not present then posting date
-				validation_date = (
-					ctx.get("bill_date") or ctx.get("posting_date") or ctx.get("transaction_date")
-				)
-
-				if getdate(tax.valid_from) <= getdate(validation_date) and is_within_valid_range(ctx, tax):
-					taxes_with_validity.append(tax)
-			else:
-				taxes_with_no_validity.append(tax)
-
-	if taxes_with_validity:
-		taxes = sorted(taxes_with_validity, key=lambda i: i.valid_from or tax.maximum_net_rate, reverse=True)
-	else:
-		taxes = taxes_with_no_validity
-
-	if for_validate:
-		return [
-			tax.item_tax_template
-			for tax in taxes
-			if (
-				cstr(tax.tax_category) == cstr(ctx.get("tax_category"))
-				and (tax.item_tax_template not in taxes)
-			)
-		]
-
-	# all templates have validity and no template is valid
-	if not taxes_with_validity and (not taxes_with_no_validity):
-		return None
-
-	# do not change if already a valid template
-	if ctx.get("item_tax_template") in {t.item_tax_template for t in taxes}:
-		out.item_tax_template = ctx.get("item_tax_template")
-		return ctx.get("item_tax_template")
-
-	for tax in taxes:
-		if cstr(tax.tax_category) == cstr(ctx.get("tax_category")):
-			out.item_tax_template = tax.item_tax_template
-			return tax.item_tax_template
-	return None
-
-
-@erpnext.normalize_ctx_input(ItemDetailsCtx)
-def is_within_valid_range(ctx: ItemDetailsCtx, tax) -> bool:
-	"""
-	Accesses:
-	        ctx = {
-	        "base_net_rate": float
-	        }
-	"""
-
-	if not flt(tax.maximum_net_rate):
-		# No range specified, just ignore
-		return True
-	elif flt(tax.minimum_net_rate) <= flt(ctx.get("base_net_rate")) <= flt(tax.maximum_net_rate):
-		return True
-
-	return False
-
-
-@frappe.whitelist()
-def get_item_tax_map(*, doc: str | dict | Document, tax_template: str | None = None, as_json=True):
-	doc = parse_json(doc)
-	item_tax_map = {}
-	for t in (t for t in (doc.get("taxes") or []) if not t.get("set_by_item_tax_template")):
-		item_tax_map[t.get("account_head")] = t.get("rate")
-
-	if tax_template:
-		template = frappe.get_cached_doc("Item Tax Template", tax_template)
-		for d in template.taxes:
-			if frappe.get_cached_value("Account", d.tax_type, "company") == doc.get("company"):
-				item_tax_map[d.tax_type] = d.tax_rate
-
-	return json.dumps(item_tax_map) if as_json else item_tax_map
-
-
-@frappe.whitelist()
-@erpnext.normalize_ctx_input(ItemDetailsCtx)
-def calculate_service_end_date(ctx: ItemDetailsCtx, item=None):
-	_preprocess_ctx(ctx)
-	if not item:
-		item = frappe.get_cached_doc("Item", ctx.item_code)
-
-	doctype = ctx.parenttype or ctx.doctype
-	if doctype == "Sales Invoice":
-		enable_deferred = "enable_deferred_revenue"
-		no_of_months = "no_of_months"
-		account = "deferred_revenue_account"
-	else:
-		enable_deferred = "enable_deferred_expense"
-		no_of_months = "no_of_months_exp"
-		account = "deferred_expense_account"
-
-	service_start_date = ctx.service_start_date if ctx.service_start_date else ctx.transaction_date
-	service_end_date = add_months(service_start_date, item.get(no_of_months))
-	deferred_detail = {"service_start_date": service_start_date, "service_end_date": service_end_date}
-	deferred_detail[enable_deferred] = item.get(enable_deferred)
-	deferred_detail[account] = get_default_deferred_account(ctx, item, fieldname=account)
-
-	return deferred_detail
 
 
 def get_default_income_account(ctx: ItemDetailsCtx, item, item_group, brand):
@@ -920,56 +1320,6 @@ def get_default_deferred_account(ctx: ItemDetailsCtx, item, fieldname=None):
 		)
 	else:
 		return None
-
-
-@erpnext.normalize_ctx_input(ItemDetailsCtx)
-def get_default_cost_center(ctx: ItemDetailsCtx, item=None, item_group=None, brand=None, company=None):
-	cost_center = None
-
-	if not company and ctx.get("company"):
-		company = ctx.get("company")
-
-	if ctx.get("project"):
-		cost_center = frappe.db.get_value("Project", ctx.get("project"), "cost_center", cache=True)
-
-	if not cost_center and (item and item_group and brand):
-		if ctx.get("customer"):
-			cost_center = (
-				item.get("selling_cost_center")
-				or item_group.get("selling_cost_center")
-				or brand.get("selling_cost_center")
-			)
-		else:
-			cost_center = (
-				item.get("buying_cost_center")
-				or item_group.get("buying_cost_center")
-				or brand.get("buying_cost_center")
-			)
-
-	elif not cost_center and ctx.get("item_code") and company:
-		for method in ["get_item_defaults", "get_item_group_defaults", "get_brand_defaults"]:
-			path = f"erpnext.stock.get_item_details.{method}"
-			data = frappe.get_attr(path)(ctx.get("item_code"), company)
-
-			if data and (data.selling_cost_center or data.buying_cost_center):
-				if ctx.get("customer") and data.selling_cost_center:
-					return data.selling_cost_center
-
-				elif ctx.get("supplier") and data.buying_cost_center:
-					return data.buying_cost_center
-
-				return data.selling_cost_center or data.buying_cost_center
-
-	if not cost_center and ctx.get("cost_center"):
-		cost_center = ctx.get("cost_center")
-
-	if company and cost_center and frappe.get_cached_value("Cost Center", cost_center, "company") != company:
-		return None
-
-	if not cost_center and company:
-		cost_center = frappe.get_cached_value("Company", company, "cost_center")
-
-	return cost_center
 
 
 def get_default_supplier(_ctx: ItemDetailsCtx, item, item_group, brand):
@@ -1139,72 +1489,6 @@ def get_item_price(
 	return query.run(as_dict=True)
 
 
-@frappe.whitelist()
-def get_batch_based_item_price(pctx: ItemPriceCtx | dict | str, item_code) -> float:
-	pctx = parse_json(pctx)
-
-	item_price = get_item_price(pctx, item_code, force_batch_no=True)
-	if not item_price:
-		item_price = get_item_price(pctx, item_code, ignore_party=True, force_batch_no=True)
-
-	is_free_item = pctx.get("items", [{}])[0].get("is_free_item")
-
-	if item_price and item_price[0].uom == pctx.uom and not is_free_item:
-		return item_price[0].price_list_rate
-
-	return 0.0
-
-
-@erpnext.normalize_ctx_input(ItemDetailsCtx)
-def get_price_list_rate_for(ctx: ItemDetailsCtx, item_code):
-	"""
-	:param customer: link to Customer DocType
-	:param supplier: link to Supplier DocType
-	:param price_list: str (Standard Buying or Standard Selling)
-	:param item_code: str, Item Doctype field item_code
-	:param qty: Desired Qty
-	:param transaction_date: Date of the price
-	"""
-	pctx = ItemPriceCtx(
-		{
-			"item_code": item_code,
-			"price_list": ctx.get("price_list"),
-			"customer": ctx.get("customer"),
-			"supplier": ctx.get("supplier"),
-			"uom": ctx.get("uom"),
-			"transaction_date": ctx.get("transaction_date"),
-			"batch_no": ctx.get("batch_no"),
-		}
-	)
-
-	item_price_data = 0
-	price_list_rate = get_item_price(pctx, item_code)
-	if price_list_rate:
-		desired_qty = ctx.get("qty")
-		if desired_qty and check_packing_list(price_list_rate[0].name, desired_qty, item_code):
-			item_price_data = price_list_rate
-	else:
-		for field in ["customer", "supplier"]:
-			del pctx[field]
-
-		general_price_list_rate = get_item_price(pctx, item_code, ignore_party=ctx.get("ignore_party"))
-
-		if not general_price_list_rate and ctx.get("uom") != ctx.get("stock_uom"):
-			pctx.uom = ctx.get("stock_uom")
-			general_price_list_rate = get_item_price(pctx, item_code, ignore_party=ctx.get("ignore_party"))
-
-		if general_price_list_rate:
-			item_price_data = general_price_list_rate
-
-	if item_price_data:
-		if item_price_data[0].uom == ctx.get("uom"):
-			return item_price_data[0].price_list_rate
-		elif not ctx.get("price_list_uom_dependant"):
-			return flt(item_price_data[0].price_list_rate * flt(ctx.get("conversion_factor", 1)))
-		else:
-			return item_price_data[0].price_list_rate
-
-
 def check_packing_list(price_list_rate_name, desired_qty, item_code):
 	"""
 	Check if the desired qty is within the increment of the packing list.
@@ -1295,130 +1579,6 @@ def get_party_item_code(ctx: ItemDetailsCtx, item_doc, out: ItemDetails):
 from erpnext.deprecation_dumpster import get_pos_profile_item_details
 
 
-@erpnext.normalize_ctx_input(ItemDetailsCtx)
-def get_pos_profile_item_details_(ctx: ItemDetailsCtx, company, pos_profile=None, update_data=False):
-	res = frappe._dict()
-
-	if not frappe.flags.pos_profile and not pos_profile:
-		pos_profile = frappe.flags.pos_profile = get_pos_profile(company, ctx.pos_profile)
-
-	if pos_profile:
-		for fieldname in ("income_account", "cost_center", "warehouse", "expense_account"):
-			if (not ctx.get(fieldname) or update_data) and pos_profile.get(fieldname):
-				res[fieldname] = pos_profile.get(fieldname)
-
-		if res.get("warehouse"):
-			res.actual_qty = get_bin_details(ctx.item_code, res.warehouse, include_child_warehouses=True).get(
-				"actual_qty"
-			)
-
-	return res
-
-
-@frappe.whitelist()
-def get_pos_profile(company, pos_profile=None, user=None):
-	if pos_profile:
-		return frappe.get_cached_doc("POS Profile", pos_profile)
-
-	if not user:
-		user = frappe.session["user"]
-
-	pf = frappe.qb.DocType("POS Profile")
-	pfu = frappe.qb.DocType("POS Profile User")
-
-	query = (
-		frappe.qb.from_(pf)
-		.left_join(pfu)
-		.on(pf.name == pfu.parent)
-		.select(pf.star)
-		.where((pfu.user == user) & (pfu.default == 1))
-	)
-
-	if company:
-		query = query.where(pf.company == company)
-
-	pos_profile = query.run(as_dict=True)
-
-	if not pos_profile and company:
-		pos_profile = (
-			frappe.qb.from_(pf)
-			.left_join(pfu)
-			.on(pf.name == pfu.parent)
-			.select(pf.star)
-			.where((pf.company == company) & (pf.disabled == 0))
-		).run(as_dict=True)
-
-	return pos_profile and pos_profile[0] or None
-
-
-@frappe.whitelist()
-def get_conversion_factor(item_code, uom):
-	item = frappe.get_cached_value("Item", item_code, ["variant_of", "stock_uom"], as_dict=True)
-	if not item_code or not item or uom == item.stock_uom:
-		return {"conversion_factor": 1.0}
-
-	item_codes = [item_code]
-	if item.variant_of:
-		item_codes.append(item.variant_of)
-
-	parent = frappe.qb.DocType("Item")
-	child = frappe.qb.DocType("UOM Conversion Detail")
-	query = (
-		frappe.qb.from_(parent)
-		.join(child)
-		.on(parent.name == child.parent)
-		.select(child.conversion_factor)
-		.where((parent.name.isin(item_codes)) & (child.uom == uom))
-		.orderby(parent.has_variants)
-		.limit(1)
-	)
-	conversion_factor = query.run(pluck="conversion_factor")
-
-	if not conversion_factor:
-		conversion_factor = get_uom_conv_factor(uom, item.stock_uom)
-	else:
-		conversion_factor = conversion_factor[0]
-
-	return {"conversion_factor": conversion_factor or 1.0}
-
-
-@frappe.whitelist()
-def get_projected_qty(item_code, warehouse):
-	return {
-		"projected_qty": frappe.db.get_value(
-			"Bin", {"item_code": item_code, "warehouse": warehouse}, "projected_qty"
-		)
-	}
-
-
-@frappe.whitelist()
-def get_bin_details(item_code, warehouse, company=None, include_child_warehouses=False):
-	bin_details = {"projected_qty": 0, "actual_qty": 0, "reserved_qty": 0}
-
-	if warehouse:
-		from frappe.query_builder.functions import Coalesce, Sum
-
-		from erpnext.stock.doctype.warehouse.warehouse import get_child_warehouses
-
-		warehouses = get_child_warehouses(warehouse) if include_child_warehouses else [warehouse]
-
-		bin = frappe.qb.DocType("Bin")
-		bin_details = (
-			frappe.qb.from_(bin)
-			.select(
-				Coalesce(Sum(bin.projected_qty), 0).as_("projected_qty"),
-				Coalesce(Sum(bin.actual_qty), 0).as_("actual_qty"),
-				Coalesce(Sum(bin.reserved_qty), 0).as_("reserved_qty"),
-			)
-			.where((bin.item_code == item_code) & (bin.warehouse.isin(warehouses)))
-		).run(as_dict=True)[0]
-
-	if company:
-		bin_details["company_total_stock"] = get_company_total_stock(item_code, company)
-
-	return bin_details
-
-
 def get_company_total_stock(item_code, company):
 	bin = frappe.qb.DocType("Bin")
 	wh = frappe.qb.DocType("Warehouse")
@@ -1430,72 +1590,6 @@ def get_company_total_stock(item_code, company):
 		.select(Sum(bin.actual_qty))
 		.where((wh.company == company) & (bin.item_code == item_code))
 	).run()[0][0]
-
-
-@frappe.whitelist()
-def get_batch_qty(batch_no, warehouse, item_code):
-	from erpnext.stock.doctype.batch import batch
-
-	if batch_no:
-		return {"actual_batch_qty": batch.get_batch_qty(batch_no, warehouse)}
-
-
-@frappe.whitelist()
-@erpnext.normalize_ctx_input(ItemDetailsCtx)
-def apply_price_list(ctx: ItemDetailsCtx, as_doc=False, doc=None):
-	"""Apply pricelist on a document-like dict object and return as
-	{'parent': dict, 'children': list}
-
-	:param ctx: See below
-	:param as_doc: Updates value in the passed dict
-
-	        ctx = {
-	                "doctype": "",
-	                "name": "",
-	                "items": [{"doctype": "", "name": "", "item_code": "", "brand": "", "item_group": ""}, ...],
-	                "conversion_rate": 1.0,
-	                "selling_price_list": None,
-	                "price_list_currency": None,
-	                "price_list_uom_dependant": None,
-	                "plc_conversion_rate": 1.0,
-	                "doctype": "",
-	                "name": "",
-	                "supplier": None,
-	                "transaction_date": None,
-	                "conversion_rate": 1.0,
-	                "buying_price_list": None,
-	                "ignore_pricing_rule": 0/1
-	        }
-	"""
-	_preprocess_ctx(ctx)
-	parent = get_price_list_currency_and_exchange_rate(ctx)
-	ctx.update(parent)
-
-	children = []
-
-	if "items" in ctx:
-		item_list = ctx.get("items")
-		ctx.update(parent)
-
-		for item in item_list:
-			ctx_copy = ItemDetailsCtx(ctx.copy())
-			ctx_copy.update(item)
-			item_details = apply_price_list_on_item(ctx_copy, doc=doc)
-			children.append(item_details)
-
-	if as_doc:
-		ctx.price_list_currency = (parent.price_list_currency,)
-		ctx.plc_conversion_rate = parent.plc_conversion_rate
-		if ctx.get("items"):
-			for i, item in enumerate(ctx.get("items")):
-				for fieldname in children[i]:
-					# if the field exists in the original doc
-					# update the value
-					if fieldname in item and fieldname not in ("name", "doctype"):
-						item[fieldname] = children[i][fieldname]
-		return ctx
-	else:
-		return {"parent": parent, "children": children}
 
 
 def apply_price_list_on_item(ctx, doc=None):
@@ -1541,58 +1635,6 @@ def get_price_list_currency_and_exchange_rate(ctx: ItemDetailsCtx):
 	)
 
 
-@frappe.whitelist()
-def get_default_bom(item_code=None):
-	def _get_bom(item):
-		bom = frappe.get_all("BOM", dict(item=item, is_active=True, is_default=True, docstatus=1), limit=1)
-		return bom[0].name if bom else None
-
-	if not item_code:
-		return
-
-	bom_name = _get_bom(item_code)
-
-	template_item = frappe.db.get_value("Item", item_code, "variant_of")
-	if not bom_name and template_item:
-		bom_name = _get_bom(template_item)
-
-	return bom_name
-
-
-@frappe.whitelist()
-def get_valuation_rate(item_code, company, warehouse=None):
-	if frappe.get_cached_value("Warehouse", warehouse, "is_group"):
-		return {"valuation_rate": 0.0}
-
-	item = get_item_defaults(item_code, company)
-	item_group = get_item_group_defaults(item_code, company)
-	brand = get_brand_defaults(item_code, company)
-	if item.get("is_stock_item"):
-		if not warehouse:
-			warehouse = (
-				item.get("default_warehouse")
-				or item_group.get("default_warehouse")
-				or brand.get("default_warehouse")
-			)
-
-		return frappe.db.get_value(
-			"Bin", {"item_code": item_code, "warehouse": warehouse}, ["valuation_rate"], as_dict=True
-		) or {"valuation_rate": item.get("valuation_rate") or 0}
-
-	elif not item.get("is_stock_item"):
-		pi_item = frappe.qb.DocType("Purchase Invoice Item")
-		valuation_rate = (
-			frappe.qb.from_(pi_item)
-			.select(Sum(pi_item.base_net_amount) / Sum(pi_item.qty * pi_item.conversion_factor))
-			.where((pi_item.docstatus == 1) & (pi_item.item_code == item_code))
-		).run()
-
-		if valuation_rate:
-			return {"valuation_rate": valuation_rate[0][0] or 0.0}
-	else:
-		return {"valuation_rate": 0.0}
-
-
 def get_gross_profit(out: ItemDetails):
 	if out.valuation_rate:
 		out.update({"gross_profit": ((out.base_rate - out.valuation_rate) * out.stock_qty)})
@@ -1600,50 +1642,8 @@ def get_gross_profit(out: ItemDetails):
 	return out
 
 
-@frappe.whitelist()
-def get_serial_no(_args, serial_nos=None, sales_order=None):
-	serial_nos = serial_nos or []
-	return serial_nos
-
-
 def update_party_blanket_order(ctx: ItemDetailsCtx, out: ItemDetails | dict):
 	if out["against_blanket_order"]:
 		blanket_order_details = get_blanket_order_details(ctx)
 		if blanket_order_details:
 			out.update(blanket_order_details)
-
-
-@frappe.whitelist()
-@erpnext.normalize_ctx_input(ItemDetailsCtx)
-def get_blanket_order_details(ctx: ItemDetailsCtx):
-	blanket_order_details = None
-
-	if ctx.item_code:
-		bo = frappe.qb.DocType("Blanket Order")
-		bo_item = frappe.qb.DocType("Blanket Order Item")
-
-		query = (
-			frappe.qb.from_(bo)
-			.from_(bo_item)
-			.select(bo_item.rate.as_("blanket_order_rate"), bo.name.as_("blanket_order"))
-			.where(
-				(bo.company == ctx.company)
-				& (bo_item.item_code == ctx.item_code)
-				& (bo.docstatus == 1)
-				& (bo.name == bo_item.parent)
-			)
-		)
-
-		if ctx.customer and ctx.doctype == "Sales Order":
-			query = query.where(bo.customer == ctx.customer)
-		elif ctx.supplier and ctx.doctype == "Purchase Order":
-			query = query.where(bo.supplier == ctx.supplier)
-		if ctx.blanket_order:
-			query = query.where(bo.name == ctx.blanket_order)
-		if ctx.transaction_date:
-			query = query.where(bo.to_date >= ctx.transaction_date)
-
-		blanket_order_details = query.run(as_dict=True)
-		blanket_order_details = blanket_order_details[0] if blanket_order_details else ""
-
-	return blanket_order_details
