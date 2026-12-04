@@ -380,42 +380,6 @@ class UserSubscription(models.Model):
                 pipeline.delete(f"{store_stories_key}-chunk{i}")
             pipeline.execute()
 
-    def get_stories(
-        self,
-        offset=0,
-        limit=6,
-        order="newest",
-        read_filter="all",
-        cutoff_date=None,
-        date_filter_start=None,
-        date_filter_end=None,
-    ):
-        r = redis.Redis(connection_pool=settings.REDIS_STORY_HASH_POOL)
-        unread_ranked_stories_key = "zU:%s:%s" % (self.user_id, self.feed_id)
-
-        if offset and r.exists(unread_ranked_stories_key):
-            byscorefunc = r.zrevrange
-            if order == "oldest":
-                byscorefunc = r.zrange
-            story_hashes = byscorefunc(unread_ranked_stories_key, start=offset, end=offset + limit)[:limit]
-        else:
-            story_hashes = UserSubscription.story_hashes(
-                self.user.pk,
-                feed_ids=[self.feed.pk],
-                order=order,
-                read_filter=read_filter,
-                offset=offset,
-                limit=limit,
-                cutoff_date=cutoff_date,
-                date_filter_start=date_filter_start,
-                date_filter_end=date_filter_end,
-            )
-
-        story_date_order = "%sstory_date" % ("" if order == "oldest" else "-")
-        mstories = MStory.objects(story_hash__in=story_hashes).order_by(story_date_order)
-        stories = Feed.format_stories(mstories)
-        return stories
-
     @classmethod
     def get_river_cache_keys(cls, user_id, feed_ids, cache_prefix=""):
         """Generate consistent cache key names for river stories.
@@ -615,15 +579,6 @@ class UserSubscription(models.Model):
         rt.expire(unread_ranked_stories_keys, 60 * 60)
 
         return story_hashes, unread_feed_story_hashes
-
-    def oldest_manual_unread_story_date(self, r=None):
-        if not r:
-            r = redis.Redis(connection_pool=settings.REDIS_STORY_HASH_POOL)
-
-        user_manual_unread_stories_feed_key = f"uU:{self.user_id}:{self.feed_id}"
-        oldest_manual_unread = r.zrevrange(user_manual_unread_stories_feed_key, -1, -1, withscores=True)
-
-        return oldest_manual_unread
 
     @classmethod
     def truncate_river(cls, user_id, feed_ids, read_filter, cache_prefix=""):
@@ -827,8 +782,6 @@ class UserSubscription(models.Model):
             queue="search_indexer",
             time_limit=settings.MAX_SECONDS_COMPLETE_ARCHIVE_FETCH,
         )
-
-    # Should be run as a background task
     @classmethod
     def fetch_archive_feeds_for_user(cls, user_id):
         from apps.profile.tasks import FetchArchiveFeedsChunk, FinishFetchArchiveFeeds
@@ -1002,22 +955,6 @@ class UserSubscription(models.Model):
                     if classifier_count:
                         print(" Moved %s classifiers for %s" % (classifier_count, user.username))
 
-    def trim_read_stories(self, r=None):
-        if not r:
-            r = redis.Redis(connection_pool=settings.REDIS_STORY_HASH_POOL)
-
-        read_stories_key = "RS:%s:%s" % (self.user_id, self.feed_id)
-        stale_story_hashes = r.sdiff(read_stories_key, "F:%s" % self.feed_id)
-        if not stale_story_hashes:
-            return
-
-        logging.user(
-            self.user,
-            "~FBTrimming ~FR%s~FB read stories (~SB%s~SN)..." % (len(stale_story_hashes), self.feed_id),
-        )
-        r.srem(read_stories_key, *stale_story_hashes)
-        r.srem("RS:%s" % self.feed_id, *stale_story_hashes)
-
     @classmethod
     def trim_user_read_stories(self, user_id):
         user = User.objects.get(pk=user_id)
@@ -1066,6 +1003,291 @@ class UserSubscription(models.Model):
             "~FBTrimming ~FR%s~FB/%s (~SB%s sub'ed ~SN+ ~SB%s unsub'ed~SN saved)"
             % (old_count - new_total, old_count, new_count, missing_count),
         )
+
+    @classmethod
+    def mark_stories_as_unread(cls, user_id, feed_ids, days):
+        cutoff_date = datetime.datetime.utcnow() - datetime.timedelta(days=days)
+        now = datetime.datetime.utcnow()
+        r = redis.Redis(connection_pool=settings.REDIS_STORY_HASH_POOL)
+        ps = redis.Redis(connection_pool=settings.REDIS_PUBSUB_POOL)
+        user = User.objects.get(pk=user_id)
+        unread_cutoff = user.profile.unread_cutoff
+        total_stories = 0
+
+        for feed_id in feed_ids:
+            stories = MStory.objects(
+                story_feed_id=feed_id,
+                story_date__gte=cutoff_date,
+                story_date__lte=now,
+            ).only("story_hash", "story_date")
+
+            story_list = list(stories)
+            if not story_list:
+                continue
+
+            expiry = Feed.days_of_story_hashes_for_feed(feed_id) * 24 * 60 * 60
+            all_read_key = "RS:%s" % user_id
+            feed_read_key = "RS:%s:%s" % (user_id, feed_id)
+            list_key = "lRS:%s" % user_id
+
+            pipeline = r.pipeline()
+            for story in story_list:
+                pipeline.srem(all_read_key, story.story_hash)
+                pipeline.srem(feed_read_key, story.story_hash)
+                pipeline.lrem(list_key, 1, story.story_hash)
+                if user.profile.is_archive and story.story_date < unread_cutoff:
+                    RUserUnreadStory.mark_unread(user_id, story.story_hash, story.story_date)
+            pipeline.expire(all_read_key, expiry)
+            pipeline.expire(feed_read_key, expiry)
+            pipeline.execute()
+
+            total_stories += len(story_list)
+
+            try:
+                usersub = cls.objects.get(user_id=user_id, feed_id=feed_id)
+                if usersub.mark_read_date > cutoff_date:
+                    usersub.mark_read_date = cutoff_date
+                usersub.needs_unread_recalc = True
+                usersub.save()
+            except cls.DoesNotExist:
+                continue
+
+        ps.publish(user.username, "reload:feeds")
+        return total_stories
+
+    @staticmethod
+    def score_story(scores):
+        # AI prompt classifier takes absolute priority
+        prompt = scores.get("prompt", 0)
+        if prompt != 0:
+            return prompt
+
+        max_score = max(
+            scores["author"],
+            scores["tags"],
+            scores["title"],
+            scores.get("title_regex", 0),
+            scores.get("text", 0),
+            scores.get("text_regex", 0),
+            scores.get("url", 0),
+            scores.get("url_regex", 0),
+        )
+        min_score = min(
+            scores["author"],
+            scores["tags"],
+            scores["title"],
+            scores.get("title_regex", 0),
+            scores.get("text", 0),
+            scores.get("text_regex", 0),
+            scores.get("url", 0),
+            scores.get("url_regex", 0),
+        )
+
+        if max_score > 0:
+            return 1
+        elif min_score < 0:
+            return -1
+
+        return scores["feed"]
+
+    @classmethod
+    def collect_orphan_feeds(cls, user):
+        us = cls.objects.filter(user=user)
+        try:
+            usf = UserSubscriptionFolders.objects.get(user=user)
+        except UserSubscriptionFolders.DoesNotExist:
+            return
+        us_feed_ids = set([sub.feed_id for sub in us])
+        folders = json.decode(usf.folders)
+
+        def collect_ids(folders, found_ids):
+            for item in folders:
+                # print ' --> %s' % item
+                if isinstance(item, int):
+                    # print ' --> Adding feed: %s' % item
+                    found_ids.add(item)
+                elif isinstance(item, dict):
+                    # print ' --> Descending folder dict: %s' % item.values()
+                    found_ids.update(collect_ids(list(item.values()), found_ids))
+                elif isinstance(item, list):
+                    # print ' --> Descending folder list: %s' % len(item)
+                    found_ids.update(collect_ids(item, found_ids))
+            # print ' --> Returning: %s' % found_ids
+            return found_ids
+
+        found_ids = collect_ids(folders, set())
+        diff = len(us_feed_ids) - len(found_ids)
+        if diff > 0:
+            logging.info(
+                " ---> Collecting orphans on %s. %s feeds with %s orphans"
+                % (user.username, len(us_feed_ids), diff)
+            )
+            orphan_ids = us_feed_ids - found_ids
+            folders.extend(list(orphan_ids))
+            usf.folders = json.encode(folders)
+            usf.save()
+
+    @classmethod
+    def all_subs_needs_unread_recalc(cls, user_id):
+        subs = cls.objects.filter(user=user_id)
+        total = len(subs)
+        needed_recalc = 0
+        for sub in subs:
+            if not sub.needs_unread_recalc:
+                sub.needs_unread_recalc = True
+                sub.save()
+                needed_recalc += 1
+
+        logging.debug(f" ---> Relcaculated {needed_recalc} of {total} subscriptions for user_id: {user_id}")
+
+    @classmethod
+    def verify_feeds_scheduled(cls, user_id):
+        r = redis.Redis(connection_pool=settings.REDIS_FEED_UPDATE_POOL)
+        user = User.objects.get(pk=user_id)
+        subs = cls.objects.filter(user=user)
+        feed_ids = [sub.feed.pk for sub in subs]
+
+        p = r.pipeline()
+        for feed_id in feed_ids:
+            p.zscore("scheduled_updates", feed_id)
+            p.zscore("error_feeds", feed_id)
+        results = p.execute()
+
+        p = r.pipeline()
+        for feed_id in feed_ids:
+            p.zscore("queued_feeds", feed_id)
+        try:
+            results_queued = p.execute()
+        except:
+            results_queued = [False for x in range(len(feed_ids))]
+
+        safety_net = []
+        for f, feed_id in enumerate(feed_ids):
+            scheduled_updates = results[f * 2]
+            error_feeds = results[f * 2 + 1]
+            queued_feeds = results_queued[f]
+            if not scheduled_updates and not queued_feeds and not error_feeds:
+                safety_net.append(feed_id)
+
+        if not safety_net:
+            return
+
+        logging.user(user, "~FBFound ~FR%s unscheduled feeds~FB, scheduling immediately..." % len(safety_net))
+        for feed_id in safety_net:
+            feed = Feed.get_by_id(feed_id)
+            feed.schedule_feed_fetch_immediately()
+
+    @classmethod
+    def count_subscribers_to_other_subscriptions(cls, feed_id):
+        # feeds = defaultdict(int)
+        subscribing_users = (
+            cls.objects.filter(feed=feed_id).values("user", "feed_opens").order_by("-feed_opens")[:25]
+        )
+        print("Got subscribing users")
+        subscribing_user_ids = [sub["user"] for sub in subscribing_users]
+        print("Got subscribing user ids")
+        cofeeds = (
+            cls.objects.filter(user__in=subscribing_user_ids)
+            .values("feed")
+            .annotate(user_count=Count("user"))
+            .order_by("-user_count")[:200]
+        )
+        print("Got cofeeds: %s" % len(cofeeds))
+        # feed_subscribers = Feed.objects.filter(pk__in=[f['feed'] for f in cofeeds]).values('pk', 'num_subscribers')
+        # max_local_subscribers = float(max([f['user_count'] for f in cofeeds]))
+        # max_total_subscribers = float(max([f['num_subscribers'] for f in feed_subscribers]))
+        # feed_subscribers = dict([(s['pk'], float(s['num_subscribers'])) for s in feed_subscribers])
+        # pctfeeds = [(f['feed'],
+        #              f['user_count'],
+        #              feed_subscribers[f['feed']],
+        #              f['user_count']/max_total_subscribers,
+        #              f['user_count']/max_local_subscribers,
+        #              max_local_subscribers,
+        #              max_total_subscribers) for f in cofeeds]
+        # print pctfeeds[:5]
+        # orderedpctfeeds = sorted(pctfeeds, key=lambda f: .5*f[3]+.5*f[4], reverse=True)[:8]
+        # pprint([(Feed.get_by_id(o[0]), o[1], o[2], o[3], o[4]) for o in orderedpctfeeds])
+
+        users_by_feeds = {}
+        for feed in [f["feed"] for f in cofeeds]:
+            users_by_feeds[feed] = [
+                u["user"] for u in cls.objects.filter(feed=feed, user__in=subscribing_user_ids).values("user")
+            ]
+        print("Got users_by_feeds")
+
+        table = tfidf()
+        for feed in list(users_by_feeds.keys()):
+            table.addDocument(feed, users_by_feeds[feed])
+        print("Got table")
+
+        sorted_table = sorted(table.similarities(subscribing_user_ids), key=itemgetter(1), reverse=True)[:8]
+        pprint([(Feed.get_by_id(o[0]), o[1]) for o in sorted_table])
+
+        return table
+        # return cofeeds
+
+    def get_stories(
+        self,
+        offset=0,
+        limit=6,
+        order="newest",
+        read_filter="all",
+        cutoff_date=None,
+        date_filter_start=None,
+        date_filter_end=None,
+    ):
+        r = redis.Redis(connection_pool=settings.REDIS_STORY_HASH_POOL)
+        unread_ranked_stories_key = "zU:%s:%s" % (self.user_id, self.feed_id)
+
+        if offset and r.exists(unread_ranked_stories_key):
+            byscorefunc = r.zrevrange
+            if order == "oldest":
+                byscorefunc = r.zrange
+            story_hashes = byscorefunc(unread_ranked_stories_key, start=offset, end=offset + limit)[:limit]
+        else:
+            story_hashes = UserSubscription.story_hashes(
+                self.user.pk,
+                feed_ids=[self.feed.pk],
+                order=order,
+                read_filter=read_filter,
+                offset=offset,
+                limit=limit,
+                cutoff_date=cutoff_date,
+                date_filter_start=date_filter_start,
+                date_filter_end=date_filter_end,
+            )
+
+        story_date_order = "%sstory_date" % ("" if order == "oldest" else "-")
+        mstories = MStory.objects(story_hash__in=story_hashes).order_by(story_date_order)
+        stories = Feed.format_stories(mstories)
+        return stories
+
+    def oldest_manual_unread_story_date(self, r=None):
+        if not r:
+            r = redis.Redis(connection_pool=settings.REDIS_STORY_HASH_POOL)
+
+        user_manual_unread_stories_feed_key = f"uU:{self.user_id}:{self.feed_id}"
+        oldest_manual_unread = r.zrevrange(user_manual_unread_stories_feed_key, -1, -1, withscores=True)
+
+        return oldest_manual_unread
+
+    # Should be run as a background task
+
+    def trim_read_stories(self, r=None):
+        if not r:
+            r = redis.Redis(connection_pool=settings.REDIS_STORY_HASH_POOL)
+
+        read_stories_key = "RS:%s:%s" % (self.user_id, self.feed_id)
+        stale_story_hashes = r.sdiff(read_stories_key, "F:%s" % self.feed_id)
+        if not stale_story_hashes:
+            return
+
+        logging.user(
+            self.user,
+            "~FBTrimming ~FR%s~FB read stories (~SB%s~SN)..." % (len(stale_story_hashes), self.feed_id),
+        )
+        r.srem(read_stories_key, *stale_story_hashes)
+        r.srem("RS:%s" % self.feed_id, *stale_story_hashes)
 
     def mark_feed_read(self, cutoff_date=None):
         if (
@@ -1182,57 +1404,6 @@ class UserSubscription(models.Model):
         self.save(update_fields=["last_read_date"])
 
         return data
-
-    @classmethod
-    def mark_stories_as_unread(cls, user_id, feed_ids, days):
-        cutoff_date = datetime.datetime.utcnow() - datetime.timedelta(days=days)
-        now = datetime.datetime.utcnow()
-        r = redis.Redis(connection_pool=settings.REDIS_STORY_HASH_POOL)
-        ps = redis.Redis(connection_pool=settings.REDIS_PUBSUB_POOL)
-        user = User.objects.get(pk=user_id)
-        unread_cutoff = user.profile.unread_cutoff
-        total_stories = 0
-
-        for feed_id in feed_ids:
-            stories = MStory.objects(
-                story_feed_id=feed_id,
-                story_date__gte=cutoff_date,
-                story_date__lte=now,
-            ).only("story_hash", "story_date")
-
-            story_list = list(stories)
-            if not story_list:
-                continue
-
-            expiry = Feed.days_of_story_hashes_for_feed(feed_id) * 24 * 60 * 60
-            all_read_key = "RS:%s" % user_id
-            feed_read_key = "RS:%s:%s" % (user_id, feed_id)
-            list_key = "lRS:%s" % user_id
-
-            pipeline = r.pipeline()
-            for story in story_list:
-                pipeline.srem(all_read_key, story.story_hash)
-                pipeline.srem(feed_read_key, story.story_hash)
-                pipeline.lrem(list_key, 1, story.story_hash)
-                if user.profile.is_archive and story.story_date < unread_cutoff:
-                    RUserUnreadStory.mark_unread(user_id, story.story_hash, story.story_date)
-            pipeline.expire(all_read_key, expiry)
-            pipeline.expire(feed_read_key, expiry)
-            pipeline.execute()
-
-            total_stories += len(story_list)
-
-            try:
-                usersub = cls.objects.get(user_id=user_id, feed_id=feed_id)
-                if usersub.mark_read_date > cutoff_date:
-                    usersub.mark_read_date = cutoff_date
-                usersub.needs_unread_recalc = True
-                usersub.save()
-            except cls.DoesNotExist:
-                continue
-
-        ps.publish(user.username, "reload:feeds")
-        return total_stories
 
     def invert_read_stories_after_unread_story(self, story, request=None):
         data = dict(code=1)
@@ -1636,41 +1807,6 @@ class UserSubscription(models.Model):
 
         return self
 
-    @staticmethod
-    def score_story(scores):
-        # AI prompt classifier takes absolute priority
-        prompt = scores.get("prompt", 0)
-        if prompt != 0:
-            return prompt
-
-        max_score = max(
-            scores["author"],
-            scores["tags"],
-            scores["title"],
-            scores.get("title_regex", 0),
-            scores.get("text", 0),
-            scores.get("text_regex", 0),
-            scores.get("url", 0),
-            scores.get("url_regex", 0),
-        )
-        min_score = min(
-            scores["author"],
-            scores["tags"],
-            scores["title"],
-            scores.get("title_regex", 0),
-            scores.get("text", 0),
-            scores.get("text_regex", 0),
-            scores.get("url", 0),
-            scores.get("url_regex", 0),
-        )
-
-        if max_score > 0:
-            return 1
-        elif min_score < 0:
-            return -1
-
-        return scores["feed"]
-
     def switch_feed(self, new_feed, old_feed):
         # Rewrite feed in subscription folders
         try:
@@ -1747,142 +1883,6 @@ class UserSubscription(models.Model):
 
         # Always rewrite folders to clean up duplicate feed references
         user_sub_folders.rewrite_feed(new_feed, old_feed)
-
-    @classmethod
-    def collect_orphan_feeds(cls, user):
-        us = cls.objects.filter(user=user)
-        try:
-            usf = UserSubscriptionFolders.objects.get(user=user)
-        except UserSubscriptionFolders.DoesNotExist:
-            return
-        us_feed_ids = set([sub.feed_id for sub in us])
-        folders = json.decode(usf.folders)
-
-        def collect_ids(folders, found_ids):
-            for item in folders:
-                # print ' --> %s' % item
-                if isinstance(item, int):
-                    # print ' --> Adding feed: %s' % item
-                    found_ids.add(item)
-                elif isinstance(item, dict):
-                    # print ' --> Descending folder dict: %s' % item.values()
-                    found_ids.update(collect_ids(list(item.values()), found_ids))
-                elif isinstance(item, list):
-                    # print ' --> Descending folder list: %s' % len(item)
-                    found_ids.update(collect_ids(item, found_ids))
-            # print ' --> Returning: %s' % found_ids
-            return found_ids
-
-        found_ids = collect_ids(folders, set())
-        diff = len(us_feed_ids) - len(found_ids)
-        if diff > 0:
-            logging.info(
-                " ---> Collecting orphans on %s. %s feeds with %s orphans"
-                % (user.username, len(us_feed_ids), diff)
-            )
-            orphan_ids = us_feed_ids - found_ids
-            folders.extend(list(orphan_ids))
-            usf.folders = json.encode(folders)
-            usf.save()
-
-    @classmethod
-    def all_subs_needs_unread_recalc(cls, user_id):
-        subs = cls.objects.filter(user=user_id)
-        total = len(subs)
-        needed_recalc = 0
-        for sub in subs:
-            if not sub.needs_unread_recalc:
-                sub.needs_unread_recalc = True
-                sub.save()
-                needed_recalc += 1
-
-        logging.debug(f" ---> Relcaculated {needed_recalc} of {total} subscriptions for user_id: {user_id}")
-
-    @classmethod
-    def verify_feeds_scheduled(cls, user_id):
-        r = redis.Redis(connection_pool=settings.REDIS_FEED_UPDATE_POOL)
-        user = User.objects.get(pk=user_id)
-        subs = cls.objects.filter(user=user)
-        feed_ids = [sub.feed.pk for sub in subs]
-
-        p = r.pipeline()
-        for feed_id in feed_ids:
-            p.zscore("scheduled_updates", feed_id)
-            p.zscore("error_feeds", feed_id)
-        results = p.execute()
-
-        p = r.pipeline()
-        for feed_id in feed_ids:
-            p.zscore("queued_feeds", feed_id)
-        try:
-            results_queued = p.execute()
-        except:
-            results_queued = [False for x in range(len(feed_ids))]
-
-        safety_net = []
-        for f, feed_id in enumerate(feed_ids):
-            scheduled_updates = results[f * 2]
-            error_feeds = results[f * 2 + 1]
-            queued_feeds = results_queued[f]
-            if not scheduled_updates and not queued_feeds and not error_feeds:
-                safety_net.append(feed_id)
-
-        if not safety_net:
-            return
-
-        logging.user(user, "~FBFound ~FR%s unscheduled feeds~FB, scheduling immediately..." % len(safety_net))
-        for feed_id in safety_net:
-            feed = Feed.get_by_id(feed_id)
-            feed.schedule_feed_fetch_immediately()
-
-    @classmethod
-    def count_subscribers_to_other_subscriptions(cls, feed_id):
-        # feeds = defaultdict(int)
-        subscribing_users = (
-            cls.objects.filter(feed=feed_id).values("user", "feed_opens").order_by("-feed_opens")[:25]
-        )
-        print("Got subscribing users")
-        subscribing_user_ids = [sub["user"] for sub in subscribing_users]
-        print("Got subscribing user ids")
-        cofeeds = (
-            cls.objects.filter(user__in=subscribing_user_ids)
-            .values("feed")
-            .annotate(user_count=Count("user"))
-            .order_by("-user_count")[:200]
-        )
-        print("Got cofeeds: %s" % len(cofeeds))
-        # feed_subscribers = Feed.objects.filter(pk__in=[f['feed'] for f in cofeeds]).values('pk', 'num_subscribers')
-        # max_local_subscribers = float(max([f['user_count'] for f in cofeeds]))
-        # max_total_subscribers = float(max([f['num_subscribers'] for f in feed_subscribers]))
-        # feed_subscribers = dict([(s['pk'], float(s['num_subscribers'])) for s in feed_subscribers])
-        # pctfeeds = [(f['feed'],
-        #              f['user_count'],
-        #              feed_subscribers[f['feed']],
-        #              f['user_count']/max_total_subscribers,
-        #              f['user_count']/max_local_subscribers,
-        #              max_local_subscribers,
-        #              max_total_subscribers) for f in cofeeds]
-        # print pctfeeds[:5]
-        # orderedpctfeeds = sorted(pctfeeds, key=lambda f: .5*f[3]+.5*f[4], reverse=True)[:8]
-        # pprint([(Feed.get_by_id(o[0]), o[1], o[2], o[3], o[4]) for o in orderedpctfeeds])
-
-        users_by_feeds = {}
-        for feed in [f["feed"] for f in cofeeds]:
-            users_by_feeds[feed] = [
-                u["user"] for u in cls.objects.filter(feed=feed, user__in=subscribing_user_ids).values("user")
-            ]
-        print("Got users_by_feeds")
-
-        table = tfidf()
-        for feed in list(users_by_feeds.keys()):
-            table.addDocument(feed, users_by_feeds[feed])
-        print("Got table")
-
-        sorted_table = sorted(table.similarities(subscribing_user_ids), key=itemgetter(1), reverse=True)[:8]
-        pprint([(Feed.get_by_id(o[0]), o[1]) for o in sorted_table])
-
-        return table
-        # return cofeeds
 
 
 class RUserStory:
