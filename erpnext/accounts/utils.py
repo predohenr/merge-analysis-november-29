@@ -81,84 +81,6 @@ def get_fiscal_year(
 	return False if not fiscal_years else fiscal_years[0]
 
 
-def get_fiscal_years(
-	transaction_date=None,
-	fiscal_year=None,
-	label="Date",
-	verbose=1,
-	company=None,
-	as_dict=False,
-	boolean=None,
-	raise_on_missing=True,
-):
-	if transaction_date:
-		transaction_date = getdate(transaction_date)
-	# backwards compat
-	if boolean is not None:
-		raise_on_missing = not boolean
-
-	all_fiscal_years = _get_fiscal_years(company=company)
-
-	# No restricting selectors
-	if not transaction_date and not fiscal_year:
-		return all_fiscal_years
-
-	for fy in all_fiscal_years:
-		if (fiscal_year and fy.name == fiscal_year) or (
-			transaction_date
-			and getdate(fy.year_start_date) <= transaction_date
-			and getdate(fy.year_end_date) >= transaction_date
-		):
-			if as_dict:
-				return (fy,)
-			else:
-				return ((fy.name, fy.year_start_date, fy.year_end_date),)
-
-	# No match for restricting selectors
-	if raise_on_missing:
-		error_msg = _("""{0} {1} is not in any active Fiscal Year""").format(
-			_(label), formatdate(transaction_date)
-		)
-		if company:
-			error_msg = _("""{0} for {1}""").format(error_msg, frappe.bold(company))
-
-		if verbose == 1:
-			frappe.msgprint(error_msg)
-
-		raise FiscalYearError(error_msg)
-	return []
-
-
-def _get_fiscal_years(company=None):
-	fiscal_years = frappe.cache().hget("fiscal_years", company) or []
-
-	if not fiscal_years:
-		# if year start date is 2012-04-01, year end date should be 2013-03-31 (hence subdate)
-		FY = DocType("Fiscal Year")
-
-		query = (
-			frappe.qb.from_(FY).select(FY.name, FY.year_start_date, FY.year_end_date).where(FY.disabled == 0)
-		)
-
-		if company:
-			FYC = DocType("Fiscal Year Company")
-			query = query.where(
-				ExistsCriterion(frappe.qb.from_(FYC).select(FYC.name).where(FYC.parent == FY.name)).negate()
-				| ExistsCriterion(
-					frappe.qb.from_(FYC)
-					.select(FYC.company)
-					.where(FYC.parent == FY.name)
-					.where(FYC.company == company)
-				)
-			)
-
-		query = query.orderby(FY.year_start_date, order=Order.desc)
-		fiscal_years = query.run(as_dict=True)
-
-		frappe.cache().hset("fiscal_years", company, fiscal_years)
-	return fiscal_years
-
-
 @frappe.whitelist()
 def get_fiscal_year_filter_field(company=None):
 	field = {"fieldtype": "Select", "options": [], "operator": "Between", "query_value": True}
@@ -175,15 +97,6 @@ def get_fiscal_year_filter_field(company=None):
 			}
 		)
 	return field
-
-
-def validate_fiscal_year(date, fiscal_year, company, label="Date", doc=None):
-	years = [f[0] for f in get_fiscal_years(date, label=_(label), company=company)]
-	if fiscal_year not in years:
-		if doc:
-			doc.fiscal_year = years[0]
-		else:
-			throw(_("{0} '{1}' not in Fiscal Year {2}").format(_(label), formatdate(date), fiscal_year))
 
 
 @frappe.whitelist()
@@ -315,6 +228,260 @@ def get_balance_on(
 		return flt(bal)
 
 
+@frappe.whitelist()
+def add_ac(args=None):
+	from frappe.desk.treeview import make_tree_args
+
+	if not args:
+		args = frappe.local.form_dict
+
+	args.doctype = "Account"
+	args = make_tree_args(**args)
+
+	ac = frappe.new_doc("Account")
+
+	if args.get("ignore_permissions"):
+		ac.flags.ignore_permissions = True
+		args.pop("ignore_permissions")
+
+	ac.update(args)
+
+	if not ac.parent_account:
+		ac.parent_account = args.get("parent")
+
+	ac.old_parent = ""
+	ac.freeze_account = "No"
+	if cint(ac.get("is_root")):
+		ac.parent_account = None
+		ac.flags.ignore_mandatory = True
+
+	ac.insert()
+
+	return ac.name
+
+
+@frappe.whitelist()
+def add_cc(args=None):
+	from frappe.desk.treeview import make_tree_args
+
+	if not args:
+		args = frappe.local.form_dict
+
+	args.doctype = "Cost Center"
+	args = make_tree_args(**args)
+
+	if args.parent_cost_center == args.company:
+		args.parent_cost_center = "{} - {}".format(
+			args.parent_cost_center, frappe.get_cached_value("Company", args.company, "abbr")
+		)
+
+	cc = frappe.new_doc("Cost Center")
+	cc.update(args)
+
+	if not cc.parent_cost_center:
+		cc.parent_cost_center = args.get("parent")
+
+	cc.old_parent = ""
+	cc.insert()
+	return cc.name
+
+
+@frappe.whitelist()
+def get_company_default(company, fieldname, ignore_validation=False):
+	value = frappe.get_cached_value("Company", company, fieldname)
+
+	if not ignore_validation and not value:
+		throw(
+			_("Please set default {0} in Company {1}").format(
+				frappe.get_meta("Company").get_label(fieldname), company
+			)
+		)
+
+	return value
+
+
+@frappe.whitelist()
+def get_companies():
+	"""get a list of companies based on permission"""
+	return [d.name for d in frappe.get_list("Company", fields=["name"], order_by="name")]
+
+
+@frappe.whitelist()
+def get_children(doctype, parent, company, is_root=False, include_disabled=False):
+	if isinstance(include_disabled, str):
+		include_disabled = loads(include_disabled)
+	from erpnext.accounts.report.financial_statements import sort_accounts
+
+	parent_fieldname = "parent_" + doctype.lower().replace(" ", "_")
+	fields = ["name as value", "is_group as expandable"]
+	filters = [["docstatus", "<", 2]]
+	if frappe.db.has_column(doctype, "disabled") and not include_disabled:
+		filters.append(["disabled", "=", False])
+
+	filters.append([f'ifnull(`{parent_fieldname}`,"")', "=", "" if is_root else parent])
+
+	if is_root:
+		fields += ["root_type", "report_type", "account_currency"] if doctype == "Account" else []
+		filters.append(["company", "=", company])
+
+	else:
+		fields += ["root_type", "account_currency"] if doctype == "Account" else []
+		fields += [parent_fieldname + " as parent"]
+
+	acc = frappe.get_list(doctype, fields=fields, filters=filters)
+
+	if doctype == "Account":
+		sort_accounts(acc, is_root, key="value")
+
+	return acc
+
+
+@frappe.whitelist()
+def get_account_balances(accounts, company):
+	if isinstance(accounts, str):
+		accounts = loads(accounts)
+
+	if not accounts:
+		return []
+
+	company_currency = frappe.get_cached_value("Company", company, "default_currency")
+
+	for account in accounts:
+		account["company_currency"] = company_currency
+		account["balance"] = flt(get_balance_on(account["value"], in_account_currency=False, company=company))
+		if account["account_currency"] and account["account_currency"] != company_currency:
+			account["balance_in_account_currency"] = flt(get_balance_on(account["value"], company=company))
+
+	return accounts
+
+
+@frappe.whitelist()
+def update_cost_center(docname, cost_center_name, cost_center_number, company, merge):
+	"""
+	Renames the document by adding the number as a prefix to the current name and updates
+	all transaction where it was present.
+	"""
+	validate_field_number("Cost Center", docname, cost_center_number, company, "cost_center_number")
+
+	if cost_center_number:
+		frappe.db.set_value("Cost Center", docname, "cost_center_number", cost_center_number.strip())
+	else:
+		frappe.db.set_value("Cost Center", docname, "cost_center_number", "")
+
+	frappe.db.set_value("Cost Center", docname, "cost_center_name", cost_center_name.strip())
+
+	new_name = get_autoname_with_number(cost_center_number, cost_center_name, company)
+	if docname != new_name:
+		frappe.rename_doc("Cost Center", docname, new_name, force=1, merge=merge)
+		return new_name
+
+
+@frappe.whitelist()
+def get_coa(doctype, parent, is_root=None, chart=None):
+	from erpnext.accounts.doctype.account.chart_of_accounts.chart_of_accounts import (
+		build_tree_from_json,
+	)
+
+	# add chart to flags to retrieve when called from expand all function
+	chart = chart if chart else frappe.flags.chart
+	frappe.flags.chart = chart
+
+	parent = None if parent == _("All Accounts") else parent
+	accounts = build_tree_from_json(chart)  # returns alist of dict in a tree render-able form
+
+	# filter out to show data for the selected node only
+	accounts = [d for d in accounts if d["parent_account"] == parent]
+
+	return accounts
+
+
+def get_fiscal_years(
+	transaction_date=None,
+	fiscal_year=None,
+	label="Date",
+	verbose=1,
+	company=None,
+	as_dict=False,
+	boolean=None,
+	raise_on_missing=True,
+):
+	if transaction_date:
+		transaction_date = getdate(transaction_date)
+	# backwards compat
+	if boolean is not None:
+		raise_on_missing = not boolean
+
+	all_fiscal_years = _get_fiscal_years(company=company)
+
+	# No restricting selectors
+	if not transaction_date and not fiscal_year:
+		return all_fiscal_years
+
+	for fy in all_fiscal_years:
+		if (fiscal_year and fy.name == fiscal_year) or (
+			transaction_date
+			and getdate(fy.year_start_date) <= transaction_date
+			and getdate(fy.year_end_date) >= transaction_date
+		):
+			if as_dict:
+				return (fy,)
+			else:
+				return ((fy.name, fy.year_start_date, fy.year_end_date),)
+
+	# No match for restricting selectors
+	if raise_on_missing:
+		error_msg = _("""{0} {1} is not in any active Fiscal Year""").format(
+			_(label), formatdate(transaction_date)
+		)
+		if company:
+			error_msg = _("""{0} for {1}""").format(error_msg, frappe.bold(company))
+
+		if verbose == 1:
+			frappe.msgprint(error_msg)
+
+		raise FiscalYearError(error_msg)
+	return []
+
+
+def _get_fiscal_years(company=None):
+	fiscal_years = frappe.cache().hget("fiscal_years", company) or []
+
+	if not fiscal_years:
+		# if year start date is 2012-04-01, year end date should be 2013-03-31 (hence subdate)
+		FY = DocType("Fiscal Year")
+
+		query = (
+			frappe.qb.from_(FY).select(FY.name, FY.year_start_date, FY.year_end_date).where(FY.disabled == 0)
+		)
+
+		if company:
+			FYC = DocType("Fiscal Year Company")
+			query = query.where(
+				ExistsCriterion(frappe.qb.from_(FYC).select(FYC.name).where(FYC.parent == FY.name)).negate()
+				| ExistsCriterion(
+					frappe.qb.from_(FYC)
+					.select(FYC.company)
+					.where(FYC.parent == FY.name)
+					.where(FYC.company == company)
+				)
+			)
+
+		query = query.orderby(FY.year_start_date, order=Order.desc)
+		fiscal_years = query.run(as_dict=True)
+
+		frappe.cache().hset("fiscal_years", company, fiscal_years)
+	return fiscal_years
+
+
+def validate_fiscal_year(date, fiscal_year, company, label="Date", doc=None):
+	years = [f[0] for f in get_fiscal_years(date, label=_(label), company=company)]
+	if fiscal_year not in years:
+		if doc:
+			doc.fiscal_year = years[0]
+		else:
+			throw(_("{0} '{1}' not in Fiscal Year {2}").format(_(label), formatdate(date), fiscal_year))
+
+
 def get_count_on(account, fieldname, date):
 	cond = ["is_cancelled=0"]
 	if date:
@@ -398,64 +565,6 @@ def get_count_on(account, fieldname, date):
 						count += 1
 
 		return count
-
-
-@frappe.whitelist()
-def add_ac(args=None):
-	from frappe.desk.treeview import make_tree_args
-
-	if not args:
-		args = frappe.local.form_dict
-
-	args.doctype = "Account"
-	args = make_tree_args(**args)
-
-	ac = frappe.new_doc("Account")
-
-	if args.get("ignore_permissions"):
-		ac.flags.ignore_permissions = True
-		args.pop("ignore_permissions")
-
-	ac.update(args)
-
-	if not ac.parent_account:
-		ac.parent_account = args.get("parent")
-
-	ac.old_parent = ""
-	ac.freeze_account = "No"
-	if cint(ac.get("is_root")):
-		ac.parent_account = None
-		ac.flags.ignore_mandatory = True
-
-	ac.insert()
-
-	return ac.name
-
-
-@frappe.whitelist()
-def add_cc(args=None):
-	from frappe.desk.treeview import make_tree_args
-
-	if not args:
-		args = frappe.local.form_dict
-
-	args.doctype = "Cost Center"
-	args = make_tree_args(**args)
-
-	if args.parent_cost_center == args.company:
-		args.parent_cost_center = "{} - {}".format(
-			args.parent_cost_center, frappe.get_cached_value("Company", args.company, "abbr")
-		)
-
-	cc = frappe.new_doc("Cost Center")
-	cc.update(args)
-
-	if not cc.parent_cost_center:
-		cc.parent_cost_center = args.get("parent")
-
-	cc.old_parent = ""
-	cc.insert()
-	return cc.name
 
 
 def _build_dimensions_dict_for_exc_gain_loss(
@@ -1101,20 +1210,6 @@ def remove_ref_doc_link_from_pe(
 	frappe.msgprint(_("Payment Entries {0} are un-linked").format("\n".join(linked_pe)))
 
 
-@frappe.whitelist()
-def get_company_default(company, fieldname, ignore_validation=False):
-	value = frappe.get_cached_value("Company", company, fieldname)
-
-	if not ignore_validation and not value:
-		throw(
-			_("Please set default {0} in Company {1}").format(
-				frappe.get_meta("Company").get_label(fieldname), company
-			)
-		)
-
-	return value
-
-
 def fix_total_debit_credit():
 	vouchers = frappe.db.sql(
 		"""select voucher_type, voucher_no,
@@ -1257,61 +1352,6 @@ def get_account_name(account_type=None, root_type=None, is_group=None, account_c
 	)
 
 
-@frappe.whitelist()
-def get_companies():
-	"""get a list of companies based on permission"""
-	return [d.name for d in frappe.get_list("Company", fields=["name"], order_by="name")]
-
-
-@frappe.whitelist()
-def get_children(doctype, parent, company, is_root=False, include_disabled=False):
-	if isinstance(include_disabled, str):
-		include_disabled = loads(include_disabled)
-	from erpnext.accounts.report.financial_statements import sort_accounts
-
-	parent_fieldname = "parent_" + doctype.lower().replace(" ", "_")
-	fields = ["name as value", "is_group as expandable"]
-	filters = [["docstatus", "<", 2]]
-	if frappe.db.has_column(doctype, "disabled") and not include_disabled:
-		filters.append(["disabled", "=", False])
-
-	filters.append([f'ifnull(`{parent_fieldname}`,"")', "=", "" if is_root else parent])
-
-	if is_root:
-		fields += ["root_type", "report_type", "account_currency"] if doctype == "Account" else []
-		filters.append(["company", "=", company])
-
-	else:
-		fields += ["root_type", "account_currency"] if doctype == "Account" else []
-		fields += [parent_fieldname + " as parent"]
-
-	acc = frappe.get_list(doctype, fields=fields, filters=filters)
-
-	if doctype == "Account":
-		sort_accounts(acc, is_root, key="value")
-
-	return acc
-
-
-@frappe.whitelist()
-def get_account_balances(accounts, company):
-	if isinstance(accounts, str):
-		accounts = loads(accounts)
-
-	if not accounts:
-		return []
-
-	company_currency = frappe.get_cached_value("Company", company, "default_currency")
-
-	for account in accounts:
-		account["company_currency"] = company_currency
-		account["balance"] = flt(get_balance_on(account["value"], in_account_currency=False, company=company))
-		if account["account_currency"] and account["account_currency"] != company_currency:
-			account["balance_in_account_currency"] = flt(get_balance_on(account["value"], company=company))
-
-	return accounts
-
-
 def create_payment_gateway_account(gateway, payment_channel="Email", company=None):
 	from erpnext.setup.setup_wizard.operations.install_fixtures import create_bank_account
 
@@ -1370,27 +1410,6 @@ def create_payment_gateway_account(gateway, payment_channel="Email", company=Non
 		pass
 
 
-@frappe.whitelist()
-def update_cost_center(docname, cost_center_name, cost_center_number, company, merge):
-	"""
-	Renames the document by adding the number as a prefix to the current name and updates
-	all transaction where it was present.
-	"""
-	validate_field_number("Cost Center", docname, cost_center_number, company, "cost_center_number")
-
-	if cost_center_number:
-		frappe.db.set_value("Cost Center", docname, "cost_center_number", cost_center_number.strip())
-	else:
-		frappe.db.set_value("Cost Center", docname, "cost_center_number", "")
-
-	frappe.db.set_value("Cost Center", docname, "cost_center_name", cost_center_name.strip())
-
-	new_name = get_autoname_with_number(cost_center_number, cost_center_name, company)
-	if docname != new_name:
-		frappe.rename_doc("Cost Center", docname, new_name, force=1, merge=merge)
-		return new_name
-
-
 def validate_field_number(doctype_name, docname, number_value, company, field_name):
 	"""Validate if the number entered isn't already assigned to some other document."""
 	if number_value:
@@ -1436,25 +1455,6 @@ def parse_naming_series_variable(doc, variable):
 			company = frappe.db.get_default("company")
 
 		return frappe.db.get_value("Company", company, "abbr") if company else ""
-
-
-@frappe.whitelist()
-def get_coa(doctype, parent, is_root=None, chart=None):
-	from erpnext.accounts.doctype.account.chart_of_accounts.chart_of_accounts import (
-		build_tree_from_json,
-	)
-
-	# add chart to flags to retrieve when called from expand all function
-	chart = chart if chart else frappe.flags.chart
-	frappe.flags.chart = chart
-
-	parent = None if parent == _("All Accounts") else parent
-	accounts = build_tree_from_json(chart)  # returns alist of dict in a tree render-able form
-
-	# filter out to show data for the selected node only
-	accounts = [d for d in accounts if d["parent_account"] == parent]
-
-	return accounts
 
 
 def update_gl_entries_after(
