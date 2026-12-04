@@ -2,9 +2,9 @@
 # Cura is released under the terms of the LGPLv3 or higher.
 
 import os
-
-from PyQt6.QtCore import QRect, pyqtSignal
 from typing import Optional, List, Tuple, Dict
+from PyQt6.QtCore import QRect, pyqtSignal
+from typing import Optional, Dict
 
 from PyQt6.QtGui import QImage, QUndoStack
 
