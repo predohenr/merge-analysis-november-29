@@ -563,6 +563,103 @@ class JobCard(Document):
 
 		return time_slot
 
+	@frappe.whitelist()
+	def get_required_items(self):
+		frappe.has_permission("Job Card", "write", doc=self, throw=True)
+
+		if not self.get("work_order"):
+			return
+
+		doc = frappe.get_doc("Work Order", self.get("work_order"))
+		if not doc.track_semi_finished_goods and (
+			doc.transfer_material_against == "Work Order" or doc.skip_transfer
+		):
+			return
+
+		for d in doc.required_items:
+			self.append_required_item(doc, d)
+
+	@frappe.whitelist()
+	def pause_job(self, **kwargs):
+		frappe.has_permission("Job Card", "write", doc=self, throw=True)
+
+		self.validate_docstatus()
+
+		if isinstance(kwargs, dict):
+			kwargs = frappe._dict(kwargs)
+
+		self.db_set("is_paused", 1)
+		self.add_time_logs(to_time=kwargs.end_time, completed_qty=0.0, employees=self.employee)
+
+	@frappe.whitelist()
+	def resume_job(self, **kwargs):
+		frappe.has_permission("Job Card", "write", doc=self, throw=True)
+
+		self.validate_docstatus()
+
+		if isinstance(kwargs, dict):
+			kwargs = frappe._dict(kwargs)
+
+		self.db_set("is_paused", 0)
+		self.add_time_logs(
+			from_time=kwargs.start_time,
+			employees=self.employee,
+			completed_qty=0.0,
+		)
+
+	@frappe.whitelist()
+	def start_timer(self, **kwargs):
+		frappe.has_permission("Job Card", "write", doc=self, throw=True)
+
+		self.validate_docstatus()
+
+		if isinstance(kwargs, dict):
+			kwargs = frappe._dict(kwargs)
+
+		if isinstance(kwargs.employees, str):
+			kwargs.employees = [{"employee": kwargs.employees}]
+
+		if kwargs.start_time:
+			self.add_time_logs(from_time=kwargs.start_time, employees=kwargs.employees)
+
+	@frappe.whitelist()
+	def complete_job_card(self, **kwargs):
+		frappe.has_permission("Job Card", "write", doc=self, throw=True)
+
+		self.validate_docstatus()
+
+		if isinstance(kwargs, dict):
+			kwargs = frappe._dict(kwargs)
+
+		self.validate_complete_job_card_qty(kwargs)
+
+		self.pending_qty = flt(kwargs.pending_qty)
+		self.process_loss_qty = flt(kwargs.process_loss_qty)
+
+		self.add_completion_time_logs(kwargs)
+
+		if kwargs.auto_submit:
+			self.auto_submit_job_card(kwargs.auto_submit)
+
+	@frappe.whitelist()
+	def make_stock_entry_for_semi_fg_item(self, auto_submit: bool = False):
+		frappe.has_permission("Job Card", "write", doc=self, throw=True)
+		frappe.has_permission("Stock Entry", "create", throw=True)
+
+		ste = self.build_manufacture_stock_entry()
+		self.populate_manufacture_stock_entry(ste)
+
+		if auto_submit:
+			ste.stock_entry.submit()
+		else:
+			ste.stock_entry.save()
+
+		frappe.msgprint(
+			_("Stock Entry {0} has created").format(get_link_to_form("Stock Entry", ste.stock_entry.name))
+		)
+
+		return ste.stock_entry.as_dict()
+
 	def schedule_time_logs(self, row):
 		row.remaining_time_in_mins = row.time_in_mins
 		while row.remaining_time_in_mins > 0:
@@ -782,22 +879,6 @@ class JobCard(Document):
 				"time_in_mins": time_diff_in_minutes(row.planned_end_time, row.planned_start_time),
 			},
 		)
-
-	@frappe.whitelist()
-	def get_required_items(self):
-		frappe.has_permission("Job Card", "write", doc=self, throw=True)
-
-		if not self.get("work_order"):
-			return
-
-		doc = frappe.get_doc("Work Order", self.get("work_order"))
-		if not doc.track_semi_finished_goods and (
-			doc.transfer_material_against == "Work Order" or doc.skip_transfer
-		):
-			return
-
-		for d in doc.required_items:
-			self.append_required_item(doc, d)
 
 	def append_required_item(self, doc, d):
 		if not doc.track_semi_finished_goods and not d.operation and not d.operation_row_id:
@@ -1337,34 +1418,6 @@ class JobCard(Document):
 				OperationMismatchError,
 			)
 
-	@frappe.whitelist()
-	def pause_job(self, **kwargs):
-		frappe.has_permission("Job Card", "write", doc=self, throw=True)
-
-		self.validate_docstatus()
-
-		if isinstance(kwargs, dict):
-			kwargs = frappe._dict(kwargs)
-
-		self.db_set("is_paused", 1)
-		self.add_time_logs(to_time=kwargs.end_time, completed_qty=0.0, employees=self.employee)
-
-	@frappe.whitelist()
-	def resume_job(self, **kwargs):
-		frappe.has_permission("Job Card", "write", doc=self, throw=True)
-
-		self.validate_docstatus()
-
-		if isinstance(kwargs, dict):
-			kwargs = frappe._dict(kwargs)
-
-		self.db_set("is_paused", 0)
-		self.add_time_logs(
-			from_time=kwargs.start_time,
-			employees=self.employee,
-			completed_qty=0.0,
-		)
-
 	def validate_sequence_id(self):
 		if self.is_new() or self.is_corrective_job_card:
 			return
@@ -1528,40 +1581,6 @@ class JobCard(Document):
 			frappe.db.set_value("Workstation", self.workstation, "status", status_map.get(row.status))
 			return
 
-	@frappe.whitelist()
-	def start_timer(self, **kwargs):
-		frappe.has_permission("Job Card", "write", doc=self, throw=True)
-
-		self.validate_docstatus()
-
-		if isinstance(kwargs, dict):
-			kwargs = frappe._dict(kwargs)
-
-		if isinstance(kwargs.employees, str):
-			kwargs.employees = [{"employee": kwargs.employees}]
-
-		if kwargs.start_time:
-			self.add_time_logs(from_time=kwargs.start_time, employees=kwargs.employees)
-
-	@frappe.whitelist()
-	def complete_job_card(self, **kwargs):
-		frappe.has_permission("Job Card", "write", doc=self, throw=True)
-
-		self.validate_docstatus()
-
-		if isinstance(kwargs, dict):
-			kwargs = frappe._dict(kwargs)
-
-		self.validate_complete_job_card_qty(kwargs)
-
-		self.pending_qty = flt(kwargs.pending_qty)
-		self.process_loss_qty = flt(kwargs.process_loss_qty)
-
-		self.add_completion_time_logs(kwargs)
-
-		if kwargs.auto_submit:
-			self.auto_submit_job_card(kwargs.auto_submit)
-
 	def validate_docstatus(self):
 		if self.docstatus == 2:
 			frappe.throw(_("Cancelled Job Card cannot be processed."))
@@ -1602,25 +1621,6 @@ class JobCard(Document):
 
 		self.make_stock_entry_for_semi_fg_item(auto_submit)
 		frappe.msgprint(_("Job Card {0} has been completed").format(get_link_to_form("Job Card", self.name)))
-
-	@frappe.whitelist()
-	def make_stock_entry_for_semi_fg_item(self, auto_submit: bool = False):
-		frappe.has_permission("Job Card", "write", doc=self, throw=True)
-		frappe.has_permission("Stock Entry", "create", throw=True)
-
-		ste = self.build_manufacture_stock_entry()
-		self.populate_manufacture_stock_entry(ste)
-
-		if auto_submit:
-			ste.stock_entry.submit()
-		else:
-			ste.stock_entry.save()
-
-		frappe.msgprint(
-			_("Stock Entry {0} has created").format(get_link_to_form("Stock Entry", ste.stock_entry.name))
-		)
-
-		return ste.stock_entry.as_dict()
 
 	def get_consumed_process_loss(self):
 		table = frappe.qb.DocType("Stock Entry")
@@ -1713,6 +1713,16 @@ def get_operations(doctype: str, txt: str, searchfield: str, start: int, page_le
 	)
 
 
+@frappe.whitelist()
+def get_job_details(start: Any, end: Any, filters: str | dict | None = None):
+	if not frappe.has_permission("Job Card", "read"):
+		frappe.throw(_("Not permitted to read Job Card"), frappe.PermissionError)
+
+	job_cards = get_job_cards_for_calendar(filters)
+
+	return [get_calendar_event(d) for d in job_cards]
+
+
 def time_diff_in_minutes(string_ed_date, string_st_date):
 	return time_diff(string_ed_date, string_st_date).total_seconds() / 60
 
@@ -1788,16 +1798,6 @@ def normalize_dict_filters(filters):
 			normalized.append((field, "=", value))
 
 	return normalized
-
-
-@frappe.whitelist()
-def get_job_details(start: Any, end: Any, filters: str | dict | None = None):
-	if not frappe.has_permission("Job Card", "read"):
-		frappe.throw(_("Not permitted to read Job Card"), frappe.PermissionError)
-
-	job_cards = get_job_cards_for_calendar(filters)
-
-	return [get_calendar_event(d) for d in job_cards]
 
 
 def get_job_cards_for_calendar(filters):
