@@ -116,6 +116,59 @@ class CuraConan(ConanFile):
             return "'x86_64'"
         return "None"
 
+    @staticmethod
+    def _is_repository_url(url):
+        # That will not work for ALL open-source projects, but should already get a large majority of them
+        return (url.startswith("https://github.com/") or url.startswith("https://gitlab.com/")) and "conan-center-index" not in url
+
+    @staticmethod
+    def _get_license_from_repository(sources_url, version, license_file_name = None):
+        if sources_url.startswith("https://github.com/Ultimaker/") and "private" in sources_url:
+            return None
+
+        git_url = sources_url
+        if git_url.endswith('/'):
+            git_url = git_url[:-1]
+        if not git_url.endswith(".git"):
+            git_url = f"{git_url}.git"
+        git_url = git_url.replace("/cgit/", "/")
+
+        tags = [f"v{version}", version]
+        files = ["LICENSE", "LICENSE.txt", "LICENSE.md", "COPYRIGHT", "COPYING", "COPYING.LIB"] if license_file_name is None else [license_file_name]
+
+        with tempfile.TemporaryDirectory() as clone_dir:
+            repo = Repo.clone_from(git_url, clone_dir, depth=1, no_checkout=True)
+
+            for tag in tags:
+                try:
+                    repo.git.fetch('--depth', '1', 'origin', 'tag', tag)
+                except GitCommandError:
+                    continue
+
+                repo.git.sparse_checkout('init', '--cone')
+                for file_name in files:
+                    repo.git.sparse_checkout('add', file_name)
+
+                try:
+                    repo.git.checkout(tag)
+                except GitCommandError:
+                    pass
+
+                for file_name in files:
+                    license_file = os.path.join(clone_dir, file_name)
+                    if os.path.exists(license_file):
+                        with open(license_file, 'r', encoding='utf8') as file:
+                            return file.read()
+
+                break
+
+    @staticmethod
+    def _run_dependency_description_job(job):
+        job_function, args = job
+        dependency = {}
+        job_function(*args, dependency)
+        return dependency
+
     def _conan_installs(self):
         self.output.info("Collecting conan installs")
         conan_installs = {}
@@ -146,11 +199,6 @@ class CuraConan(ConanFile):
             python_installs[name] = {"version": version}
 
         return python_installs
-
-    @staticmethod
-    def _is_repository_url(url):
-        # That will not work for ALL open-source projects, but should already get a large majority of them
-        return (url.startswith("https://github.com/") or url.startswith("https://gitlab.com/")) and "conan-center-index" not in url
 
     def _retrieve_pip_license(self, package, sources_url, dependency_description):
         # Download the sources to get the license file inside
@@ -260,47 +308,6 @@ class CuraConan(ConanFile):
 
         dependencies[info.get("name", package)] = dependency_description
 
-    @staticmethod
-    def _get_license_from_repository(sources_url, version, license_file_name = None):
-        if sources_url.startswith("https://github.com/Ultimaker/") and "private" in sources_url:
-            return None
-
-        git_url = sources_url
-        if git_url.endswith('/'):
-            git_url = git_url[:-1]
-        if not git_url.endswith(".git"):
-            git_url = f"{git_url}.git"
-        git_url = git_url.replace("/cgit/", "/")
-
-        tags = [f"v{version}", version]
-        files = ["LICENSE", "LICENSE.txt", "LICENSE.md", "COPYRIGHT", "COPYING", "COPYING.LIB"] if license_file_name is None else [license_file_name]
-
-        with tempfile.TemporaryDirectory() as clone_dir:
-            repo = Repo.clone_from(git_url, clone_dir, depth=1, no_checkout=True)
-
-            for tag in tags:
-                try:
-                    repo.git.fetch('--depth', '1', 'origin', 'tag', tag)
-                except GitCommandError:
-                    continue
-
-                repo.git.sparse_checkout('init', '--cone')
-                for file_name in files:
-                    repo.git.sparse_checkout('add', file_name)
-
-                try:
-                    repo.git.checkout(tag)
-                except GitCommandError:
-                    pass
-
-                for file_name in files:
-                    license_file = os.path.join(clone_dir, file_name)
-                    if os.path.exists(license_file):
-                        with open(license_file, 'r', encoding='utf8') as file:
-                            return file.read()
-
-                break
-
     def _make_conan_dependency_description(self, dependency, dependencies):
         dependency_description = {
             "summary": dependency.description,
@@ -345,13 +352,6 @@ class CuraConan(ConanFile):
             dependency_description["license_full"] = self._get_license_from_repository(sources_url, version, license_file)
 
         dependencies[dependency_name] = dependency_description
-
-    @staticmethod
-    def _run_dependency_description_job(job):
-        job_function, args = job
-        dependency = {}
-        job_function(*args, dependency)
-        return dependency
 
     def _dependencies_description(self):
         dependencies = {}
