@@ -97,6 +97,1413 @@ class TestSalesInvoice(ERPNextTestSuite):
 			pi.submit()
 		self.assertIn("Rate must be same", str(e.exception))
 
+	@ERPNextTestSuite.change_settings("Accounts Settings", {"unlink_payment_on_cancellation_of_invoice": 1})
+	def test_payment_entry_unlink_against_standalone_credit_note(self):
+		from erpnext.accounts.doctype.payment_entry.test_payment_entry import get_payment_entry
+
+		si1 = create_sales_invoice(rate=1000)
+		si2 = create_sales_invoice(rate=300)
+		si3 = create_sales_invoice(qty=-1, rate=300, is_return=1)
+
+		pe = get_payment_entry("Sales Invoice", si1.name, bank_account="_Test Bank - _TC")
+		pe.append(
+			"references",
+			{
+				"reference_doctype": "Sales Invoice",
+				"reference_name": si2.name,
+				"total_amount": si2.grand_total,
+				"outstanding_amount": si2.outstanding_amount,
+				"allocated_amount": si2.outstanding_amount,
+			},
+		)
+
+		pe.append(
+			"references",
+			{
+				"reference_doctype": "Sales Invoice",
+				"reference_name": si3.name,
+				"total_amount": si3.grand_total,
+				"outstanding_amount": si3.outstanding_amount,
+				"allocated_amount": si3.outstanding_amount,
+			},
+		)
+
+		pe.reference_no = "Test001"
+		pe.reference_date = nowdate()
+		pe.save()
+		pe.submit()
+
+		si2.load_from_db()
+		si2.cancel()
+
+		si1.load_from_db()
+		self.assertRaises(PaymentEntryUnlinkError, si1.cancel)
+
+	@ERPNextTestSuite.change_settings(
+		"Accounts Settings", {"allow_multi_currency_invoices_against_single_party_account": 1}
+	)
+	def test_sales_invoice_calculation_export_currency(self):
+		si = frappe.copy_doc(self.globalTestRecords["Sales Invoice"][2])
+		si.currency = "USD"
+		si.conversion_rate = 50
+		si.get("items")[0].rate = 1
+		si.get("items")[0].price_list_rate = 1
+		si.get("items")[1].rate = 3
+		si.get("items")[1].price_list_rate = 3
+
+		# change shipping to $2
+		si.get("taxes")[0].tax_amount = 2
+		si.insert()
+
+		expected_values = {
+			"keys": [
+				"price_list_rate",
+				"discount_percentage",
+				"rate",
+				"amount",
+				"base_price_list_rate",
+				"base_rate",
+				"base_amount",
+			],
+			"_Test Item Home Desktop 100": [1, 0, 1, 10, 50, 50, 500],
+			"_Test Item Home Desktop 200": [3, 0, 3, 15, 150, 150, 750],
+		}
+
+		# check if children are saved
+		self.assertEqual(len(si.get("items")), len(expected_values) - 1)
+
+		# check if item values are calculated
+		for d in si.get("items"):
+			for i, k in enumerate(expected_values["keys"]):
+				self.assertEqual(d.get(k), expected_values[d.item_code][i])
+
+		# check net total
+		self.assertEqual(si.total, 25)
+		self.assertEqual(si.base_total, 1250)
+		self.assertEqual(si.net_total, 25)
+		self.assertEqual(si.base_net_total, 1250)
+
+		# check tax calculation
+		expected_values = {
+			"keys": ["base_tax_amount", "base_total", "tax_amount", "total"],
+			"_Test Account Shipping Charges - _TC": [100, 1350, 2, 27],
+			"_Test Account Customs Duty - _TC": [125, 1475, 2.5, 29.5],
+			"_Test Account Excise Duty - _TC": [140, 1615, 2.8, 32.3],
+			"_Test Account Education Cess - _TC": [3, 1618, 0.06, 32.36],
+			"_Test Account S&H Education Cess - _TC": [1.5, 1619.5, 0.03, 32.39],
+			"_Test Account CST - _TC": [32.5, 1652, 0.65, 33.04],
+			"_Test Account VAT - _TC": [156.0, 1808.0, 3.12, 36.16],
+			"_Test Account Discount - _TC": [-181.0, 1627.0, -3.62, 32.54],
+		}
+
+		for d in si.get("taxes"):
+			for i, k in enumerate(expected_values["keys"]):
+				self.assertEqual(d.get(k), expected_values[d.account_head][i])
+
+		self.assertEqual(si.base_grand_total, 1627.0)
+		self.assertEqual(si.grand_total, 32.54)
+
+	@ERPNextTestSuite.change_settings("System Settings", {"number_format": "#,###", "currency_precision": 0})
+	def test_inclusive_tax_zero_decimal_currency(self):
+		"""Tax-included prices in zero-decimal currencies (e.g. JPY) must not produce
+		net + tax != gross due to double rounding of the net amount."""
+		si = create_sales_invoice(qty=1, rate=50000, do_not_save=True)
+		si.append(
+			"taxes",
+			{
+				"charge_type": "On Net Total",
+				"account_head": "_Test Account Service Tax - _TC",
+				"cost_center": "_Test Cost Center - _TC",
+				"description": "Tax 10%",
+				"rate": 10,
+				"included_in_print_rate": 1,
+			},
+		)
+		si.insert()
+
+		# With currency_precision=0 (like JPY, KRW):
+		# 50,000 / 1.10 = 45,454.545... → net rounds to 45,455
+		# Tax from unrounded net: 0.10 * 45,454.545 = 4,545.4545 → rounds to 4,545
+		# The fix ensures net + tax = gross without double rounding error
+		self.assertEqual(si.items[0].net_amount, 45455)
+		self.assertEqual(si.taxes[0].tax_amount, 4545)
+		self.assertEqual(si.grand_total, 50000)
+
+	@ERPNextTestSuite.change_settings("System Settings", {"number_format": "#,###", "currency_precision": 0})
+	def test_inclusive_tax_zero_decimal_currency_multiple_items(self):
+		"""Multiple items with tax-included prices in zero-decimal currency."""
+		si = create_sales_invoice(qty=1, rate=50000, do_not_save=True)
+		create_item("_Test Inclusive Tax Item 2")
+		si.append(
+			"items",
+			{
+				"item_code": "_Test Inclusive Tax Item 2",
+				"warehouse": "_Test Warehouse - _TC",
+				"qty": 1,
+				"rate": 30000,
+				"income_account": "Sales - _TC",
+				"expense_account": "Cost of Goods Sold - _TC",
+				"cost_center": "_Test Cost Center - _TC",
+			},
+		)
+		si.append(
+			"taxes",
+			{
+				"charge_type": "On Net Total",
+				"account_head": "_Test Account Service Tax - _TC",
+				"cost_center": "_Test Cost Center - _TC",
+				"description": "Tax 10%",
+				"rate": 10,
+				"included_in_print_rate": 1,
+			},
+		)
+		si.insert()
+
+		# With currency_precision=0:
+		# Item 1: 50,000 / 1.10 = 45,454.545 → net 45,455, tax 4,545
+		# Item 2: 30,000 / 1.10 = 27,272.727 → net 27,273, tax 2,727
+		# Per-item: net + tax = gross holds (45455+4545=50000, 27273+2727=30000)
+		# Accumulated tax rounds separately: flt(7272.72, 0) = 7273
+		# adjust_grand_total_for_inclusive_tax patches grand_total back to 80000
+		self.assertEqual(si.items[0].net_amount, 45455)
+		self.assertEqual(si.items[1].net_amount, 27273)
+		self.assertEqual(si.net_total, 72728)
+		self.assertEqual(si.taxes[0].tax_amount, 7273)
+		self.assertEqual(si.grand_total, 80000)
+
+	@ERPNextTestSuite.change_settings("System Settings", {"number_format": "#,###", "currency_precision": 0})
+	def test_inclusive_tax_zero_decimal_currency_many_items(self):
+		"""Test with 10 items (mixed 10% and 5% tax) to verify tolerance of 1 is sufficient."""
+		si = create_sales_invoice(qty=1, rate=50000, do_not_save=True)
+
+		# Add 9 more items - mix of amounts and tax rates
+		# Using similar amounts to maximize same-direction rounding
+		item_configs = [
+			("_Test Inclusive Tax Item 2", 50100, None),  # 10% (default)
+			("_Test Inclusive Tax Item 3", 50200, '{"_Test Account Service Tax - _TC": 5}'),  # 5%
+			("_Test Inclusive Tax Item 4", 50300, None),  # 10%
+			("_Test Inclusive Tax Item 5", 50400, '{"_Test Account Service Tax - _TC": 5}'),  # 5%
+			("_Test Inclusive Tax Item 6", 50500, None),  # 10%
+			("_Test Inclusive Tax Item 7", 50600, '{"_Test Account Service Tax - _TC": 5}'),  # 5%
+			("_Test Inclusive Tax Item 8", 50700, None),  # 10%
+			("_Test Inclusive Tax Item 9", 50800, None),  # 10%
+			("_Test Inclusive Tax Item 10", 50900, '{"_Test Account Service Tax - _TC": 5}'),  # 5%
+		]
+
+		for item_code, rate, item_tax_rate in item_configs:
+			create_item(item_code)
+			item_dict = {
+				"item_code": item_code,
+				"warehouse": "_Test Warehouse - _TC",
+				"qty": 1,
+				"rate": rate,
+				"income_account": "Sales - _TC",
+				"expense_account": "Cost of Goods Sold - _TC",
+				"cost_center": "_Test Cost Center - _TC",
+			}
+			if item_tax_rate:
+				item_dict["item_tax_rate"] = item_tax_rate
+			si.append("items", item_dict)
+
+		si.append(
+			"taxes",
+			{
+				"charge_type": "On Net Total",
+				"account_head": "_Test Account Service Tax - _TC",
+				"cost_center": "_Test Cost Center - _TC",
+				"description": "Tax 10%",
+				"rate": 10,
+				"included_in_print_rate": 1,
+			},
+		)
+		si.insert()
+
+		# Verify each item: net + tax = gross (within rounding tolerance)
+		total_gross = 0
+		for item in si.items:
+			total_gross += item.amount
+
+		# Grand total should match sum of gross amounts
+		# This tests that the tolerance of 1 handles mixed tax rates and similar amounts
+		self.assertEqual(si.grand_total, total_gross)
+
+	@ERPNextTestSuite.change_settings("Selling Settings", {"allow_multiple_items": True})
+	def test_tax_calculation_with_multiple_items(self):
+		si = create_sales_invoice(qty=84, rate=4.6, do_not_save=True)
+		item_row = si.get("items")[0]
+		for qty in (54, 288, 144, 430):
+			item_row_copy = copy.deepcopy(item_row)
+			item_row_copy.qty = qty
+			si.append("items", item_row_copy)
+
+		si.append(
+			"taxes",
+			{
+				"account_head": "_Test Account VAT - _TC",
+				"charge_type": "On Net Total",
+				"cost_center": "_Test Cost Center - _TC",
+				"description": "VAT",
+				"doctype": "Sales Taxes and Charges",
+				"rate": 19,
+			},
+		)
+		si.insert()
+
+		self.assertEqual(si.net_total, 4600)
+
+		self.assertEqual(si.get("taxes")[0].tax_amount, 874.0)
+		self.assertEqual(si.get("taxes")[0].total, 5474.0)
+
+		self.assertEqual(si.grand_total, 5474.0)
+
+	@ERPNextTestSuite.change_settings("Selling Settings", {"allow_multiple_items": True})
+	def test_tax_calculation_with_item_tax_template(self):
+		si = create_sales_invoice(qty=84, rate=4.6, do_not_save=True)
+		item_row = si.get("items")[0]
+
+		add_items = [
+			(54, "_Test Account Excise Duty @ 12 - _TC"),
+			(288, "_Test Account Excise Duty @ 15 - _TC"),
+			(144, "_Test Account Excise Duty @ 20 - _TC"),
+			(430, "_Test Item Tax Template 1 - _TC"),
+		]
+		for qty, item_tax_template in add_items:
+			item_row_copy = copy.deepcopy(item_row)
+			item_row_copy.qty = qty
+			item_row_copy.item_tax_template = item_tax_template
+			si.append("items", item_row_copy)
+
+		si.append(
+			"taxes",
+			{
+				"account_head": "_Test Account Excise Duty - _TC",
+				"charge_type": "On Net Total",
+				"cost_center": "_Test Cost Center - _TC",
+				"description": "Excise Duty",
+				"doctype": "Sales Taxes and Charges",
+				"rate": 11,
+			},
+		)
+		si.append(
+			"taxes",
+			{
+				"account_head": "_Test Account Education Cess - _TC",
+				"charge_type": "On Net Total",
+				"cost_center": "_Test Cost Center - _TC",
+				"description": "Education Cess",
+				"doctype": "Sales Taxes and Charges",
+				"rate": 0,
+			},
+		)
+		si.append(
+			"taxes",
+			{
+				"account_head": "_Test Account S&H Education Cess - _TC",
+				"charge_type": "On Net Total",
+				"cost_center": "_Test Cost Center - _TC",
+				"description": "S&H Education Cess",
+				"doctype": "Sales Taxes and Charges",
+				"rate": 3,
+			},
+		)
+		si.insert()
+
+		self.assertEqual(si.net_total, 4600)
+
+		self.assertEqual(si.get("taxes")[0].tax_amount, 502.41)
+		self.assertEqual(si.get("taxes")[0].total, 5102.41)
+
+		self.assertEqual(si.get("taxes")[1].tax_amount, 197.80)
+		self.assertEqual(si.get("taxes")[1].total, 5300.21)
+
+		self.assertEqual(si.get("taxes")[2].tax_amount, 375.36)
+		self.assertEqual(si.get("taxes")[2].total, 5675.57)
+
+		self.assertEqual(si.grand_total, 5675.57)
+		self.assertEqual(si.rounding_adjustment, 0.43)
+		self.assertEqual(si.rounded_total, 5676.0)
+
+	@ERPNextTestSuite.change_settings("Selling Settings", {"allow_multiple_items": True})
+	def test_tax_calculation_with_multiple_items_and_discount(self):
+		si = create_sales_invoice(qty=1, rate=75, do_not_save=True)
+		item_row = si.get("items")[0]
+		for rate in (500, 200, 100, 50, 50):
+			item_row_copy = copy.deepcopy(item_row)
+			item_row_copy.price_list_rate = rate
+			item_row_copy.rate = rate
+			si.append("items", item_row_copy)
+
+		si.apply_discount_on = "Net Total"
+		si.discount_amount = 75.0
+
+		si.append(
+			"taxes",
+			{
+				"account_head": "_Test Account VAT - _TC",
+				"charge_type": "On Net Total",
+				"cost_center": "_Test Cost Center - _TC",
+				"description": "VAT",
+				"doctype": "Sales Taxes and Charges",
+				"rate": 24,
+			},
+		)
+		si.insert()
+
+		self.assertEqual(si.total, 975)
+		self.assertEqual(si.net_total, 900)
+
+		self.assertEqual(si.get("taxes")[0].tax_amount, 216.0)
+		self.assertEqual(si.get("taxes")[0].total, 1116.0)
+
+		self.assertEqual(si.grand_total, 1116.0)
+
+	@ERPNextTestSuite.change_settings(
+		"Accounts Settings", {"allow_multi_currency_invoices_against_single_party_account": 1}
+	)
+	def test_sales_invoice_calculation_export_currency_with_tax_inclusive_price(self):
+		# prepare
+		si = frappe.copy_doc(self.globalTestRecords["Sales Invoice"][3])
+		si.currency = "USD"
+		si.conversion_rate = 50
+		si.get("items")[0].price_list_rate = 55.56
+		si.get("items")[0].discount_percentage = 10
+		si.get("items")[1].price_list_rate = 187.5
+		si.get("items")[1].discount_percentage = 20
+
+		# change shipping to $2
+		si.get("taxes")[6].tax_amount = 2
+
+		si.insert()
+
+		expected_values = [
+			{
+				"item_code": "_Test Item Home Desktop 100",
+				"price_list_rate": 55.56,
+				"discount_percentage": 10,
+				"rate": 50,
+				"amount": 500,
+				"base_price_list_rate": 2778,
+				"base_rate": 2500,
+				"base_amount": 25000,
+				"net_rate": 40,
+				"net_amount": 399.98,
+				"base_net_rate": 2000,
+				"base_net_amount": 19999,
+			},
+			{
+				"item_code": "_Test Item Home Desktop 200",
+				"price_list_rate": 187.5,
+				"discount_percentage": 20,
+				"rate": 150,
+				"amount": 750,
+				"base_price_list_rate": 9375,
+				"base_rate": 7500,
+				"base_amount": 37500,
+				"net_rate": 118.01,
+				"net_amount": 590.05,
+				"base_net_rate": 5900.5,
+				"base_net_amount": 29502.5,
+			},
+		]
+
+		# check if children are saved
+		self.assertEqual(len(si.get("items")), len(expected_values))
+
+		# check if item values are calculated
+		for i, d in enumerate(si.get("items")):
+			for key, val in expected_values[i].items():
+				self.assertEqual(d.get(key), val)
+
+		# check net total
+		self.assertEqual(si.base_net_total, 49501.5)
+		self.assertEqual(si.net_total, 990.03)
+		self.assertEqual(si.total, 1250)
+
+		# check tax calculation
+		expected_values = {
+			"keys": ["base_tax_amount", "base_total", "tax_amount", "total"],
+			"_Test Account Excise Duty - _TC": [5540.0, 55041.5, 110.80, 1100.83],
+			"_Test Account Education Cess - _TC": [111, 55152.5, 2.22, 1103.05],
+			"_Test Account S&H Education Cess - _TC": [55.5, 55208.0, 1.11, 1104.16],
+			"_Test Account CST - _TC": [1104, 56312.0, 22.08, 1126.24],
+			"_Test Account VAT - _TC": [6187.5, 62499.5, 123.75, 1249.99],
+			"_Test Account Customs Duty - _TC": [4950.0, 67449.5, 99.0, 1348.99],
+			"_Test Account Shipping Charges - _TC": [100, 67549.5, 2, 1350.99],
+			"_Test Account Discount - _TC": [-6755, 60794.5, -135.10, 1215.89],
+		}
+
+		for d in si.get("taxes"):
+			for i, k in enumerate(expected_values["keys"]):
+				self.assertEqual(d.get(k), expected_values[d.account_head][i])
+
+		self.assertEqual(si.base_grand_total, 60795)
+		self.assertEqual(si.grand_total, 1215.90)
+		# no rounding adjustment as the Smallest Currency Fraction Value of USD is 0.01
+		if frappe.db.get_value("Currency", "USD", "smallest_currency_fraction_value") < 0.01:
+			self.assertEqual(si.rounding_adjustment, 0.10)
+			self.assertEqual(si.base_rounding_adjustment, 5.0)
+		else:
+			self.assertEqual(si.rounding_adjustment, 0.0)
+			self.assertEqual(si.base_rounding_adjustment, 0.0)
+
+	@ERPNextTestSuite.change_settings(
+		"Accounts Settings",
+		{"add_taxes_from_item_tax_template": 0, "add_taxes_from_taxes_and_charges_template": 0},
+	)
+	def test_rounded_total_with_cash_discount(self):
+		si = frappe.copy_doc(self.globalTestRecords["Sales Invoice"][2])
+
+		item = copy.deepcopy(si.get("items")[0])
+		item.update(
+			{
+				"qty": 1,
+				"rate": 14960.66,
+			}
+		)
+
+		si.set("items", [item])
+		si.set("taxes", [])
+		si.apply_discount_on = "Grand Total"
+		si.is_cash_or_non_trade_discount = 1
+		si.discount_amount = 1
+		si.insert()
+
+		self.assertEqual(si.grand_total, 14959.66)
+		self.assertEqual(si.rounded_total, 14960)
+		self.assertEqual(si.rounding_adjustment, 0.34)
+
+	@ERPNextTestSuite.change_settings("Accounts Settings", {"unlink_payment_on_cancellation_of_invoice": 1})
+	def test_sales_invoice_with_advance(self):
+		jv = frappe.copy_doc(self.globalTestRecords["Journal Entry"][0])
+		jv.insert()
+		jv.submit()
+
+		si = frappe.copy_doc(self.globalTestRecords["Sales Invoice"][0])
+		si.allocate_advances_automatically = 0
+		si.append(
+			"advances",
+			{
+				"doctype": "Sales Invoice Advance",
+				"reference_type": "Journal Entry",
+				"reference_name": jv.name,
+				"reference_row": jv.get("accounts")[0].name,
+				"advance_amount": 400,
+				"allocated_amount": 300,
+				"remarks": jv.remark,
+			},
+		)
+		si.insert()
+		si.submit()
+		si.load_from_db()
+
+		self.assertTrue(
+			frappe.db.sql(
+				"""select name from `tabJournal Entry Account`
+			where reference_name=%s""",
+				si.name,
+			)
+		)
+
+		self.assertTrue(
+			frappe.db.sql(
+				"""select name from `tabJournal Entry Account`
+			where reference_name=%s and credit_in_account_currency=300""",
+				si.name,
+			)
+		)
+
+		self.assertEqual(si.outstanding_amount, 262.0)
+
+		si.cancel()
+
+	@ERPNextTestSuite.change_settings("Selling Settings", {"sales_update_frequency": "Each Transaction"})
+	def test_company_monthly_sales(self):
+		from erpnext.setup.doctype.company.company import update_company_current_month_sales
+
+		company = "_Test Company"
+
+		update_company_current_month_sales(company)
+		existing_current_month_sales = frappe.db.get_value("Company", company, "total_monthly_sales")
+
+		si = create_sales_invoice()
+		current_month_sales = frappe.db.get_value("Company", company, "total_monthly_sales")
+		self.assertEqual(current_month_sales, existing_current_month_sales + si.base_grand_total)
+
+		si.cancel()
+		current_month_sales = frappe.db.get_value("Company", company, "total_monthly_sales")
+		self.assertEqual(current_month_sales, existing_current_month_sales)
+
+	@ERPNextTestSuite.change_settings("Selling Settings", {"allow_multiple_items": True})
+	def test_rounding_adjustment_2(self):
+		si = create_sales_invoice(rate=400, do_not_save=True)
+		for rate in [400.25, 600.30, 100.65]:
+			si.append(
+				"items",
+				{
+					"item_code": "_Test Item",
+					"warehouse": "_Test Warehouse - _TC",
+					"qty": 1,
+					"rate": rate,
+					"income_account": "Sales - _TC",
+					"cost_center": "_Test Cost Center - _TC",
+				},
+			)
+		for tax_account in ["_Test Account VAT - _TC", "_Test Account Service Tax - _TC"]:
+			si.append(
+				"taxes",
+				{
+					"charge_type": "On Net Total",
+					"account_head": tax_account,
+					"description": tax_account,
+					"rate": 9,
+					"cost_center": "_Test Cost Center - _TC",
+					"included_in_print_rate": 1,
+				},
+			)
+		si.save()
+		si.submit()
+		self.assertEqual(si.net_total, si.base_net_total)
+		self.assertEqual(si.net_total, 1272.20)
+		self.assertEqual(si.grand_total, 1501.20)
+		self.assertEqual(si.total_taxes_and_charges, 229)
+		self.assertEqual(si.rounding_adjustment, -0.20)
+
+		round_off_account = frappe.get_cached_value("Company", "_Test Company", "round_off_account")
+		expected_values = {
+			"_Test Account Service Tax - _TC": [0.0, 114.50],
+			"_Test Account VAT - _TC": [0.0, 114.50],
+			si.debit_to: [1501, 0.0],
+			round_off_account: [0.20, 0.0],
+			"Sales - _TC": [0.0, 1272.20],
+		}
+
+		gl_entries = frappe.db.sql(
+			"""select account, sum(debit) as debit, sum(credit) as credit
+			from `tabGL Entry` where voucher_type='Sales Invoice' and voucher_no=%s
+			group by account
+			order by account asc""",
+			si.name,
+			as_dict=1,
+		)
+
+		for gle in gl_entries:
+			expected_account_values = expected_values[gle.account]
+			self.assertEqual(expected_account_values[0], gle.debit)
+			self.assertEqual(expected_account_values[1], gle.credit)
+
+	@ERPNextTestSuite.change_settings("Selling Settings", {"allow_multiple_items": True})
+	def test_rounding_adjustment_3(self):
+		si = create_sales_invoice(do_not_save=True)
+		si.items = []
+		for d in [(1122, 2), (1122.01, 1), (1122.01, 1)]:
+			si.append(
+				"items",
+				{
+					"item_code": "_Test Item",
+					"gst_hsn_code": "999800",
+					"warehouse": "_Test Warehouse - _TC",
+					"qty": d[1],
+					"rate": d[0],
+					"income_account": "Sales - _TC",
+					"cost_center": "_Test Cost Center - _TC",
+				},
+			)
+		for tax_account in ["_Test Account VAT - _TC", "_Test Account Service Tax - _TC"]:
+			si.append(
+				"taxes",
+				{
+					"charge_type": "On Net Total",
+					"account_head": tax_account,
+					"description": tax_account,
+					"rate": 6,
+					"cost_center": "_Test Cost Center - _TC",
+					"included_in_print_rate": 1,
+				},
+			)
+
+		si.cost_center = "_Test Cost Center 2 - _TC"
+		si.location = "Block 1"
+
+		si.save()
+		si.submit()
+		self.assertEqual(si.net_total, si.base_net_total)
+		self.assertEqual(si.net_total, 4007.15)
+		self.assertEqual(si.grand_total, 4488.02)
+		self.assertEqual(si.total_taxes_and_charges, 480.86)
+		self.assertEqual(si.rounding_adjustment, -0.02)
+
+		round_off_account = frappe.get_cached_value("Company", "_Test Company", "round_off_account")
+		expected_values = dict(
+			(d[0], d)
+			for d in [
+				[si.debit_to, 4488.0, 0.0],
+				["_Test Account Service Tax - _TC", 0.0, 240.43],
+				["_Test Account VAT - _TC", 0.0, 240.43],
+				["Sales - _TC", 0.0, 4007.15],
+				[round_off_account, 0.01, 0.0],
+			]
+		)
+
+		gl_entries = frappe.db.sql(
+			"""select account, sum(debit) as debit, sum(credit) as credit
+			from `tabGL Entry` where voucher_type='Sales Invoice' and voucher_no=%s
+			group by account
+			order by account asc""",
+			si.name,
+			as_dict=1,
+		)
+
+		debit_credit_diff = 0
+		for gle in gl_entries:
+			self.assertEqual(expected_values[gle.account][0], gle.account)
+			self.assertEqual(expected_values[gle.account][1], gle.debit)
+			self.assertEqual(expected_values[gle.account][2], gle.credit)
+			debit_credit_diff += gle.debit - gle.credit
+
+		self.assertEqual(debit_credit_diff, 0)
+
+		round_off_gle = frappe.db.get_value(
+			"GL Entry",
+			{"voucher_type": "Sales Invoice", "voucher_no": si.name, "account": "Round Off - _TC"},
+			["cost_center", "location"],
+			as_dict=1,
+		)
+
+		if round_off_gle:
+			self.assertEqual(round_off_gle.cost_center, "_Test Cost Center 2 - _TC")
+			self.assertEqual(round_off_gle.location, "Block 1")
+
+	@ERPNextTestSuite.change_settings(
+		"Accounts Settings",
+		{"book_deferred_entries_based_on": "Days", "book_deferred_entries_via_journal_entry": 0},
+	)
+	def test_deferred_revenue(self):
+		deferred_account = create_account(
+			account_name="Deferred Revenue",
+			parent_account="Current Liabilities - _TC",
+			company="_Test Company",
+		)
+
+		item = create_item("_Test Item for Deferred Accounting")
+		item.enable_deferred_revenue = 1
+		item.item_defaults[0].deferred_revenue_account = deferred_account
+		item.no_of_months = 12
+		item.save()
+
+		si = create_sales_invoice(item=item.name, posting_date="2019-01-10", do_not_submit=True)
+		si.items[0].enable_deferred_revenue = 1
+		si.items[0].service_start_date = "2019-01-10"
+		si.items[0].service_end_date = "2019-03-15"
+		si.items[0].deferred_revenue_account = deferred_account
+		si.save()
+		si.submit()
+
+		pda1 = frappe.get_doc(
+			doctype="Process Deferred Accounting",
+			posting_date=nowdate(),
+			start_date="2019-01-01",
+			end_date="2019-03-31",
+			type="Income",
+			company="_Test Company",
+		)
+
+		pda1.insert()
+		pda1.submit()
+
+		expected_gle = [
+			[deferred_account, 33.85, 0.0, "2019-01-31"],
+			["Sales - _TC", 0.0, 33.85, "2019-01-31"],
+			[deferred_account, 43.08, 0.0, "2019-02-28"],
+			["Sales - _TC", 0.0, 43.08, "2019-02-28"],
+			[deferred_account, 23.07, 0.0, "2019-03-15"],
+			["Sales - _TC", 0.0, 23.07, "2019-03-15"],
+		]
+
+		check_gl_entries(self, si.name, expected_gle, "2019-01-30")
+
+	@ERPNextTestSuite.change_settings(
+		"Accounts Settings",
+		{"book_deferred_entries_based_on": "Months", "book_deferred_entries_via_journal_entry": 0},
+	)
+	def test_fixed_deferred_revenue(self):
+		deferred_account = create_account(
+			account_name="Deferred Revenue",
+			parent_account="Current Liabilities - _TC",
+			company="_Test Company",
+		)
+
+		item = create_item("_Test Item for Deferred Accounting")
+		item.enable_deferred_revenue = 1
+		item.deferred_revenue_account = deferred_account
+		item.no_of_months = 12
+		item.save()
+
+		si = create_sales_invoice(item=item.name, posting_date="2019-01-16", rate=50000, do_not_submit=True)
+		si.items[0].enable_deferred_revenue = 1
+		si.items[0].service_start_date = "2019-01-16"
+		si.items[0].service_end_date = "2019-03-31"
+		si.items[0].deferred_revenue_account = deferred_account
+		si.save()
+		si.submit()
+
+		pda1 = frappe.get_doc(
+			doctype="Process Deferred Accounting",
+			posting_date="2019-03-31",
+			start_date="2019-01-01",
+			end_date="2019-03-31",
+			type="Income",
+			company="_Test Company",
+		)
+
+		pda1.insert()
+		pda1.submit()
+
+		expected_gle = [
+			[deferred_account, 10000.0, 0.0, "2019-01-31"],
+			["Sales - _TC", 0.0, 10000.0, "2019-01-31"],
+			[deferred_account, 20000.0, 0.0, "2019-02-28"],
+			["Sales - _TC", 0.0, 20000.0, "2019-02-28"],
+			[deferred_account, 20000.0, 0.0, "2019-03-31"],
+			["Sales - _TC", 0.0, 20000.0, "2019-03-31"],
+		]
+
+		check_gl_entries(self, si.name, expected_gle, "2019-01-30")
+
+	@ERPNextTestSuite.change_settings("Selling Settings", {"enable_discount_accounting": 1})
+	def test_sales_invoice_with_discount_accounting_enabled(self):
+		discount_account = create_account(
+			account_name="Discount Account",
+			parent_account="Indirect Expenses - _TC",
+			company="_Test Company",
+		)
+		si = create_sales_invoice(discount_account=discount_account, discount_percentage=10, rate=90)
+
+		expected_gle = [
+			["Debtors - _TC", 90.0, 0.0, nowdate()],
+			["Discount Account - _TC", 10.0, 0.0, nowdate()],
+			["Sales - _TC", 0.0, 100.0, nowdate()],
+		]
+
+		check_gl_entries(self, si.name, expected_gle, add_days(nowdate(), -1))
+
+	@ERPNextTestSuite.change_settings("Selling Settings", {"enable_discount_accounting": 1})
+	def test_additional_discount_for_sales_invoice_with_discount_accounting_enabled(self):
+		from erpnext.accounts.doctype.repost_accounting_ledger.test_repost_accounting_ledger import (
+			update_repost_settings,
+		)
+
+		update_repost_settings()
+
+		additional_discount_account = create_account(
+			account_name="Discount Account",
+			parent_account="Indirect Expenses - _TC",
+			company="_Test Company",
+		)
+
+		create_account(
+			account_name="TDS Payable",
+			account_type="Tax",
+			parent_account="Duties and Taxes - _TC",
+			company="_Test Company",
+		)
+
+		si = create_sales_invoice(parent_cost_center="Main - _TC", do_not_save=1)
+		si.apply_discount_on = "Grand Total"
+		si.additional_discount_account = additional_discount_account
+		si.additional_discount_percentage = 20
+		si.append(
+			"taxes",
+			{
+				"charge_type": "On Net Total",
+				"account_head": "_Test Account VAT - _TC",
+				"cost_center": "Main - _TC",
+				"description": "Test",
+				"rate": 10,
+			},
+		)
+		si.submit()
+
+		expected_gle = [
+			["_Test Account VAT - _TC", 0.0, 10.0, nowdate()],
+			["Debtors - _TC", 88, 0.0, nowdate()],
+			["Discount Account - _TC", 22.0, 0.0, nowdate()],
+			["Sales - _TC", 0.0, 100.0, nowdate()],
+		]
+
+		check_gl_entries(self, si.name, expected_gle, add_days(nowdate(), -1))
+
+		# Update Invoice post submit and then check GL Entries again
+
+		si.load_from_db()
+		si.items[0].income_account = "Service - _TC"
+		si.additional_discount_account = "_Test Account Sales - _TC"
+		si.taxes[0].account_head = "TDS Payable - _TC"
+		# Ledger reposted implicitly upon 'Update After Submit'
+		si.save()
+
+		expected_gle = [
+			["_Test Account Sales - _TC", 22.0, 0.0, nowdate()],
+			["Debtors - _TC", 88, 0.0, nowdate()],
+			["Service - _TC", 0.0, 100.0, nowdate()],
+			["TDS Payable - _TC", 0.0, 10.0, nowdate()],
+		]
+
+		check_gl_entries(self, si.name, expected_gle, add_days(nowdate(), -1))
+
+		# cases where distributed discount amount is not set
+		frappe.db.set_value(
+			"Sales Invoice Item",
+			{"name": ["in", [d.name for d in si.items]]},
+			"distributed_discount_amount",
+			0,
+		)
+
+		si.load_from_db()
+		si.additional_discount_account = additional_discount_account
+		# Ledger reposted implicitly upon 'Update After Submit'
+		si.save()
+
+		expected_gle = [
+			["Debtors - _TC", 88, 0.0, nowdate()],
+			["Discount Account - _TC", 22.0, 0.0, nowdate()],
+			["Service - _TC", 0.0, 100.0, nowdate()],
+			["TDS Payable - _TC", 0.0, 10.0, nowdate()],
+		]
+
+		check_gl_entries(self, si.name, expected_gle, add_days(nowdate(), -1))
+
+	@ERPNextTestSuite.change_settings("Accounts Settings", {"enable_common_party_accounting": True})
+	def test_sales_invoice_return_common_party_je_has_no_negative_amounts(self):
+		from erpnext.accounts.doctype.opening_invoice_creation_tool.test_opening_invoice_creation_tool import (
+			make_customer,
+		)
+		from erpnext.accounts.doctype.party_link.party_link import create_party_link
+		from erpnext.buying.doctype.supplier.test_supplier import create_supplier
+		from erpnext.controllers.sales_and_purchase_return import make_return_doc
+
+		customer = make_customer(customer="_Test Common Party Return SI")
+		supplier = create_supplier(supplier_name="_Test Common Party Return SI").name
+		party_link = create_party_link("Supplier", supplier, customer)
+
+		si = create_sales_invoice(customer=customer, parent_cost_center="_Test Cost Center - _TC")
+
+		return_si = make_return_doc(si.doctype, si.name)
+		return_si.submit()
+
+		# JE for the return should credit the supplier (primary/advance) account
+		# and debit the customer (secondary/reconciliation) account — all positive amounts
+		jv_accounts = frappe.get_all(
+			"Journal Entry Account",
+			filters={"reference_type": return_si.doctype, "reference_name": return_si.name, "docstatus": 1},
+			fields=["debit_in_account_currency", "credit_in_account_currency", "account"],
+		)
+
+		self.assertTrue(jv_accounts, "Expected a Journal Entry for the return invoice")
+		for row in jv_accounts:
+			self.assertGreaterEqual(
+				row.debit_in_account_currency,
+				0,
+				f"Negative debit on account {row.account}",
+			)
+			self.assertGreaterEqual(
+				row.credit_in_account_currency,
+				0,
+				f"Negative credit on account {row.account}",
+			)
+
+		# Customer (secondary) account must be debited, not credited
+		customer_row = next(r for r in jv_accounts if r.account == return_si.debit_to)
+		self.assertGreater(customer_row.debit_in_account_currency, 0)
+		self.assertEqual(customer_row.credit_in_account_currency, 0)
+
+		party_link.delete()
+
+	@ERPNextTestSuite.change_settings("Accounts Settings", {"over_billing_allowance": 0})
+	@ERPNextTestSuite.change_settings("Selling Settings", {"allow_multiple_items": 1})
+	def test_over_billing_case_against_delivery_note(self):
+		"""
+		Test a case where duplicating the item with qty = 1 in the invoice
+		allows overbilling even if it is disabled
+		"""
+		from erpnext.stock.doctype.delivery_note.test_delivery_note import create_delivery_note
+
+		dn = create_delivery_note()
+		dn.submit()
+
+		si = make_sales_invoice(dn.name)
+		item_copy = frappe.copy_doc(si.items[0])
+		si.save()
+
+		si.items = []  # Clear existing items
+		si.append("items", item_copy)
+		si.save()
+
+		si.append("items", item_copy)
+		with self.assertRaises(frappe.ValidationError) as err:
+			si.save()
+
+		self.assertIn("cannot overbill", str(err.exception).lower())
+		dn.cancel()
+
+	@ERPNextTestSuite.change_settings(
+		"Accounts Settings",
+		{
+			"book_deferred_entries_via_journal_entry": 1,
+			"submit_journal_entries": 1,
+		},
+	)
+	def test_multi_currency_deferred_revenue_via_journal_entry(self):
+		deferred_account = create_account(
+			account_name="Deferred Revenue",
+			parent_account="Current Liabilities - _TC",
+			company="_Test Company",
+		)
+
+		item = create_item("_Test Item for Deferred Accounting")
+		item.enable_deferred_expense = 1
+		item.item_defaults[0].deferred_revenue_account = deferred_account
+		item.save()
+
+		si = create_sales_invoice(
+			customer="_Test Customer USD",
+			currency="USD",
+			item=item.name,
+			qty=1,
+			rate=100,
+			conversion_rate=60,
+			do_not_save=True,
+		)
+
+		si.set_posting_time = 1
+		si.posting_date = "2019-01-01"
+		si.debit_to = "_Test Receivable USD - _TC"
+		si.items[0].enable_deferred_revenue = 1
+		si.items[0].service_start_date = "2019-01-01"
+		si.items[0].service_end_date = "2019-03-30"
+		si.items[0].deferred_expense_account = deferred_account
+		si.save()
+		si.submit()
+
+		frappe.db.set_value("Company", "_Test Company", "accounts_frozen_till_date", getdate("2019-01-31"))
+
+		pda1 = frappe.get_doc(
+			doctype="Process Deferred Accounting",
+			posting_date=nowdate(),
+			start_date="2019-01-01",
+			end_date="2019-03-31",
+			type="Income",
+			company="_Test Company",
+		)
+
+		pda1.insert()
+		pda1.submit()
+
+		expected_gle = [
+			["Sales - _TC", 0.0, 2089.89, "2019-01-28"],
+			[deferred_account, 2089.89, 0.0, "2019-01-28"],
+			["Sales - _TC", 0.0, 1887.64, "2019-02-28"],
+			[deferred_account, 1887.64, 0.0, "2019-02-28"],
+			["Sales - _TC", 0.0, 2022.47, "2019-03-15"],
+			[deferred_account, 2022.47, 0.0, "2019-03-15"],
+		]
+
+		gl_entries = frappe.db.sql(
+			"""select account, debit, credit, posting_date
+			from `tabGL Entry`
+			where voucher_type='Journal Entry' and voucher_detail_no=%s and posting_date <= %s
+			order by posting_date asc, account asc""",
+			(si.items[0].name, si.posting_date),
+			as_dict=1,
+		)
+
+		for i, gle in enumerate(gl_entries):
+			self.assertEqual(expected_gle[i][0], gle.account)
+			self.assertEqual(expected_gle[i][1], gle.credit)
+			self.assertEqual(expected_gle[i][2], gle.debit)
+			self.assertEqual(getdate(expected_gle[i][3]), gle.posting_date)
+
+	@ERPNextTestSuite.change_settings("Accounts Settings", {"unlink_payment_on_cancellation_of_invoice": 1})
+	def test_gain_loss_with_advance_entry(self):
+		from erpnext.accounts.doctype.journal_entry.test_journal_entry import make_journal_entry
+
+		jv = make_journal_entry("_Test Receivable USD - _TC", "_Test Bank - _TC", -7000, save=False)
+
+		jv.accounts[0].exchange_rate = 70
+		jv.accounts[0].credit_in_account_currency = 100
+		jv.accounts[0].party_type = "Customer"
+		jv.accounts[0].party = "_Test Customer USD"
+
+		jv.save()
+		jv.submit()
+
+		si = create_sales_invoice(
+			customer="_Test Customer USD",
+			debit_to="_Test Receivable USD - _TC",
+			currency="USD",
+			conversion_rate=75,
+			do_not_save=1,
+			rate=100,
+		)
+
+		si.append(
+			"advances",
+			{
+				"reference_type": "Journal Entry",
+				"reference_name": jv.name,
+				"reference_row": jv.accounts[0].name,
+				"advance_amount": 100,
+				"allocated_amount": 100,
+				"ref_exchange_rate": 70,
+			},
+		)
+		si.save()
+		si.submit()
+		expected_gle = [
+			["_Test Receivable USD - _TC", 7500.0, 0.0, nowdate()],
+			["Sales - _TC", 0.0, 7500.0, nowdate()],
+		]
+		check_gl_entries(self, si.name, expected_gle, nowdate())
+
+		si.reload()
+		self.assertEqual(si.outstanding_amount, 0)
+		journals = frappe.db.get_all(
+			"Journal Entry Account",
+			filters={"reference_type": "Sales Invoice", "reference_name": si.name, "docstatus": 1},
+			pluck="parent",
+		)
+		journals = [x for x in journals if x != jv.name]
+		self.assertEqual(len(journals), 1)
+		je_type = frappe.get_cached_value("Journal Entry", journals[0], "voucher_type")
+		self.assertEqual(je_type, "Exchange Gain Or Loss")
+		frappe.db.get_all(
+			"Payment Ledger Entry",
+			filters={"against_voucher_no": si.name, "delinked": 0},
+			fields=[{"SUM": "amount"}, {"SUM": "amount_in_account_currency"}],
+			as_list=1,
+		)
+
+	@ERPNextTestSuite.change_settings("Selling Settings", {"customer_group": None, "territory": None})
+	def test_sales_invoice_without_customer_group_and_territory(self):
+		# create a customer
+		if not frappe.db.exists("Customer", "_Test Simple Customer"):
+			customer_dict = get_customer_dict("_Test Simple Customer")
+			customer_dict.pop("customer_group")
+			customer_dict.pop("territory")
+			customer = frappe.get_doc(customer_dict).insert(ignore_permissions=True)
+
+			self.assertEqual(customer.customer_group, None)
+			self.assertEqual(customer.territory, None)
+
+		# create a sales invoice
+		si = create_sales_invoice(customer="_Test Simple Customer")
+		self.assertEqual(si.docstatus, 1)
+		self.assertEqual(si.customer_group, None)
+		self.assertEqual(si.territory, None)
+
+	@ERPNextTestSuite.change_settings("Selling Settings", {"allow_negative_rates_for_items": 0})
+	def test_sales_return_negative_rate(self):
+		si = create_sales_invoice(is_return=1, qty=-2, rate=-10, do_not_save=True)
+		self.assertRaises(frappe.ValidationError, si.save)
+
+		si.items[0].rate = 10
+		si.save()
+
+	@ERPNextTestSuite.change_settings("Selling Settings", {"allow_multiple_items": True})
+	def test_rounding_validation_for_opening_with_inclusive_tax(self):
+		si = self._create_opening_invoice_with_inclusive_tax()
+		# 'Round Off for Opening' not set in Company master
+		# Ledger level validation must be thrown
+		self.assertRaises(frappe.ValidationError, si.submit)
+
+	@ERPNextTestSuite.change_settings("Selling Settings", {"allow_multiple_items": True})
+	def test_ledger_entries_on_opening_invoice_with_rounding_loss_by_inclusive_tax(self):
+		si = self._create_opening_invoice_with_inclusive_tax()
+		# 'Round Off for Opening' is set in Company master
+		self._create_opening_roundoff_account(si.company)
+
+		si.submit()
+		actual = frappe.db.get_all(
+			"GL Entry",
+			filters={"voucher_no": si.name, "is_opening": "Yes", "is_cancelled": False},
+			fields=["account", "debit", "credit", "is_opening"],
+			order_by="account,debit",
+		)
+		expected = [
+			{"account": "_Test Account Service Tax - _TC", "debit": 0.0, "credit": 6.9, "is_opening": "Yes"},
+			{"account": "Debtors - _TC", "debit": 145.0, "credit": 0.0, "is_opening": "Yes"},
+			{"account": "Round Off for Opening - _TC", "debit": 0.0, "credit": 0.01, "is_opening": "Yes"},
+			{"account": "Temporary Opening - _TC", "debit": 0.0, "credit": 138.09, "is_opening": "Yes"},
+		]
+		self.assertEqual(len(actual), 4)
+		self.assertEqual(expected, actual)
+
+	@ERPNextTestSuite.change_settings("Accounts Settings", {"enable_common_party_accounting": True})
+	def test_common_party_with_foreign_currency_jv(self):
+		from erpnext.accounts.doctype.account.test_account import create_account
+		from erpnext.accounts.doctype.opening_invoice_creation_tool.test_opening_invoice_creation_tool import (
+			make_customer,
+		)
+		from erpnext.accounts.doctype.party_link.party_link import create_party_link
+		from erpnext.buying.doctype.supplier.test_supplier import create_supplier
+		from erpnext.setup.utils import get_exchange_rate
+
+		creditors = create_account(
+			account_name="Creditors USD",
+			parent_account="Accounts Payable - _TC",
+			company="_Test Company",
+			account_currency="USD",
+			account_type="Payable",
+		)
+		debtors = create_account(
+			account_name="Debtors USD",
+			parent_account="Accounts Receivable - _TC",
+			company="_Test Company",
+			account_currency="USD",
+			account_type="Receivable",
+		)
+
+		# create a customer
+		customer = make_customer(customer="_Test Common Party USD")
+		cust_doc = frappe.get_doc("Customer", customer)
+		cust_doc.default_currency = "USD"
+		test_account_details = {
+			"company": "_Test Company",
+			"account": debtors,
+		}
+		cust_doc.append("accounts", test_account_details)
+		cust_doc.save()
+
+		# create a supplier
+		supplier = create_supplier(supplier_name="_Test Common Party USD").name
+		supp_doc = frappe.get_doc("Supplier", supplier)
+		supp_doc.default_currency = "USD"
+		test_account_details = {
+			"company": "_Test Company",
+			"account": creditors,
+		}
+		supp_doc.append("accounts", test_account_details)
+		supp_doc.save()
+
+		# create a party link between customer & supplier
+		create_party_link("Supplier", supplier, customer)
+
+		# create a sales invoice
+		si = create_sales_invoice(
+			customer=customer,
+			currency="USD",
+			conversion_rate=get_exchange_rate("USD", "INR"),
+			debit_to=debtors,
+			do_not_save=1,
+		)
+		si.party_account_currency = "USD"
+		si.save()
+		si.submit()
+
+		# check outstanding of sales invoice
+		si.reload()
+		self.assertEqual(si.status, "Paid")
+		self.assertEqual(flt(si.outstanding_amount), 0.0)
+
+		# check creation of journal entry
+		jv = frappe.get_all(
+			"Journal Entry Account",
+			{
+				"account": si.debit_to,
+				"party_type": "Customer",
+				"party": si.customer,
+				"reference_type": si.doctype,
+				"reference_name": si.name,
+			},
+			pluck="credit_in_account_currency",
+		)
+		self.assertTrue(jv)
+		self.assertEqual(jv[0], si.grand_total)
+
+	@ERPNextTestSuite.change_settings("Accounts Settings", {"enable_common_party_accounting": True})
+	def test_common_party_with_different_currency_in_debtor_and_creditor(self):
+		from erpnext.accounts.doctype.account.test_account import create_account
+		from erpnext.accounts.doctype.opening_invoice_creation_tool.test_opening_invoice_creation_tool import (
+			make_customer,
+		)
+		from erpnext.accounts.doctype.party_link.party_link import create_party_link
+		from erpnext.buying.doctype.supplier.test_supplier import create_supplier
+		from erpnext.setup.utils import get_exchange_rate
+
+		creditors = create_account(
+			account_name="Creditors INR",
+			parent_account="Accounts Payable - _TC",
+			company="_Test Company",
+			account_currency="INR",
+			account_type="Payable",
+		)
+		debtors = create_account(
+			account_name="Debtors USD",
+			parent_account="Accounts Receivable - _TC",
+			company="_Test Company",
+			account_currency="USD",
+			account_type="Receivable",
+		)
+
+		# create a customer
+		customer = make_customer(customer="_Test Common Party USD")
+		cust_doc = frappe.get_doc("Customer", customer)
+		cust_doc.default_currency = "USD"
+		test_account_details = {
+			"company": "_Test Company",
+			"account": debtors,
+		}
+		cust_doc.append("accounts", test_account_details)
+		cust_doc.save()
+
+		# create a supplier
+		supplier = create_supplier(supplier_name="_Test Common Party INR").name
+		supp_doc = frappe.get_doc("Supplier", supplier)
+		supp_doc.default_currency = "INR"
+		test_account_details = {
+			"company": "_Test Company",
+			"account": creditors,
+		}
+		supp_doc.append("accounts", test_account_details)
+		supp_doc.save()
+
+		# create a party link between customer & supplier
+		create_party_link("Supplier", supplier, customer)
+
+		# create a sales invoice
+		si = create_sales_invoice(
+			customer=customer,
+			currency="USD",
+			conversion_rate=get_exchange_rate("USD", "INR"),
+			debit_to=debtors,
+			do_not_save=1,
+		)
+		si.party_account_currency = "USD"
+		si.save()
+		si.submit()
+
+		# check outstanding of sales invoice
+		si.reload()
+		self.assertEqual(si.status, "Paid")
+		self.assertEqual(flt(si.outstanding_amount), 0.0)
+
+		# check creation of journal entry
+		jv = frappe.get_all(
+			"Journal Entry Account",
+			{
+				"account": si.debit_to,
+				"party_type": "Customer",
+				"party": si.customer,
+				"reference_type": si.doctype,
+				"reference_name": si.name,
+			},
+			pluck="credit_in_account_currency",
+		)
+		self.assertTrue(jv)
+		self.assertEqual(jv[0], si.grand_total)
+
+	@ERPNextTestSuite.change_settings("Selling Settings", {"sales_update_frequency": "Each Transaction"})
+	def test_total_billed_amount(self):
+		si = create_sales_invoice(do_not_submit=True)
+
+		project = frappe.new_doc("Project")
+		project.company = "_Test Company"
+		project.project_name = "Test Total Billed Amount"
+		project.save()
+
+		si.project = project.name
+		si.save()
+		si.submit()
+
+		doc = frappe.get_doc("Project", project.name)
+		self.assertEqual(doc.total_billed_amount, si.grand_total)
+
+	@ERPNextTestSuite.change_settings("Selling Settings", {"allow_multiple_items": True})
+	@ERPNextTestSuite.change_settings("Selling Settings", {"sales_update_frequency": "Each Transaction"})
+	def test_total_billed_amount_with_different_projects(self):
+		# This test case is for checking the scenario where project is set at document level and for **some** child items only, not all
+		from copy import copy
+
+		si = create_sales_invoice(do_not_submit=True)
+
+		project = frappe.new_doc("Project")
+		project.company = "_Test Company"
+		project.project_name = "Test Total Billed Amount"
+		project.save()
+
+		si.project = project.name
+		si.items.append(copy(si.items[0]))
+		si.items.append(copy(si.items[0]))
+		si.items[0].project = project.name
+		si.items[1].project = project.name
+		# Not setting project on last item
+		si.items[1].insert()
+		si.items[2].insert()
+		si.submit()
+
+		project.reload()
+		self.assertIsNone(si.items[2].project)
+		self.assertEqual(project.total_billed_amount, 300)
+
+	@ERPNextTestSuite.change_settings("Selling Settings", {"set_zero_rate_for_expired_batch": True})
+	def test_zero_valuation_for_standalone_credit_note_with_expired_batch(self):
+		item_code = "_Test Item for Expiry Batch Zero Valuation"
+		make_item_for_si(
+			item_code,
+			{
+				"is_stock_item": 1,
+				"has_batch_no": 1,
+				"has_expiry_date": 1,
+				"shelf_life_in_days": 2,
+				"create_new_batch": 1,
+				"batch_number_series": "TBATCH-EBZV.####",
+			},
+		)
+
+		se = make_stock_entry(
+			item_code=item_code,
+			qty=10,
+			target="_Test Warehouse - _TC",
+			rate=100,
+		)
+
+		# fetch batch no from bundle
+		batch_no = get_batch_from_bundle(se.items[0].serial_and_batch_bundle)
+
+		si = create_sales_invoice(
+			posting_date=add_days(nowdate(), 3),
+			item=item_code,
+			qty=-10,
+			rate=100,
+			is_return=1,
+			update_stock=1,
+			use_serial_batch_fields=1,
+			do_not_save=1,
+			do_not_submit=1,
+		)
+
+		si.items[0].batch_no = batch_no
+		si.save()
+		si.submit()
+
+		si.reload()
+		# check zero incoming rate in voucher
+		self.assertEqual(si.items[0].incoming_rate, 0.0)
+
+		# chekc zero incoming rate in stock ledger
+		stock_ledger_entry = frappe.db.get_value(
+			"Stock Ledger Entry",
+			{
+				"voucher_type": "Sales Invoice",
+				"voucher_no": si.name,
+				"item_code": item_code,
+				"warehouse": "_Test Warehouse - _TC",
+			},
+			["incoming_rate", "valuation_rate"],
+			as_dict=True,
+		)
+
+		self.assertEqual(stock_ledger_entry.incoming_rate, 0.0)
+
 	def make(self):
 		w = frappe.copy_doc(self.globalTestRecords["Sales Invoice"][0])
 		w.is_pos = 0
@@ -225,112 +1632,6 @@ class TestSalesInvoice(ERPNextTestSuite):
 		self.assertRaises(frappe.LinkExistsError, si.cancel)
 		unlink_payment_on_cancel_of_invoice()
 
-	@ERPNextTestSuite.change_settings("Accounts Settings", {"unlink_payment_on_cancellation_of_invoice": 1})
-	def test_payment_entry_unlink_against_standalone_credit_note(self):
-		from erpnext.accounts.doctype.payment_entry.test_payment_entry import get_payment_entry
-
-		si1 = create_sales_invoice(rate=1000)
-		si2 = create_sales_invoice(rate=300)
-		si3 = create_sales_invoice(qty=-1, rate=300, is_return=1)
-
-		pe = get_payment_entry("Sales Invoice", si1.name, bank_account="_Test Bank - _TC")
-		pe.append(
-			"references",
-			{
-				"reference_doctype": "Sales Invoice",
-				"reference_name": si2.name,
-				"total_amount": si2.grand_total,
-				"outstanding_amount": si2.outstanding_amount,
-				"allocated_amount": si2.outstanding_amount,
-			},
-		)
-
-		pe.append(
-			"references",
-			{
-				"reference_doctype": "Sales Invoice",
-				"reference_name": si3.name,
-				"total_amount": si3.grand_total,
-				"outstanding_amount": si3.outstanding_amount,
-				"allocated_amount": si3.outstanding_amount,
-			},
-		)
-
-		pe.reference_no = "Test001"
-		pe.reference_date = nowdate()
-		pe.save()
-		pe.submit()
-
-		si2.load_from_db()
-		si2.cancel()
-
-		si1.load_from_db()
-		self.assertRaises(PaymentEntryUnlinkError, si1.cancel)
-
-	@ERPNextTestSuite.change_settings(
-		"Accounts Settings", {"allow_multi_currency_invoices_against_single_party_account": 1}
-	)
-	def test_sales_invoice_calculation_export_currency(self):
-		si = frappe.copy_doc(self.globalTestRecords["Sales Invoice"][2])
-		si.currency = "USD"
-		si.conversion_rate = 50
-		si.get("items")[0].rate = 1
-		si.get("items")[0].price_list_rate = 1
-		si.get("items")[1].rate = 3
-		si.get("items")[1].price_list_rate = 3
-
-		# change shipping to $2
-		si.get("taxes")[0].tax_amount = 2
-		si.insert()
-
-		expected_values = {
-			"keys": [
-				"price_list_rate",
-				"discount_percentage",
-				"rate",
-				"amount",
-				"base_price_list_rate",
-				"base_rate",
-				"base_amount",
-			],
-			"_Test Item Home Desktop 100": [1, 0, 1, 10, 50, 50, 500],
-			"_Test Item Home Desktop 200": [3, 0, 3, 15, 150, 150, 750],
-		}
-
-		# check if children are saved
-		self.assertEqual(len(si.get("items")), len(expected_values) - 1)
-
-		# check if item values are calculated
-		for d in si.get("items"):
-			for i, k in enumerate(expected_values["keys"]):
-				self.assertEqual(d.get(k), expected_values[d.item_code][i])
-
-		# check net total
-		self.assertEqual(si.total, 25)
-		self.assertEqual(si.base_total, 1250)
-		self.assertEqual(si.net_total, 25)
-		self.assertEqual(si.base_net_total, 1250)
-
-		# check tax calculation
-		expected_values = {
-			"keys": ["base_tax_amount", "base_total", "tax_amount", "total"],
-			"_Test Account Shipping Charges - _TC": [100, 1350, 2, 27],
-			"_Test Account Customs Duty - _TC": [125, 1475, 2.5, 29.5],
-			"_Test Account Excise Duty - _TC": [140, 1615, 2.8, 32.3],
-			"_Test Account Education Cess - _TC": [3, 1618, 0.06, 32.36],
-			"_Test Account S&H Education Cess - _TC": [1.5, 1619.5, 0.03, 32.39],
-			"_Test Account CST - _TC": [32.5, 1652, 0.65, 33.04],
-			"_Test Account VAT - _TC": [156.0, 1808.0, 3.12, 36.16],
-			"_Test Account Discount - _TC": [-181.0, 1627.0, -3.62, 32.54],
-		}
-
-		for d in si.get("taxes"):
-			for i, k in enumerate(expected_values["keys"]):
-				self.assertEqual(d.get(k), expected_values[d.account_head][i])
-
-		self.assertEqual(si.base_grand_total, 1627.0)
-		self.assertEqual(si.grand_total, 32.54)
-
 	def test_sales_invoice_with_discount_and_inclusive_tax(self):
 		si = create_sales_invoice(qty=100, rate=50, do_not_save=True)
 		si.append(
@@ -389,32 +1690,6 @@ class TestSalesInvoice(ERPNextTestSuite):
 		self.assertEqual(si.net_total, 3859.65)
 		self.assertEqual(si.grand_total, 4900.00)
 
-	@ERPNextTestSuite.change_settings("System Settings", {"number_format": "#,###", "currency_precision": 0})
-	def test_inclusive_tax_zero_decimal_currency(self):
-		"""Tax-included prices in zero-decimal currencies (e.g. JPY) must not produce
-		net + tax != gross due to double rounding of the net amount."""
-		si = create_sales_invoice(qty=1, rate=50000, do_not_save=True)
-		si.append(
-			"taxes",
-			{
-				"charge_type": "On Net Total",
-				"account_head": "_Test Account Service Tax - _TC",
-				"cost_center": "_Test Cost Center - _TC",
-				"description": "Tax 10%",
-				"rate": 10,
-				"included_in_print_rate": 1,
-			},
-		)
-		si.insert()
-
-		# With currency_precision=0 (like JPY, KRW):
-		# 50,000 / 1.10 = 45,454.545... → net rounds to 45,455
-		# Tax from unrounded net: 0.10 * 45,454.545 = 4,545.4545 → rounds to 4,545
-		# The fix ensures net + tax = gross without double rounding error
-		self.assertEqual(si.items[0].net_amount, 45455)
-		self.assertEqual(si.taxes[0].tax_amount, 4545)
-		self.assertEqual(si.grand_total, 50000)
-
 	def test_inclusive_tax_decimal_value_currency(self):
 		"""Tax-included prices with decimal currency values must preserve gross total."""
 		si = create_sales_invoice(qty=1, rate=10000.04, do_not_save=True)
@@ -437,104 +1712,6 @@ class TestSalesInvoice(ERPNextTestSuite):
 		self.assertEqual(si.items[0].net_amount, 9090.95)
 		self.assertEqual(si.taxes[0].tax_amount, 909.09)
 		self.assertEqual(si.grand_total, 10000.04)
-
-	@ERPNextTestSuite.change_settings("System Settings", {"number_format": "#,###", "currency_precision": 0})
-	def test_inclusive_tax_zero_decimal_currency_multiple_items(self):
-		"""Multiple items with tax-included prices in zero-decimal currency."""
-		si = create_sales_invoice(qty=1, rate=50000, do_not_save=True)
-		create_item("_Test Inclusive Tax Item 2")
-		si.append(
-			"items",
-			{
-				"item_code": "_Test Inclusive Tax Item 2",
-				"warehouse": "_Test Warehouse - _TC",
-				"qty": 1,
-				"rate": 30000,
-				"income_account": "Sales - _TC",
-				"expense_account": "Cost of Goods Sold - _TC",
-				"cost_center": "_Test Cost Center - _TC",
-			},
-		)
-		si.append(
-			"taxes",
-			{
-				"charge_type": "On Net Total",
-				"account_head": "_Test Account Service Tax - _TC",
-				"cost_center": "_Test Cost Center - _TC",
-				"description": "Tax 10%",
-				"rate": 10,
-				"included_in_print_rate": 1,
-			},
-		)
-		si.insert()
-
-		# With currency_precision=0:
-		# Item 1: 50,000 / 1.10 = 45,454.545 → net 45,455, tax 4,545
-		# Item 2: 30,000 / 1.10 = 27,272.727 → net 27,273, tax 2,727
-		# Per-item: net + tax = gross holds (45455+4545=50000, 27273+2727=30000)
-		# Accumulated tax rounds separately: flt(7272.72, 0) = 7273
-		# adjust_grand_total_for_inclusive_tax patches grand_total back to 80000
-		self.assertEqual(si.items[0].net_amount, 45455)
-		self.assertEqual(si.items[1].net_amount, 27273)
-		self.assertEqual(si.net_total, 72728)
-		self.assertEqual(si.taxes[0].tax_amount, 7273)
-		self.assertEqual(si.grand_total, 80000)
-
-	@ERPNextTestSuite.change_settings("System Settings", {"number_format": "#,###", "currency_precision": 0})
-	def test_inclusive_tax_zero_decimal_currency_many_items(self):
-		"""Test with 10 items (mixed 10% and 5% tax) to verify tolerance of 1 is sufficient."""
-		si = create_sales_invoice(qty=1, rate=50000, do_not_save=True)
-
-		# Add 9 more items - mix of amounts and tax rates
-		# Using similar amounts to maximize same-direction rounding
-		item_configs = [
-			("_Test Inclusive Tax Item 2", 50100, None),  # 10% (default)
-			("_Test Inclusive Tax Item 3", 50200, '{"_Test Account Service Tax - _TC": 5}'),  # 5%
-			("_Test Inclusive Tax Item 4", 50300, None),  # 10%
-			("_Test Inclusive Tax Item 5", 50400, '{"_Test Account Service Tax - _TC": 5}'),  # 5%
-			("_Test Inclusive Tax Item 6", 50500, None),  # 10%
-			("_Test Inclusive Tax Item 7", 50600, '{"_Test Account Service Tax - _TC": 5}'),  # 5%
-			("_Test Inclusive Tax Item 8", 50700, None),  # 10%
-			("_Test Inclusive Tax Item 9", 50800, None),  # 10%
-			("_Test Inclusive Tax Item 10", 50900, '{"_Test Account Service Tax - _TC": 5}'),  # 5%
-		]
-
-		for item_code, rate, item_tax_rate in item_configs:
-			create_item(item_code)
-			item_dict = {
-				"item_code": item_code,
-				"warehouse": "_Test Warehouse - _TC",
-				"qty": 1,
-				"rate": rate,
-				"income_account": "Sales - _TC",
-				"expense_account": "Cost of Goods Sold - _TC",
-				"cost_center": "_Test Cost Center - _TC",
-			}
-			if item_tax_rate:
-				item_dict["item_tax_rate"] = item_tax_rate
-			si.append("items", item_dict)
-
-		si.append(
-			"taxes",
-			{
-				"charge_type": "On Net Total",
-				"account_head": "_Test Account Service Tax - _TC",
-				"cost_center": "_Test Cost Center - _TC",
-				"description": "Tax 10%",
-				"rate": 10,
-				"included_in_print_rate": 1,
-			},
-		)
-		si.insert()
-
-		# Verify each item: net + tax = gross (within rounding tolerance)
-		total_gross = 0
-		for item in si.items:
-			total_gross += item.amount
-
-		# Grand total should match sum of gross amounts
-		# This tests that the tolerance of 1 handles mixed tax rates and similar amounts
-		self.assertEqual(si.grand_total, total_gross)
 
 	def test_inclusive_tax_with_decimal_value_on_previous_row_amount(self):
 		"""Inclusive tax with decimal value and On Previous Row Amount must not double-round net amount."""
@@ -789,136 +1966,6 @@ class TestSalesInvoice(ERPNextTestSuite):
 
 		self.assertTrue(gle)
 
-	@ERPNextTestSuite.change_settings("Selling Settings", {"allow_multiple_items": True})
-	def test_tax_calculation_with_multiple_items(self):
-		si = create_sales_invoice(qty=84, rate=4.6, do_not_save=True)
-		item_row = si.get("items")[0]
-		for qty in (54, 288, 144, 430):
-			item_row_copy = copy.deepcopy(item_row)
-			item_row_copy.qty = qty
-			si.append("items", item_row_copy)
-
-		si.append(
-			"taxes",
-			{
-				"account_head": "_Test Account VAT - _TC",
-				"charge_type": "On Net Total",
-				"cost_center": "_Test Cost Center - _TC",
-				"description": "VAT",
-				"doctype": "Sales Taxes and Charges",
-				"rate": 19,
-			},
-		)
-		si.insert()
-
-		self.assertEqual(si.net_total, 4600)
-
-		self.assertEqual(si.get("taxes")[0].tax_amount, 874.0)
-		self.assertEqual(si.get("taxes")[0].total, 5474.0)
-
-		self.assertEqual(si.grand_total, 5474.0)
-
-	@ERPNextTestSuite.change_settings("Selling Settings", {"allow_multiple_items": True})
-	def test_tax_calculation_with_item_tax_template(self):
-		si = create_sales_invoice(qty=84, rate=4.6, do_not_save=True)
-		item_row = si.get("items")[0]
-
-		add_items = [
-			(54, "_Test Account Excise Duty @ 12 - _TC"),
-			(288, "_Test Account Excise Duty @ 15 - _TC"),
-			(144, "_Test Account Excise Duty @ 20 - _TC"),
-			(430, "_Test Item Tax Template 1 - _TC"),
-		]
-		for qty, item_tax_template in add_items:
-			item_row_copy = copy.deepcopy(item_row)
-			item_row_copy.qty = qty
-			item_row_copy.item_tax_template = item_tax_template
-			si.append("items", item_row_copy)
-
-		si.append(
-			"taxes",
-			{
-				"account_head": "_Test Account Excise Duty - _TC",
-				"charge_type": "On Net Total",
-				"cost_center": "_Test Cost Center - _TC",
-				"description": "Excise Duty",
-				"doctype": "Sales Taxes and Charges",
-				"rate": 11,
-			},
-		)
-		si.append(
-			"taxes",
-			{
-				"account_head": "_Test Account Education Cess - _TC",
-				"charge_type": "On Net Total",
-				"cost_center": "_Test Cost Center - _TC",
-				"description": "Education Cess",
-				"doctype": "Sales Taxes and Charges",
-				"rate": 0,
-			},
-		)
-		si.append(
-			"taxes",
-			{
-				"account_head": "_Test Account S&H Education Cess - _TC",
-				"charge_type": "On Net Total",
-				"cost_center": "_Test Cost Center - _TC",
-				"description": "S&H Education Cess",
-				"doctype": "Sales Taxes and Charges",
-				"rate": 3,
-			},
-		)
-		si.insert()
-
-		self.assertEqual(si.net_total, 4600)
-
-		self.assertEqual(si.get("taxes")[0].tax_amount, 502.41)
-		self.assertEqual(si.get("taxes")[0].total, 5102.41)
-
-		self.assertEqual(si.get("taxes")[1].tax_amount, 197.80)
-		self.assertEqual(si.get("taxes")[1].total, 5300.21)
-
-		self.assertEqual(si.get("taxes")[2].tax_amount, 375.36)
-		self.assertEqual(si.get("taxes")[2].total, 5675.57)
-
-		self.assertEqual(si.grand_total, 5675.57)
-		self.assertEqual(si.rounding_adjustment, 0.43)
-		self.assertEqual(si.rounded_total, 5676.0)
-
-	@ERPNextTestSuite.change_settings("Selling Settings", {"allow_multiple_items": True})
-	def test_tax_calculation_with_multiple_items_and_discount(self):
-		si = create_sales_invoice(qty=1, rate=75, do_not_save=True)
-		item_row = si.get("items")[0]
-		for rate in (500, 200, 100, 50, 50):
-			item_row_copy = copy.deepcopy(item_row)
-			item_row_copy.price_list_rate = rate
-			item_row_copy.rate = rate
-			si.append("items", item_row_copy)
-
-		si.apply_discount_on = "Net Total"
-		si.discount_amount = 75.0
-
-		si.append(
-			"taxes",
-			{
-				"account_head": "_Test Account VAT - _TC",
-				"charge_type": "On Net Total",
-				"cost_center": "_Test Cost Center - _TC",
-				"description": "VAT",
-				"doctype": "Sales Taxes and Charges",
-				"rate": 24,
-			},
-		)
-		si.insert()
-
-		self.assertEqual(si.total, 975)
-		self.assertEqual(si.net_total, 900)
-
-		self.assertEqual(si.get("taxes")[0].tax_amount, 216.0)
-		self.assertEqual(si.get("taxes")[0].total, 1116.0)
-
-		self.assertEqual(si.grand_total, 1116.0)
-
 	def test_inclusive_rate_validations(self):
 		si = frappe.copy_doc(self.globalTestRecords["Sales Invoice"][2])
 		for i, tax in enumerate(si.get("taxes")):
@@ -1010,124 +2057,9 @@ class TestSalesInvoice(ERPNextTestSuite):
 		self.assertEqual(si.base_grand_total, 1622.97)
 		self.assertEqual(si.grand_total, 1622.97)
 
-	@ERPNextTestSuite.change_settings(
-		"Accounts Settings", {"allow_multi_currency_invoices_against_single_party_account": 1}
-	)
-	def test_sales_invoice_calculation_export_currency_with_tax_inclusive_price(self):
-		# prepare
-		si = frappe.copy_doc(self.globalTestRecords["Sales Invoice"][3])
-		si.currency = "USD"
-		si.conversion_rate = 50
-		si.get("items")[0].price_list_rate = 55.56
-		si.get("items")[0].discount_percentage = 10
-		si.get("items")[1].price_list_rate = 187.5
-		si.get("items")[1].discount_percentage = 20
-
-		# change shipping to $2
-		si.get("taxes")[6].tax_amount = 2
-
-		si.insert()
-
-		expected_values = [
-			{
-				"item_code": "_Test Item Home Desktop 100",
-				"price_list_rate": 55.56,
-				"discount_percentage": 10,
-				"rate": 50,
-				"amount": 500,
-				"base_price_list_rate": 2778,
-				"base_rate": 2500,
-				"base_amount": 25000,
-				"net_rate": 40,
-				"net_amount": 399.98,
-				"base_net_rate": 2000,
-				"base_net_amount": 19999,
-			},
-			{
-				"item_code": "_Test Item Home Desktop 200",
-				"price_list_rate": 187.5,
-				"discount_percentage": 20,
-				"rate": 150,
-				"amount": 750,
-				"base_price_list_rate": 9375,
-				"base_rate": 7500,
-				"base_amount": 37500,
-				"net_rate": 118.01,
-				"net_amount": 590.05,
-				"base_net_rate": 5900.5,
-				"base_net_amount": 29502.5,
-			},
-		]
-
-		# check if children are saved
-		self.assertEqual(len(si.get("items")), len(expected_values))
-
-		# check if item values are calculated
-		for i, d in enumerate(si.get("items")):
-			for key, val in expected_values[i].items():
-				self.assertEqual(d.get(key), val)
-
-		# check net total
-		self.assertEqual(si.base_net_total, 49501.5)
-		self.assertEqual(si.net_total, 990.03)
-		self.assertEqual(si.total, 1250)
-
-		# check tax calculation
-		expected_values = {
-			"keys": ["base_tax_amount", "base_total", "tax_amount", "total"],
-			"_Test Account Excise Duty - _TC": [5540.0, 55041.5, 110.80, 1100.83],
-			"_Test Account Education Cess - _TC": [111, 55152.5, 2.22, 1103.05],
-			"_Test Account S&H Education Cess - _TC": [55.5, 55208.0, 1.11, 1104.16],
-			"_Test Account CST - _TC": [1104, 56312.0, 22.08, 1126.24],
-			"_Test Account VAT - _TC": [6187.5, 62499.5, 123.75, 1249.99],
-			"_Test Account Customs Duty - _TC": [4950.0, 67449.5, 99.0, 1348.99],
-			"_Test Account Shipping Charges - _TC": [100, 67549.5, 2, 1350.99],
-			"_Test Account Discount - _TC": [-6755, 60794.5, -135.10, 1215.89],
-		}
-
-		for d in si.get("taxes"):
-			for i, k in enumerate(expected_values["keys"]):
-				self.assertEqual(d.get(k), expected_values[d.account_head][i])
-
-		self.assertEqual(si.base_grand_total, 60795)
-		self.assertEqual(si.grand_total, 1215.90)
-		# no rounding adjustment as the Smallest Currency Fraction Value of USD is 0.01
-		if frappe.db.get_value("Currency", "USD", "smallest_currency_fraction_value") < 0.01:
-			self.assertEqual(si.rounding_adjustment, 0.10)
-			self.assertEqual(si.base_rounding_adjustment, 5.0)
-		else:
-			self.assertEqual(si.rounding_adjustment, 0.0)
-			self.assertEqual(si.base_rounding_adjustment, 0.0)
-
 	def test_outstanding(self):
 		w = self.make()
 		self.assertEqual(w.outstanding_amount, w.base_rounded_total)
-
-	@ERPNextTestSuite.change_settings(
-		"Accounts Settings",
-		{"add_taxes_from_item_tax_template": 0, "add_taxes_from_taxes_and_charges_template": 0},
-	)
-	def test_rounded_total_with_cash_discount(self):
-		si = frappe.copy_doc(self.globalTestRecords["Sales Invoice"][2])
-
-		item = copy.deepcopy(si.get("items")[0])
-		item.update(
-			{
-				"qty": 1,
-				"rate": 14960.66,
-			}
-		)
-
-		si.set("items", [item])
-		si.set("taxes", [])
-		si.apply_discount_on = "Grand Total"
-		si.is_cash_or_non_trade_discount = 1
-		si.discount_amount = 1
-		si.insert()
-
-		self.assertEqual(si.grand_total, 14959.66)
-		self.assertEqual(si.rounded_total, 14960)
-		self.assertEqual(si.rounding_adjustment, 0.34)
 
 	def test_payment(self):
 		w = self.make()
@@ -1824,50 +2756,6 @@ class TestSalesInvoice(ERPNextTestSuite):
 		dn.submit()
 		return dn
 
-	@ERPNextTestSuite.change_settings("Accounts Settings", {"unlink_payment_on_cancellation_of_invoice": 1})
-	def test_sales_invoice_with_advance(self):
-		jv = frappe.copy_doc(self.globalTestRecords["Journal Entry"][0])
-		jv.insert()
-		jv.submit()
-
-		si = frappe.copy_doc(self.globalTestRecords["Sales Invoice"][0])
-		si.allocate_advances_automatically = 0
-		si.append(
-			"advances",
-			{
-				"doctype": "Sales Invoice Advance",
-				"reference_type": "Journal Entry",
-				"reference_name": jv.name,
-				"reference_row": jv.get("accounts")[0].name,
-				"advance_amount": 400,
-				"allocated_amount": 300,
-				"remarks": jv.remark,
-			},
-		)
-		si.insert()
-		si.submit()
-		si.load_from_db()
-
-		self.assertTrue(
-			frappe.db.sql(
-				"""select name from `tabJournal Entry Account`
-			where reference_name=%s""",
-				si.name,
-			)
-		)
-
-		self.assertTrue(
-			frappe.db.sql(
-				"""select name from `tabJournal Entry Account`
-			where reference_name=%s and credit_in_account_currency=300""",
-				si.name,
-			)
-		)
-
-		self.assertEqual(si.outstanding_amount, 262.0)
-
-		si.cancel()
-
 	def test_serialized(self):
 		from erpnext.stock.doctype.stock_entry.test_stock_entry import make_serialized_item
 
@@ -2547,23 +3435,6 @@ class TestSalesInvoice(ERPNextTestSuite):
 		si.insert()
 		return si
 
-	@ERPNextTestSuite.change_settings("Selling Settings", {"sales_update_frequency": "Each Transaction"})
-	def test_company_monthly_sales(self):
-		from erpnext.setup.doctype.company.company import update_company_current_month_sales
-
-		company = "_Test Company"
-
-		update_company_current_month_sales(company)
-		existing_current_month_sales = frappe.db.get_value("Company", company, "total_monthly_sales")
-
-		si = create_sales_invoice()
-		current_month_sales = frappe.db.get_value("Company", company, "total_monthly_sales")
-		self.assertEqual(current_month_sales, existing_current_month_sales + si.base_grand_total)
-
-		si.cancel()
-		current_month_sales = frappe.db.get_value("Company", company, "total_monthly_sales")
-		self.assertEqual(current_month_sales, existing_current_month_sales)
-
 	def test_rounding_adjustment(self):
 		si = create_sales_invoice(rate=24900, do_not_save=True)
 		for tax in ["Tax 1", "Tax2"]:
@@ -2607,146 +3478,6 @@ class TestSalesInvoice(ERPNextTestSuite):
 			self.assertEqual(expected_values[gle.account][0], gle.account)
 			self.assertEqual(expected_values[gle.account][1], gle.debit)
 			self.assertEqual(expected_values[gle.account][2], gle.credit)
-
-	@ERPNextTestSuite.change_settings("Selling Settings", {"allow_multiple_items": True})
-	def test_rounding_adjustment_2(self):
-		si = create_sales_invoice(rate=400, do_not_save=True)
-		for rate in [400.25, 600.30, 100.65]:
-			si.append(
-				"items",
-				{
-					"item_code": "_Test Item",
-					"warehouse": "_Test Warehouse - _TC",
-					"qty": 1,
-					"rate": rate,
-					"income_account": "Sales - _TC",
-					"cost_center": "_Test Cost Center - _TC",
-				},
-			)
-		for tax_account in ["_Test Account VAT - _TC", "_Test Account Service Tax - _TC"]:
-			si.append(
-				"taxes",
-				{
-					"charge_type": "On Net Total",
-					"account_head": tax_account,
-					"description": tax_account,
-					"rate": 9,
-					"cost_center": "_Test Cost Center - _TC",
-					"included_in_print_rate": 1,
-				},
-			)
-		si.save()
-		si.submit()
-		self.assertEqual(si.net_total, si.base_net_total)
-		self.assertEqual(si.net_total, 1272.20)
-		self.assertEqual(si.grand_total, 1501.20)
-		self.assertEqual(si.total_taxes_and_charges, 229)
-		self.assertEqual(si.rounding_adjustment, -0.20)
-
-		round_off_account = frappe.get_cached_value("Company", "_Test Company", "round_off_account")
-		expected_values = {
-			"_Test Account Service Tax - _TC": [0.0, 114.50],
-			"_Test Account VAT - _TC": [0.0, 114.50],
-			si.debit_to: [1501, 0.0],
-			round_off_account: [0.20, 0.0],
-			"Sales - _TC": [0.0, 1272.20],
-		}
-
-		gl_entries = frappe.db.sql(
-			"""select account, sum(debit) as debit, sum(credit) as credit
-			from `tabGL Entry` where voucher_type='Sales Invoice' and voucher_no=%s
-			group by account
-			order by account asc""",
-			si.name,
-			as_dict=1,
-		)
-
-		for gle in gl_entries:
-			expected_account_values = expected_values[gle.account]
-			self.assertEqual(expected_account_values[0], gle.debit)
-			self.assertEqual(expected_account_values[1], gle.credit)
-
-	@ERPNextTestSuite.change_settings("Selling Settings", {"allow_multiple_items": True})
-	def test_rounding_adjustment_3(self):
-		si = create_sales_invoice(do_not_save=True)
-		si.items = []
-		for d in [(1122, 2), (1122.01, 1), (1122.01, 1)]:
-			si.append(
-				"items",
-				{
-					"item_code": "_Test Item",
-					"gst_hsn_code": "999800",
-					"warehouse": "_Test Warehouse - _TC",
-					"qty": d[1],
-					"rate": d[0],
-					"income_account": "Sales - _TC",
-					"cost_center": "_Test Cost Center - _TC",
-				},
-			)
-		for tax_account in ["_Test Account VAT - _TC", "_Test Account Service Tax - _TC"]:
-			si.append(
-				"taxes",
-				{
-					"charge_type": "On Net Total",
-					"account_head": tax_account,
-					"description": tax_account,
-					"rate": 6,
-					"cost_center": "_Test Cost Center - _TC",
-					"included_in_print_rate": 1,
-				},
-			)
-
-		si.cost_center = "_Test Cost Center 2 - _TC"
-		si.location = "Block 1"
-
-		si.save()
-		si.submit()
-		self.assertEqual(si.net_total, si.base_net_total)
-		self.assertEqual(si.net_total, 4007.15)
-		self.assertEqual(si.grand_total, 4488.02)
-		self.assertEqual(si.total_taxes_and_charges, 480.86)
-		self.assertEqual(si.rounding_adjustment, -0.02)
-
-		round_off_account = frappe.get_cached_value("Company", "_Test Company", "round_off_account")
-		expected_values = dict(
-			(d[0], d)
-			for d in [
-				[si.debit_to, 4488.0, 0.0],
-				["_Test Account Service Tax - _TC", 0.0, 240.43],
-				["_Test Account VAT - _TC", 0.0, 240.43],
-				["Sales - _TC", 0.0, 4007.15],
-				[round_off_account, 0.01, 0.0],
-			]
-		)
-
-		gl_entries = frappe.db.sql(
-			"""select account, sum(debit) as debit, sum(credit) as credit
-			from `tabGL Entry` where voucher_type='Sales Invoice' and voucher_no=%s
-			group by account
-			order by account asc""",
-			si.name,
-			as_dict=1,
-		)
-
-		debit_credit_diff = 0
-		for gle in gl_entries:
-			self.assertEqual(expected_values[gle.account][0], gle.account)
-			self.assertEqual(expected_values[gle.account][1], gle.debit)
-			self.assertEqual(expected_values[gle.account][2], gle.credit)
-			debit_credit_diff += gle.debit - gle.credit
-
-		self.assertEqual(debit_credit_diff, 0)
-
-		round_off_gle = frappe.db.get_value(
-			"GL Entry",
-			{"voucher_type": "Sales Invoice", "voucher_no": si.name, "account": "Round Off - _TC"},
-			["cost_center", "location"],
-			as_dict=1,
-		)
-
-		if round_off_gle:
-			self.assertEqual(round_off_gle.cost_center, "_Test Cost Center 2 - _TC")
-			self.assertEqual(round_off_gle.location, "Block 1")
 
 	def test_sales_invoice_with_shipping_rule(self):
 		from erpnext.accounts.doctype.shipping_rule.test_shipping_rule import create_shipping_rule
@@ -2899,54 +3630,6 @@ class TestSalesInvoice(ERPNextTestSuite):
 		for gle in gl_entries:
 			self.assertEqual(expected_values[gle.account]["cost_center"], gle.cost_center)
 
-	@ERPNextTestSuite.change_settings(
-		"Accounts Settings",
-		{"book_deferred_entries_based_on": "Days", "book_deferred_entries_via_journal_entry": 0},
-	)
-	def test_deferred_revenue(self):
-		deferred_account = create_account(
-			account_name="Deferred Revenue",
-			parent_account="Current Liabilities - _TC",
-			company="_Test Company",
-		)
-
-		item = create_item("_Test Item for Deferred Accounting")
-		item.enable_deferred_revenue = 1
-		item.item_defaults[0].deferred_revenue_account = deferred_account
-		item.no_of_months = 12
-		item.save()
-
-		si = create_sales_invoice(item=item.name, posting_date="2019-01-10", do_not_submit=True)
-		si.items[0].enable_deferred_revenue = 1
-		si.items[0].service_start_date = "2019-01-10"
-		si.items[0].service_end_date = "2019-03-15"
-		si.items[0].deferred_revenue_account = deferred_account
-		si.save()
-		si.submit()
-
-		pda1 = frappe.get_doc(
-			doctype="Process Deferred Accounting",
-			posting_date=nowdate(),
-			start_date="2019-01-01",
-			end_date="2019-03-31",
-			type="Income",
-			company="_Test Company",
-		)
-
-		pda1.insert()
-		pda1.submit()
-
-		expected_gle = [
-			[deferred_account, 33.85, 0.0, "2019-01-31"],
-			["Sales - _TC", 0.0, 33.85, "2019-01-31"],
-			[deferred_account, 43.08, 0.0, "2019-02-28"],
-			["Sales - _TC", 0.0, 43.08, "2019-02-28"],
-			[deferred_account, 23.07, 0.0, "2019-03-15"],
-			["Sales - _TC", 0.0, 23.07, "2019-03-15"],
-		]
-
-		check_gl_entries(self, si.name, expected_gle, "2019-01-30")
-
 	def test_deferred_revenue_missing_account(self):
 		si = create_sales_invoice(posting_date="2019-01-10", do_not_submit=True)
 		si.items[0].enable_deferred_revenue = 1
@@ -2954,54 +3637,6 @@ class TestSalesInvoice(ERPNextTestSuite):
 		si.items[0].service_end_date = "2019-03-15"
 
 		self.assertRaises(frappe.ValidationError, si.save)
-
-	@ERPNextTestSuite.change_settings(
-		"Accounts Settings",
-		{"book_deferred_entries_based_on": "Months", "book_deferred_entries_via_journal_entry": 0},
-	)
-	def test_fixed_deferred_revenue(self):
-		deferred_account = create_account(
-			account_name="Deferred Revenue",
-			parent_account="Current Liabilities - _TC",
-			company="_Test Company",
-		)
-
-		item = create_item("_Test Item for Deferred Accounting")
-		item.enable_deferred_revenue = 1
-		item.deferred_revenue_account = deferred_account
-		item.no_of_months = 12
-		item.save()
-
-		si = create_sales_invoice(item=item.name, posting_date="2019-01-16", rate=50000, do_not_submit=True)
-		si.items[0].enable_deferred_revenue = 1
-		si.items[0].service_start_date = "2019-01-16"
-		si.items[0].service_end_date = "2019-03-31"
-		si.items[0].deferred_revenue_account = deferred_account
-		si.save()
-		si.submit()
-
-		pda1 = frappe.get_doc(
-			doctype="Process Deferred Accounting",
-			posting_date="2019-03-31",
-			start_date="2019-01-01",
-			end_date="2019-03-31",
-			type="Income",
-			company="_Test Company",
-		)
-
-		pda1.insert()
-		pda1.submit()
-
-		expected_gle = [
-			[deferred_account, 10000.0, 0.0, "2019-01-31"],
-			["Sales - _TC", 0.0, 10000.0, "2019-01-31"],
-			[deferred_account, 20000.0, 0.0, "2019-02-28"],
-			["Sales - _TC", 0.0, 20000.0, "2019-02-28"],
-			[deferred_account, 20000.0, 0.0, "2019-03-31"],
-			["Sales - _TC", 0.0, 20000.0, "2019-03-31"],
-		]
-
-		check_gl_entries(self, si.name, expected_gle, "2019-01-30")
 
 	def test_validate_inter_company_transaction_address_links(self):
 		def _validate_address_link(address, link_doctype, link_name):
@@ -3509,109 +4144,6 @@ class TestSalesInvoice(ERPNextTestSuite):
 
 		si.submit()
 
-	@ERPNextTestSuite.change_settings("Selling Settings", {"enable_discount_accounting": 1})
-	def test_sales_invoice_with_discount_accounting_enabled(self):
-		discount_account = create_account(
-			account_name="Discount Account",
-			parent_account="Indirect Expenses - _TC",
-			company="_Test Company",
-		)
-		si = create_sales_invoice(discount_account=discount_account, discount_percentage=10, rate=90)
-
-		expected_gle = [
-			["Debtors - _TC", 90.0, 0.0, nowdate()],
-			["Discount Account - _TC", 10.0, 0.0, nowdate()],
-			["Sales - _TC", 0.0, 100.0, nowdate()],
-		]
-
-		check_gl_entries(self, si.name, expected_gle, add_days(nowdate(), -1))
-
-	@ERPNextTestSuite.change_settings("Selling Settings", {"enable_discount_accounting": 1})
-	def test_additional_discount_for_sales_invoice_with_discount_accounting_enabled(self):
-		from erpnext.accounts.doctype.repost_accounting_ledger.test_repost_accounting_ledger import (
-			update_repost_settings,
-		)
-
-		update_repost_settings()
-
-		additional_discount_account = create_account(
-			account_name="Discount Account",
-			parent_account="Indirect Expenses - _TC",
-			company="_Test Company",
-		)
-
-		create_account(
-			account_name="TDS Payable",
-			account_type="Tax",
-			parent_account="Duties and Taxes - _TC",
-			company="_Test Company",
-		)
-
-		si = create_sales_invoice(parent_cost_center="Main - _TC", do_not_save=1)
-		si.apply_discount_on = "Grand Total"
-		si.additional_discount_account = additional_discount_account
-		si.additional_discount_percentage = 20
-		si.append(
-			"taxes",
-			{
-				"charge_type": "On Net Total",
-				"account_head": "_Test Account VAT - _TC",
-				"cost_center": "Main - _TC",
-				"description": "Test",
-				"rate": 10,
-			},
-		)
-		si.submit()
-
-		expected_gle = [
-			["_Test Account VAT - _TC", 0.0, 10.0, nowdate()],
-			["Debtors - _TC", 88, 0.0, nowdate()],
-			["Discount Account - _TC", 22.0, 0.0, nowdate()],
-			["Sales - _TC", 0.0, 100.0, nowdate()],
-		]
-
-		check_gl_entries(self, si.name, expected_gle, add_days(nowdate(), -1))
-
-		# Update Invoice post submit and then check GL Entries again
-
-		si.load_from_db()
-		si.items[0].income_account = "Service - _TC"
-		si.additional_discount_account = "_Test Account Sales - _TC"
-		si.taxes[0].account_head = "TDS Payable - _TC"
-		# Ledger reposted implicitly upon 'Update After Submit'
-		si.save()
-
-		expected_gle = [
-			["_Test Account Sales - _TC", 22.0, 0.0, nowdate()],
-			["Debtors - _TC", 88, 0.0, nowdate()],
-			["Service - _TC", 0.0, 100.0, nowdate()],
-			["TDS Payable - _TC", 0.0, 10.0, nowdate()],
-		]
-
-		check_gl_entries(self, si.name, expected_gle, add_days(nowdate(), -1))
-
-		# cases where distributed discount amount is not set
-		frappe.db.set_value(
-			"Sales Invoice Item",
-			{"name": ["in", [d.name for d in si.items]]},
-			"distributed_discount_amount",
-			0,
-		)
-
-		si.load_from_db()
-		si.additional_discount_account = additional_discount_account
-		# Ledger reposted implicitly upon 'Update After Submit'
-		si.save()
-
-		expected_gle = [
-			["Debtors - _TC", 88, 0.0, nowdate()],
-			["Discount Account - _TC", 22.0, 0.0, nowdate()],
-			["Service - _TC", 0.0, 100.0, nowdate()],
-			["TDS Payable - _TC", 0.0, 10.0, nowdate()],
-		]
-
-		check_gl_entries(self, si.name, expected_gle, add_days(nowdate(), -1))
-
 	def test_asset_depreciation_on_sale_with_pro_rata(self):
 		"""
 		Tests if an Asset set to depreciate yearly on June 30, that gets sold on Sept 30, creates an additional depreciation entry on its date of sale.
@@ -3834,52 +4366,6 @@ class TestSalesInvoice(ERPNextTestSuite):
 		party_link.delete()
 		frappe.db.set_single_value("Accounts Settings", "enable_common_party_accounting", 0)
 
-	@ERPNextTestSuite.change_settings("Accounts Settings", {"enable_common_party_accounting": True})
-	def test_sales_invoice_return_common_party_je_has_no_negative_amounts(self):
-		from erpnext.accounts.doctype.opening_invoice_creation_tool.test_opening_invoice_creation_tool import (
-			make_customer,
-		)
-		from erpnext.accounts.doctype.party_link.party_link import create_party_link
-		from erpnext.buying.doctype.supplier.test_supplier import create_supplier
-		from erpnext.controllers.sales_and_purchase_return import make_return_doc
-
-		customer = make_customer(customer="_Test Common Party Return SI")
-		supplier = create_supplier(supplier_name="_Test Common Party Return SI").name
-		party_link = create_party_link("Supplier", supplier, customer)
-
-		si = create_sales_invoice(customer=customer, parent_cost_center="_Test Cost Center - _TC")
-
-		return_si = make_return_doc(si.doctype, si.name)
-		return_si.submit()
-
-		# JE for the return should credit the supplier (primary/advance) account
-		# and debit the customer (secondary/reconciliation) account — all positive amounts
-		jv_accounts = frappe.get_all(
-			"Journal Entry Account",
-			filters={"reference_type": return_si.doctype, "reference_name": return_si.name, "docstatus": 1},
-			fields=["debit_in_account_currency", "credit_in_account_currency", "account"],
-		)
-
-		self.assertTrue(jv_accounts, "Expected a Journal Entry for the return invoice")
-		for row in jv_accounts:
-			self.assertGreaterEqual(
-				row.debit_in_account_currency,
-				0,
-				f"Negative debit on account {row.account}",
-			)
-			self.assertGreaterEqual(
-				row.credit_in_account_currency,
-				0,
-				f"Negative credit on account {row.account}",
-			)
-
-		# Customer (secondary) account must be debited, not credited
-		customer_row = next(r for r in jv_accounts if r.account == return_si.debit_to)
-		self.assertGreater(customer_row.debit_in_account_currency, 0)
-		self.assertEqual(customer_row.credit_in_account_currency, 0)
-
-		party_link.delete()
-
 	def test_payment_statuses(self):
 		from erpnext.accounts.doctype.payment_entry.test_payment_entry import get_payment_entry
 
@@ -4016,110 +4502,6 @@ class TestSalesInvoice(ERPNextTestSuite):
 		finally:
 			frappe.db.set_value("Company", "_Test Company", "accounts_frozen_till_date", None)
 
-	@ERPNextTestSuite.change_settings("Accounts Settings", {"over_billing_allowance": 0})
-	@ERPNextTestSuite.change_settings("Selling Settings", {"allow_multiple_items": 1})
-	def test_over_billing_case_against_delivery_note(self):
-		"""
-		Test a case where duplicating the item with qty = 1 in the invoice
-		allows overbilling even if it is disabled
-		"""
-		from erpnext.stock.doctype.delivery_note.test_delivery_note import create_delivery_note
-
-		dn = create_delivery_note()
-		dn.submit()
-
-		si = make_sales_invoice(dn.name)
-		item_copy = frappe.copy_doc(si.items[0])
-		si.save()
-
-		si.items = []  # Clear existing items
-		si.append("items", item_copy)
-		si.save()
-
-		si.append("items", item_copy)
-		with self.assertRaises(frappe.ValidationError) as err:
-			si.save()
-
-		self.assertIn("cannot overbill", str(err.exception).lower())
-		dn.cancel()
-
-	@ERPNextTestSuite.change_settings(
-		"Accounts Settings",
-		{
-			"book_deferred_entries_via_journal_entry": 1,
-			"submit_journal_entries": 1,
-		},
-	)
-	def test_multi_currency_deferred_revenue_via_journal_entry(self):
-		deferred_account = create_account(
-			account_name="Deferred Revenue",
-			parent_account="Current Liabilities - _TC",
-			company="_Test Company",
-		)
-
-		item = create_item("_Test Item for Deferred Accounting")
-		item.enable_deferred_expense = 1
-		item.item_defaults[0].deferred_revenue_account = deferred_account
-		item.save()
-
-		si = create_sales_invoice(
-			customer="_Test Customer USD",
-			currency="USD",
-			item=item.name,
-			qty=1,
-			rate=100,
-			conversion_rate=60,
-			do_not_save=True,
-		)
-
-		si.set_posting_time = 1
-		si.posting_date = "2019-01-01"
-		si.debit_to = "_Test Receivable USD - _TC"
-		si.items[0].enable_deferred_revenue = 1
-		si.items[0].service_start_date = "2019-01-01"
-		si.items[0].service_end_date = "2019-03-30"
-		si.items[0].deferred_expense_account = deferred_account
-		si.save()
-		si.submit()
-
-		frappe.db.set_value("Company", "_Test Company", "accounts_frozen_till_date", getdate("2019-01-31"))
-
-		pda1 = frappe.get_doc(
-			doctype="Process Deferred Accounting",
-			posting_date=nowdate(),
-			start_date="2019-01-01",
-			end_date="2019-03-31",
-			type="Income",
-			company="_Test Company",
-		)
-
-		pda1.insert()
-		pda1.submit()
-
-		expected_gle = [
-			["Sales - _TC", 0.0, 2089.89, "2019-01-28"],
-			[deferred_account, 2089.89, 0.0, "2019-01-28"],
-			["Sales - _TC", 0.0, 1887.64, "2019-02-28"],
-			[deferred_account, 1887.64, 0.0, "2019-02-28"],
-			["Sales - _TC", 0.0, 2022.47, "2019-03-15"],
-			[deferred_account, 2022.47, 0.0, "2019-03-15"],
-		]
-
-		gl_entries = frappe.db.sql(
-			"""select account, debit, credit, posting_date
-			from `tabGL Entry`
-			where voucher_type='Journal Entry' and voucher_detail_no=%s and posting_date <= %s
-			order by posting_date asc, account asc""",
-			(si.items[0].name, si.posting_date),
-			as_dict=1,
-		)
-
-		for i, gle in enumerate(gl_entries):
-			self.assertEqual(expected_gle[i][0], gle.account)
-			self.assertEqual(expected_gle[i][1], gle.credit)
-			self.assertEqual(expected_gle[i][2], gle.debit)
-			self.assertEqual(getdate(expected_gle[i][3]), gle.posting_date)
-
 	def test_standalone_serial_no_return(self):
 		si = create_sales_invoice(
 			item_code="_Test Serialized Item With Series", update_stock=True, is_return=True, qty=-1
@@ -4158,66 +4540,6 @@ class TestSalesInvoice(ERPNextTestSuite):
 		finally:
 			account.disabled = 0
 			account.save()
-
-	@ERPNextTestSuite.change_settings("Accounts Settings", {"unlink_payment_on_cancellation_of_invoice": 1})
-	def test_gain_loss_with_advance_entry(self):
-		from erpnext.accounts.doctype.journal_entry.test_journal_entry import make_journal_entry
-
-		jv = make_journal_entry("_Test Receivable USD - _TC", "_Test Bank - _TC", -7000, save=False)
-
-		jv.accounts[0].exchange_rate = 70
-		jv.accounts[0].credit_in_account_currency = 100
-		jv.accounts[0].party_type = "Customer"
-		jv.accounts[0].party = "_Test Customer USD"
-
-		jv.save()
-		jv.submit()
-
-		si = create_sales_invoice(
-			customer="_Test Customer USD",
-			debit_to="_Test Receivable USD - _TC",
-			currency="USD",
-			conversion_rate=75,
-			do_not_save=1,
-			rate=100,
-		)
-
-		si.append(
-			"advances",
-			{
-				"reference_type": "Journal Entry",
-				"reference_name": jv.name,
-				"reference_row": jv.accounts[0].name,
-				"advance_amount": 100,
-				"allocated_amount": 100,
-				"ref_exchange_rate": 70,
-			},
-		)
-		si.save()
-		si.submit()
-		expected_gle = [
-			["_Test Receivable USD - _TC", 7500.0, 0.0, nowdate()],
-			["Sales - _TC", 0.0, 7500.0, nowdate()],
-		]
-		check_gl_entries(self, si.name, expected_gle, nowdate())
-
-		si.reload()
-		self.assertEqual(si.outstanding_amount, 0)
-		journals = frappe.db.get_all(
-			"Journal Entry Account",
-			filters={"reference_type": "Sales Invoice", "reference_name": si.name, "docstatus": 1},
-			pluck="parent",
-		)
-		journals = [x for x in journals if x != jv.name]
-		self.assertEqual(len(journals), 1)
-		je_type = frappe.get_cached_value("Journal Entry", journals[0], "voucher_type")
-		self.assertEqual(je_type, "Exchange Gain Or Loss")
-		frappe.db.get_all(
-			"Payment Ledger Entry",
-			filters={"against_voucher_no": si.name, "delinked": 0},
-			fields=[{"SUM": "amount"}, {"SUM": "amount_in_account_currency"}],
-			as_list=1,
-		)
 
 	def test_batch_expiry_for_sales_invoice_return(self):
 		from erpnext.controllers.sales_and_purchase_return import make_return_doc
@@ -4321,32 +4643,6 @@ class TestSalesInvoice(ERPNextTestSuite):
 		self.assertEqual(si.outstanding_amount, 0)
 
 		set_advance_flag(company="_Test Company", flag=0, default_account="")
-
-	@ERPNextTestSuite.change_settings("Selling Settings", {"customer_group": None, "territory": None})
-	def test_sales_invoice_without_customer_group_and_territory(self):
-		# create a customer
-		if not frappe.db.exists("Customer", "_Test Simple Customer"):
-			customer_dict = get_customer_dict("_Test Simple Customer")
-			customer_dict.pop("customer_group")
-			customer_dict.pop("territory")
-			customer = frappe.get_doc(customer_dict).insert(ignore_permissions=True)
-
-			self.assertEqual(customer.customer_group, None)
-			self.assertEqual(customer.territory, None)
-
-		# create a sales invoice
-		si = create_sales_invoice(customer="_Test Simple Customer")
-		self.assertEqual(si.docstatus, 1)
-		self.assertEqual(si.customer_group, None)
-		self.assertEqual(si.territory, None)
-
-	@ERPNextTestSuite.change_settings("Selling Settings", {"allow_negative_rates_for_items": 0})
-	def test_sales_return_negative_rate(self):
-		si = create_sales_invoice(is_return=1, qty=-2, rate=-10, do_not_save=True)
-		self.assertRaises(frappe.ValidationError, si.save)
-
-		si.items[0].rate = 10
-		si.save()
 
 	def test_partial_allocation_on_advance_as_liability(self):
 		from erpnext.accounts.doctype.payment_entry.test_payment_entry import create_payment_entry
@@ -4726,199 +5022,6 @@ class TestSalesInvoice(ERPNextTestSuite):
 		si.save()
 		return si
 
-	@ERPNextTestSuite.change_settings("Selling Settings", {"allow_multiple_items": True})
-	def test_rounding_validation_for_opening_with_inclusive_tax(self):
-		si = self._create_opening_invoice_with_inclusive_tax()
-		# 'Round Off for Opening' not set in Company master
-		# Ledger level validation must be thrown
-		self.assertRaises(frappe.ValidationError, si.submit)
-
-	@ERPNextTestSuite.change_settings("Selling Settings", {"allow_multiple_items": True})
-	def test_ledger_entries_on_opening_invoice_with_rounding_loss_by_inclusive_tax(self):
-		si = self._create_opening_invoice_with_inclusive_tax()
-		# 'Round Off for Opening' is set in Company master
-		self._create_opening_roundoff_account(si.company)
-
-		si.submit()
-		actual = frappe.db.get_all(
-			"GL Entry",
-			filters={"voucher_no": si.name, "is_opening": "Yes", "is_cancelled": False},
-			fields=["account", "debit", "credit", "is_opening"],
-			order_by="account,debit",
-		)
-		expected = [
-			{"account": "_Test Account Service Tax - _TC", "debit": 0.0, "credit": 6.9, "is_opening": "Yes"},
-			{"account": "Debtors - _TC", "debit": 145.0, "credit": 0.0, "is_opening": "Yes"},
-			{"account": "Round Off for Opening - _TC", "debit": 0.0, "credit": 0.01, "is_opening": "Yes"},
-			{"account": "Temporary Opening - _TC", "debit": 0.0, "credit": 138.09, "is_opening": "Yes"},
-		]
-		self.assertEqual(len(actual), 4)
-		self.assertEqual(expected, actual)
-
-	@ERPNextTestSuite.change_settings("Accounts Settings", {"enable_common_party_accounting": True})
-	def test_common_party_with_foreign_currency_jv(self):
-		from erpnext.accounts.doctype.account.test_account import create_account
-		from erpnext.accounts.doctype.opening_invoice_creation_tool.test_opening_invoice_creation_tool import (
-			make_customer,
-		)
-		from erpnext.accounts.doctype.party_link.party_link import create_party_link
-		from erpnext.buying.doctype.supplier.test_supplier import create_supplier
-		from erpnext.setup.utils import get_exchange_rate
-
-		creditors = create_account(
-			account_name="Creditors USD",
-			parent_account="Accounts Payable - _TC",
-			company="_Test Company",
-			account_currency="USD",
-			account_type="Payable",
-		)
-		debtors = create_account(
-			account_name="Debtors USD",
-			parent_account="Accounts Receivable - _TC",
-			company="_Test Company",
-			account_currency="USD",
-			account_type="Receivable",
-		)
-
-		# create a customer
-		customer = make_customer(customer="_Test Common Party USD")
-		cust_doc = frappe.get_doc("Customer", customer)
-		cust_doc.default_currency = "USD"
-		test_account_details = {
-			"company": "_Test Company",
-			"account": debtors,
-		}
-		cust_doc.append("accounts", test_account_details)
-		cust_doc.save()
-
-		# create a supplier
-		supplier = create_supplier(supplier_name="_Test Common Party USD").name
-		supp_doc = frappe.get_doc("Supplier", supplier)
-		supp_doc.default_currency = "USD"
-		test_account_details = {
-			"company": "_Test Company",
-			"account": creditors,
-		}
-		supp_doc.append("accounts", test_account_details)
-		supp_doc.save()
-
-		# create a party link between customer & supplier
-		create_party_link("Supplier", supplier, customer)
-
-		# create a sales invoice
-		si = create_sales_invoice(
-			customer=customer,
-			currency="USD",
-			conversion_rate=get_exchange_rate("USD", "INR"),
-			debit_to=debtors,
-			do_not_save=1,
-		)
-		si.party_account_currency = "USD"
-		si.save()
-		si.submit()
-
-		# check outstanding of sales invoice
-		si.reload()
-		self.assertEqual(si.status, "Paid")
-		self.assertEqual(flt(si.outstanding_amount), 0.0)
-
-		# check creation of journal entry
-		jv = frappe.get_all(
-			"Journal Entry Account",
-			{
-				"account": si.debit_to,
-				"party_type": "Customer",
-				"party": si.customer,
-				"reference_type": si.doctype,
-				"reference_name": si.name,
-			},
-			pluck="credit_in_account_currency",
-		)
-		self.assertTrue(jv)
-		self.assertEqual(jv[0], si.grand_total)
-
-	@ERPNextTestSuite.change_settings("Accounts Settings", {"enable_common_party_accounting": True})
-	def test_common_party_with_different_currency_in_debtor_and_creditor(self):
-		from erpnext.accounts.doctype.account.test_account import create_account
-		from erpnext.accounts.doctype.opening_invoice_creation_tool.test_opening_invoice_creation_tool import (
-			make_customer,
-		)
-		from erpnext.accounts.doctype.party_link.party_link import create_party_link
-		from erpnext.buying.doctype.supplier.test_supplier import create_supplier
-		from erpnext.setup.utils import get_exchange_rate
-
-		creditors = create_account(
-			account_name="Creditors INR",
-			parent_account="Accounts Payable - _TC",
-			company="_Test Company",
-			account_currency="INR",
-			account_type="Payable",
-		)
-		debtors = create_account(
-			account_name="Debtors USD",
-			parent_account="Accounts Receivable - _TC",
-			company="_Test Company",
-			account_currency="USD",
-			account_type="Receivable",
-		)
-
-		# create a customer
-		customer = make_customer(customer="_Test Common Party USD")
-		cust_doc = frappe.get_doc("Customer", customer)
-		cust_doc.default_currency = "USD"
-		test_account_details = {
-			"company": "_Test Company",
-			"account": debtors,
-		}
-		cust_doc.append("accounts", test_account_details)
-		cust_doc.save()
-
-		# create a supplier
-		supplier = create_supplier(supplier_name="_Test Common Party INR").name
-		supp_doc = frappe.get_doc("Supplier", supplier)
-		supp_doc.default_currency = "INR"
-		test_account_details = {
-			"company": "_Test Company",
-			"account": creditors,
-		}
-		supp_doc.append("accounts", test_account_details)
-		supp_doc.save()
-
-		# create a party link between customer & supplier
-		create_party_link("Supplier", supplier, customer)
-
-		# create a sales invoice
-		si = create_sales_invoice(
-			customer=customer,
-			currency="USD",
-			conversion_rate=get_exchange_rate("USD", "INR"),
-			debit_to=debtors,
-			do_not_save=1,
-		)
-		si.party_account_currency = "USD"
-		si.save()
-		si.submit()
-
-		# check outstanding of sales invoice
-		si.reload()
-		self.assertEqual(si.status, "Paid")
-		self.assertEqual(flt(si.outstanding_amount), 0.0)
-
-		# check creation of journal entry
-		jv = frappe.get_all(
-			"Journal Entry Account",
-			{
-				"account": si.debit_to,
-				"party_type": "Customer",
-				"party": si.customer,
-				"reference_type": si.doctype,
-				"reference_name": si.name,
-			},
-			pluck="credit_in_account_currency",
-		)
-		self.assertTrue(jv)
-		self.assertEqual(jv[0], si.grand_total)
-
 	def test_invoice_remarks(self):
 		si = frappe.copy_doc(self.globalTestRecords["Sales Invoice"][0])
 		si.po_no = "Test PO"
@@ -4945,49 +5048,6 @@ class TestSalesInvoice(ERPNextTestSuite):
 		)
 
 		self.assertTrue(all([x == "Credit Note" for x in gl_entries]))
-
-	@ERPNextTestSuite.change_settings("Selling Settings", {"sales_update_frequency": "Each Transaction"})
-	def test_total_billed_amount(self):
-		si = create_sales_invoice(do_not_submit=True)
-
-		project = frappe.new_doc("Project")
-		project.company = "_Test Company"
-		project.project_name = "Test Total Billed Amount"
-		project.save()
-
-		si.project = project.name
-		si.save()
-		si.submit()
-
-		doc = frappe.get_doc("Project", project.name)
-		self.assertEqual(doc.total_billed_amount, si.grand_total)
-
-	@ERPNextTestSuite.change_settings("Selling Settings", {"allow_multiple_items": True})
-	@ERPNextTestSuite.change_settings("Selling Settings", {"sales_update_frequency": "Each Transaction"})
-	def test_total_billed_amount_with_different_projects(self):
-		# This test case is for checking the scenario where project is set at document level and for **some** child items only, not all
-		from copy import copy
-
-		si = create_sales_invoice(do_not_submit=True)
-
-		project = frappe.new_doc("Project")
-		project.company = "_Test Company"
-		project.project_name = "Test Total Billed Amount"
-		project.save()
-
-		si.project = project.name
-		si.items.append(copy(si.items[0]))
-		si.items.append(copy(si.items[0]))
-		si.items[0].project = project.name
-		si.items[1].project = project.name
-		# Not setting project on last item
-		si.items[1].insert()
-		si.items[2].insert()
-		si.submit()
-
-		project.reload()
-		self.assertIsNone(si.items[2].project)
-		self.assertEqual(project.total_billed_amount, 300)
 
 	def test_pos_returns_with_party_account_currency(self):
 		from erpnext.accounts.doctype.sales_invoice.mapper import make_sales_return
@@ -5295,66 +5355,6 @@ class TestSalesInvoice(ERPNextTestSuite):
 		self.assertEqual(change_in_value, 13.02 * -1)
 
 		doc.db_set("do_not_use_batchwise_valuation", original_value)
-
-	@ERPNextTestSuite.change_settings("Selling Settings", {"set_zero_rate_for_expired_batch": True})
-	def test_zero_valuation_for_standalone_credit_note_with_expired_batch(self):
-		item_code = "_Test Item for Expiry Batch Zero Valuation"
-		make_item_for_si(
-			item_code,
-			{
-				"is_stock_item": 1,
-				"has_batch_no": 1,
-				"has_expiry_date": 1,
-				"shelf_life_in_days": 2,
-				"create_new_batch": 1,
-				"batch_number_series": "TBATCH-EBZV.####",
-			},
-		)
-
-		se = make_stock_entry(
-			item_code=item_code,
-			qty=10,
-			target="_Test Warehouse - _TC",
-			rate=100,
-		)
-
-		# fetch batch no from bundle
-		batch_no = get_batch_from_bundle(se.items[0].serial_and_batch_bundle)
-
-		si = create_sales_invoice(
-			posting_date=add_days(nowdate(), 3),
-			item=item_code,
-			qty=-10,
-			rate=100,
-			is_return=1,
-			update_stock=1,
-			use_serial_batch_fields=1,
-			do_not_save=1,
-			do_not_submit=1,
-		)
-
-		si.items[0].batch_no = batch_no
-		si.save()
-		si.submit()
-
-		si.reload()
-		# check zero incoming rate in voucher
-		self.assertEqual(si.items[0].incoming_rate, 0.0)
-
-		# chekc zero incoming rate in stock ledger
-		stock_ledger_entry = frappe.db.get_value(
-			"Stock Ledger Entry",
-			{
-				"voucher_type": "Sales Invoice",
-				"voucher_no": si.name,
-				"item_code": item_code,
-				"warehouse": "_Test Warehouse - _TC",
-			},
-			["incoming_rate", "valuation_rate"],
-			as_dict=True,
-		)
-
-		self.assertEqual(stock_ledger_entry.incoming_rate, 0.0)
 
 	def test_inter_company_transaction_cost_center(self):
 		si = create_sales_invoice(
