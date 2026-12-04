@@ -974,6 +974,39 @@ def test_download_data_timerange(mocker, markets, time_machine, time, tzoffset):
     assert dl_mock.call_args_list[0][1]["timerange"].startts == int(dt_utc(2020, 1, 1).timestamp())
 
 
+@pytest.mark.usefixtures("init_persistence")
+def test_show_trades(mocker, fee, capsys, caplog):
+    mocker.patch("freqtrade.persistence.init_db")
+    create_mock_trades(fee, False)
+    args = ["show-trades", "--db-url", "sqlite:///"]
+    pargs = get_args(args)
+    pargs["config"] = None
+    start_show_trades(pargs)
+    assert log_has(f"Printing {MOCK_TRADE_COUNT} Trades: ", caplog)
+    captured = capsys.readouterr()
+    assert "Trade(id=1" in captured.out
+    assert "Trade(id=2" in captured.out
+    assert "Trade(id=3" in captured.out
+    args = ["show-trades", "--db-url", "sqlite:///", "--print-json", "--trade-ids", "1", "2"]
+    pargs = get_args(args)
+    pargs["config"] = None
+    start_show_trades(pargs)
+
+    captured = capsys.readouterr()
+    assert log_has("Printing 2 Trades: ", caplog)
+    assert '"trade_id": 1' in captured.out
+    assert '"trade_id": 2' in captured.out
+    assert '"trade_id": 3' not in captured.out
+    args = [
+        "show-trades",
+    ]
+    pargs = get_args(args)
+    pargs["config"] = None
+
+    with pytest.raises(OperationalException, match=r"--db-url is required for this command."):
+        start_show_trades(pargs)
+
+
 def test_download_data_no_exchange(mocker):
     mocker.patch(
         "freqtrade.data.history.history_utils.refresh_backtest_ohlcv_data",
@@ -1951,39 +1984,6 @@ def test_start_list_trades_data(testdatadir, capsys):
     start_list_data(pargs)
     captured = capsys.readouterr()
     assert "Found trades data for 0 pairs." in captured.out
-
-
-@pytest.mark.usefixtures("init_persistence")
-def test_show_trades(mocker, fee, capsys, caplog):
-    mocker.patch("freqtrade.persistence.init_db")
-    create_mock_trades(fee, False)
-    args = ["show-trades", "--db-url", "sqlite:///"]
-    pargs = get_args(args)
-    pargs["config"] = None
-    start_show_trades(pargs)
-    assert log_has(f"Printing {MOCK_TRADE_COUNT} Trades: ", caplog)
-    captured = capsys.readouterr()
-    assert "Trade(id=1" in captured.out
-    assert "Trade(id=2" in captured.out
-    assert "Trade(id=3" in captured.out
-    args = ["show-trades", "--db-url", "sqlite:///", "--print-json", "--trade-ids", "1", "2"]
-    pargs = get_args(args)
-    pargs["config"] = None
-    start_show_trades(pargs)
-
-    captured = capsys.readouterr()
-    assert log_has("Printing 2 Trades: ", caplog)
-    assert '"trade_id": 1' in captured.out
-    assert '"trade_id": 2' in captured.out
-    assert '"trade_id": 3' not in captured.out
-    args = [
-        "show-trades",
-    ]
-    pargs = get_args(args)
-    pargs["config"] = None
-
-    with pytest.raises(OperationalException, match=r"--db-url is required for this command."):
-        start_show_trades(pargs)
 
 
 def test_backtesting_show(mocker, testdatadir, capsys):
