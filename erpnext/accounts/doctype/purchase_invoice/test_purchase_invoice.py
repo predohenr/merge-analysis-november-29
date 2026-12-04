@@ -53,6 +53,543 @@ class TestPurchaseInvoice(IntegrationTestCase, StockTestMixin):
 	def tearDownClass(cls):
 		unlink_payment_on_cancel_of_invoice(0)
 
+	@IntegrationTestCase.change_settings(
+		"Accounts Settings", {"unlink_payment_on_cancellation_of_invoice": 1}
+	)
+	def test_purchase_invoice_with_advance(self):
+		jv = frappe.copy_doc(self.globalTestRecords["Journal Entry"][1])
+		jv.insert()
+		jv.submit()
+
+		pi = frappe.copy_doc(self.globalTestRecords["Purchase Invoice"][0])
+		pi.disable_rounded_total = 1
+		pi.allocate_advances_automatically = 0
+		pi.append(
+			"advances",
+			{
+				"reference_type": "Journal Entry",
+				"reference_name": jv.name,
+				"reference_row": jv.get("accounts")[0].name,
+				"advance_amount": 400,
+				"allocated_amount": 300,
+				"remarks": jv.remark,
+			},
+		)
+		pi.insert()
+
+		self.assertEqual(pi.outstanding_amount, 1212.30)
+
+		pi.disable_rounded_total = 0
+		pi.get("payment_schedule")[0].payment_amount = 1512.0
+		pi.save()
+		self.assertEqual(pi.outstanding_amount, 1212.0)
+
+		pi.submit()
+		pi.load_from_db()
+
+		self.assertTrue(
+			frappe.db.sql(
+				"""select name from `tabJournal Entry Account`
+			where reference_type='Purchase Invoice'
+			and reference_name=%s and debit_in_account_currency=300""",
+				pi.name,
+			)
+		)
+
+		pi.cancel()
+
+		self.assertFalse(
+			frappe.db.sql(
+				"""select name from `tabJournal Entry Account`
+			where reference_type='Purchase Invoice' and reference_name=%s""",
+				pi.name,
+			)
+		)
+
+	@IntegrationTestCase.change_settings(
+		"Accounts Settings", {"unlink_payment_on_cancellation_of_invoice": 1}
+	)
+	def test_invoice_with_advance_and_multi_payment_terms(self):
+		jv = frappe.copy_doc(self.globalTestRecords["Journal Entry"][1])
+		jv.insert()
+		jv.submit()
+
+		pi = frappe.copy_doc(self.globalTestRecords["Purchase Invoice"][0])
+		pi.disable_rounded_total = 1
+		pi.allocate_advances_automatically = 0
+		pi.append(
+			"advances",
+			{
+				"reference_type": "Journal Entry",
+				"reference_name": jv.name,
+				"reference_row": jv.get("accounts")[0].name,
+				"advance_amount": 400,
+				"allocated_amount": 300,
+				"remarks": jv.remark,
+			},
+		)
+		pi.insert()
+
+		pi.update(
+			{
+				"payment_schedule": get_payment_terms(
+					"_Test Payment Term Template", pi.posting_date, pi.grand_total, pi.base_grand_total
+				)
+			}
+		)
+
+		pi.save()
+		pi.submit()
+		self.assertEqual(pi.payment_schedule[0].payment_amount, 606.15)
+		self.assertEqual(pi.payment_schedule[0].due_date, pi.posting_date)
+		self.assertEqual(pi.payment_schedule[1].payment_amount, 606.15)
+		self.assertEqual(pi.payment_schedule[1].due_date, add_days(pi.posting_date, 30))
+
+		pi.load_from_db()
+
+		self.assertTrue(
+			frappe.db.sql(
+				"select name from `tabJournal Entry Account` where reference_type='Purchase Invoice' and "
+				"reference_name=%s and debit_in_account_currency=300",
+				pi.name,
+			)
+		)
+
+		self.assertEqual(pi.outstanding_amount, 1212.30)
+
+		pi.cancel()
+
+		self.assertFalse(
+			frappe.db.sql(
+				"select name from `tabJournal Entry Account` where reference_type='Purchase Invoice' and "
+				"reference_name=%s",
+				pi.name,
+			)
+		)
+
+	@IntegrationTestCase.change_settings(
+		"Accounts Settings", {"unlink_payment_on_cancellation_of_invoice": 1}
+	)
+	def test_gain_loss_with_advance_entry(self):
+		unlink_enabled = frappe.db.get_single_value(
+			"Accounts Settings", "unlink_payment_on_cancellation_of_invoice"
+		)
+
+		frappe.db.set_single_value("Accounts Settings", "unlink_payment_on_cancellation_of_invoice", 1)
+
+		original_account = frappe.db.get_value("Company", "_Test Company", "exchange_gain_loss_account")
+		frappe.db.set_value(
+			"Company", "_Test Company", "exchange_gain_loss_account", "Exchange Gain/Loss - _TC"
+		)
+
+		pay = frappe.get_doc(
+			{
+				"doctype": "Payment Entry",
+				"company": "_Test Company",
+				"payment_type": "Pay",
+				"party_type": "Supplier",
+				"party": "_Test Supplier USD",
+				"paid_to": "_Test Payable USD - _TC",
+				"paid_from": "Cash - _TC",
+				"paid_amount": 70000,
+				"target_exchange_rate": 70,
+				"received_amount": 1000,
+			}
+		)
+		pay.insert()
+		pay.submit()
+
+		pi = make_purchase_invoice(
+			supplier="_Test Supplier USD",
+			currency="USD",
+			conversion_rate=75,
+			rate=500,
+			do_not_save=1,
+			qty=1,
+		)
+		pi.cost_center = "_Test Cost Center - _TC"
+		pi.advances = []
+		pi.append(
+			"advances",
+			{
+				"reference_type": "Payment Entry",
+				"reference_name": pay.name,
+				"advance_amount": 1000,
+				"remarks": pay.remarks,
+				"allocated_amount": 500,
+				"ref_exchange_rate": 70,
+			},
+		)
+		pi.save()
+		pi.submit()
+
+		creditors_account = pi.credit_to
+
+		expected_gle = [
+			["_Test Account Cost for Goods Sold - _TC", 37500.0],
+			["_Test Payable USD - _TC", -37500.0],
+		]
+
+		gl_entries = frappe.db.sql(
+			"""
+			select account, sum(debit - credit) as balance from `tabGL Entry`
+			where voucher_no=%s
+			group by account
+			order by account asc""",
+			(pi.name),
+			as_dict=1,
+		)
+
+		for i, gle in enumerate(gl_entries):
+			self.assertEqual(expected_gle[i][0], gle.account)
+			self.assertEqual(expected_gle[i][1], gle.balance)
+
+		pi.reload()
+		self.assertEqual(pi.outstanding_amount, 0)
+
+		total_debit_amount = frappe.db.get_all(
+			"Journal Entry Account",
+			{"account": creditors_account, "docstatus": 1, "reference_name": pi.name},
+			[{"SUM": "debit", "as": "amount"}],
+			group_by="reference_name",
+		)[0].amount
+		self.assertEqual(flt(total_debit_amount, 2), 2500)
+		jea_parent = frappe.db.get_all(
+			"Journal Entry Account",
+			filters={
+				"account": creditors_account,
+				"docstatus": 1,
+				"reference_name": pi.name,
+				"debit": 2500,
+				"debit_in_account_currency": 0,
+			},
+			fields=["parent"],
+		)[0]
+		self.assertEqual(
+			frappe.db.get_value("Journal Entry", jea_parent.parent, "voucher_type"), "Exchange Gain Or Loss"
+		)
+
+		pi_2 = make_purchase_invoice(
+			supplier="_Test Supplier USD",
+			currency="USD",
+			conversion_rate=73,
+			rate=500,
+			do_not_save=1,
+			qty=1,
+		)
+		pi_2.cost_center = "_Test Cost Center - _TC"
+		pi_2.advances = []
+		pi_2.append(
+			"advances",
+			{
+				"reference_type": "Payment Entry",
+				"reference_name": pay.name,
+				"advance_amount": 500,
+				"remarks": pay.remarks,
+				"allocated_amount": 500,
+				"ref_exchange_rate": 70,
+			},
+		)
+		pi_2.save()
+		pi_2.submit()
+
+		pi_2.reload()
+		self.assertEqual(pi_2.outstanding_amount, 0)
+
+		expected_gle = [
+			["_Test Account Cost for Goods Sold - _TC", 36500.0],
+			["_Test Payable USD - _TC", -36500.0],
+		]
+
+		gl_entries = frappe.db.sql(
+			"""
+			select account, sum(debit - credit) as balance from `tabGL Entry`
+			where voucher_no=%s
+			group by account order by account asc""",
+			(pi_2.name),
+			as_dict=1,
+		)
+
+		for i, gle in enumerate(gl_entries):
+			self.assertEqual(expected_gle[i][0], gle.account)
+			self.assertEqual(expected_gle[i][1], gle.balance)
+
+		expected_gle = [["_Test Payable USD - _TC", 70000.0], ["Cash - _TC", -70000.0]]
+
+		gl_entries = frappe.db.sql(
+			"""
+			select account, sum(debit - credit) as balance from `tabGL Entry`
+			where voucher_no=%s and is_cancelled=0
+			group by account order by account asc""",
+			(pay.name),
+			as_dict=1,
+		)
+
+		for i, gle in enumerate(gl_entries):
+			self.assertEqual(expected_gle[i][0], gle.account)
+			self.assertEqual(expected_gle[i][1], gle.balance)
+
+		total_debit_amount = frappe.db.get_all(
+			"Journal Entry Account",
+			{"account": creditors_account, "docstatus": 1, "reference_name": pi_2.name},
+			[{"SUM": "debit", "as": "amount"}],
+			group_by="reference_name",
+		)[0].amount
+		self.assertEqual(flt(total_debit_amount, 2), 1500)
+		jea_parent_2 = frappe.db.get_all(
+			"Journal Entry Account",
+			filters={
+				"account": creditors_account,
+				"docstatus": 1,
+				"reference_name": pi_2.name,
+				"debit": 1500,
+				"debit_in_account_currency": 0,
+			},
+			fields=["parent"],
+		)[0]
+		self.assertEqual(
+			frappe.db.get_value("Journal Entry", jea_parent_2.parent, "voucher_type"),
+			"Exchange Gain Or Loss",
+		)
+
+		pi.reload()
+		pi.cancel()
+
+		self.assertEqual(frappe.db.get_value("Journal Entry", jea_parent.parent, "docstatus"), 2)
+
+		pi_2.reload()
+		pi_2.cancel()
+
+		self.assertEqual(frappe.db.get_value("Journal Entry", jea_parent_2.parent, "docstatus"), 2)
+
+		pay.reload()
+		pay.cancel()
+
+		frappe.db.set_single_value(
+			"Accounts Settings", "unlink_payment_on_cancellation_of_invoice", unlink_enabled
+		)
+		frappe.db.set_value("Company", "_Test Company", "exchange_gain_loss_account", original_account)
+
+	@IntegrationTestCase.change_settings(
+		"Accounts Settings", {"unlink_payment_on_cancellation_of_invoice": 1}
+	)
+	def test_purchase_invoice_advance_taxes(self):
+		from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+
+		frappe.db.set_single_value("Accounts Settings", "merge_similar_account_heads", 1)
+
+		company = "_Test Company"
+
+		tds_account_args = {
+			"doctype": "Account",
+			"account_name": "TDS Payable",
+			"account_type": "Tax",
+			"parent_account": frappe.db.get_value(
+				"Account", {"account_name": "Duties and Taxes", "company": company}
+			),
+			"company": company,
+		}
+
+		tds_account = create_account(**tds_account_args)
+		tax_withholding_category = "Test TDS - 194 - Dividends - Individual"
+
+		# Update tax withholding category with current fiscal year and rate details
+		create_tax_witholding_category(tax_withholding_category, company, tds_account)
+
+		# create a new supplier to test
+		supplier = create_supplier(
+			supplier_name="_Test TDS Advance Supplier",
+			tax_withholding_category=tax_withholding_category,
+		)
+
+		# Create Purchase Order with TDS applied
+		po = create_purchase_order(
+			do_not_save=1,
+			supplier=supplier.name,
+			rate=3000,
+			item="_Test Non Stock Item",
+			posting_date="2021-09-15",
+		)
+		po.save()
+		po.submit()
+
+		# Create Payment Entry Against the order
+		payment_entry = get_payment_entry(dt="Purchase Order", dn=po.name)
+		payment_entry.paid_from = "Cash - _TC"
+		payment_entry.apply_tds = 1
+		payment_entry.tax_withholding_category = tax_withholding_category
+		payment_entry.save()
+		payment_entry.submit()
+
+		# Check GLE for Payment Entry
+		expected_gle = [
+			["Cash - _TC", 0, 27000],
+			["Creditors - _TC", 30000, 0],
+			[tds_account, 0, 3000],
+		]
+
+		gl_entries = frappe.db.sql(
+			"""select account, debit, credit
+			from `tabGL Entry`
+			where voucher_type='Payment Entry' and voucher_no=%s
+			order by account asc""",
+			(payment_entry.name),
+			as_dict=1,
+		)
+
+		for i, gle in enumerate(gl_entries):
+			self.assertEqual(expected_gle[i][0], gle.account)
+			self.assertEqual(expected_gle[i][1], gle.debit)
+			self.assertEqual(expected_gle[i][2], gle.credit)
+
+		# Create Purchase Invoice against Purchase Order
+		purchase_invoice = get_mapped_purchase_invoice(po.name)
+		purchase_invoice.allocate_advances_automatically = 1
+		purchase_invoice.items[0].item_code = "_Test Non Stock Item"
+		purchase_invoice.items[0].expense_account = "_Test Account Cost for Goods Sold - _TC"
+		purchase_invoice.save()
+		purchase_invoice.submit()
+
+		# Check GLE for Purchase Invoice
+		# Zero net effect on final TDS payable on invoice
+		expected_gle = [["_Test Account Cost for Goods Sold - _TC", 30000], ["Creditors - _TC", -30000]]
+
+		gl_entries = frappe.db.sql(
+			"""select account, sum(debit - credit) as amount
+			from `tabGL Entry`
+			where voucher_type='Purchase Invoice' and voucher_no=%s
+			group by account
+			order by account asc""",
+			(purchase_invoice.name),
+			as_dict=1,
+		)
+
+		for i, gle in enumerate(gl_entries):
+			self.assertEqual(expected_gle[i][0], gle.account)
+			self.assertEqual(expected_gle[i][1], gle.amount)
+
+		payment_entry.load_from_db()
+		tax_allocated = sum(
+			[
+				entry.withholding_amount
+				for entry in payment_entry.get("tax_withholding_entries", [])
+				if entry.taxable_name
+			]
+		)
+		self.assertEqual(tax_allocated, 3000)
+
+		purchase_invoice.cancel()
+
+		payment_entry.load_from_db()
+		tax_allocated = sum(
+			[
+				entry.withholding_amount
+				for entry in payment_entry.get("tax_withholding_entries", [])
+				if entry.taxable_name
+			]
+		)
+		self.assertEqual(tax_allocated, 0)
+
+	@IntegrationTestCase.change_settings("Accounts Settings", {"automatically_fetch_payment_terms": 1})
+	def test_payment_allocation_for_payment_terms(self):
+		from erpnext.buying.doctype.purchase_order.test_purchase_order import (
+			create_pr_against_po,
+			create_purchase_order,
+		)
+		from erpnext.stock.doctype.purchase_receipt.purchase_receipt import (
+			make_purchase_invoice as make_pi_from_pr,
+		)
+
+		frappe.db.set_value(
+			"Payment Terms Template",
+			"_Test Payment Term Template",
+			"allocate_payment_based_on_payment_terms",
+			0,
+		)
+
+		po = create_purchase_order(do_not_save=1)
+		po.payment_terms_template = "_Test Payment Term Template"
+		po.save()
+		po.submit()
+
+		pr = create_pr_against_po(po.name, received_qty=4)
+		pi = make_pi_from_pr(pr.name)
+		self.assertEqual(pi.payment_schedule[0].payment_amount, 1000)
+
+		frappe.db.set_value(
+			"Payment Terms Template",
+			"_Test Payment Term Template",
+			"allocate_payment_based_on_payment_terms",
+			1,
+		)
+		pi = make_pi_from_pr(pr.name)
+		self.assertEqual(pi.payment_schedule[0].payment_amount, 1000)
+
+		frappe.db.set_value(
+			"Payment Terms Template",
+			"_Test Payment Term Template",
+			"allocate_payment_based_on_payment_terms",
+			0,
+		)
+
+	@IntegrationTestCase.change_settings("Buying Settings", {"supplier_group": None})
+	def test_purchase_invoice_without_supplier_group(self):
+		# Create a Supplier
+		test_supplier_name = "_Test Supplier Without Supplier Group"
+		if not frappe.db.exists("Supplier", test_supplier_name):
+			supplier = frappe.get_doc(
+				{
+					"doctype": "Supplier",
+					"supplier_name": test_supplier_name,
+				}
+			).insert(ignore_permissions=True)
+
+			self.assertEqual(supplier.supplier_group, None)
+
+		po = create_purchase_order(
+			supplier=test_supplier_name,
+			rate=3000,
+			item="_Test Non Stock Item",
+			posting_date="2021-09-15",
+		)
+
+		pi = make_purchase_invoice(supplier=test_supplier_name)
+
+		self.assertEqual(po.docstatus, 1)
+		self.assertEqual(pi.docstatus, 1)
+
+	@IntegrationTestCase.change_settings(
+		"Buying Settings", {"maintain_same_rate": 0, "set_landed_cost_based_on_purchase_invoice_rate": 1}
+	)
+	def test_pr_status_rate_adjusted_from_pi(self):
+		pr = make_purchase_receipt(qty=5, rate=100)
+		pi = create_purchase_invoice_from_receipt(pr.name)
+		pi.submit()
+		pr.reload()
+
+		# Inital check
+		self.assertEqual(pr.status, "Completed")
+
+		pi.reload()
+		pi.cancel()
+		pi = create_purchase_invoice_from_receipt(pr.name)
+		pi.items[0].rate = 80
+		pi.submit()
+		pr.reload()
+
+		# Test 1 : Adjustment amount is negative
+		self.assertEqual(pr.status, "Completed")
+
+		pi.reload()
+		pi.cancel()
+		pi = create_purchase_invoice_from_receipt(pr.name)
+		pi.items[0].rate = 120
+		pi.submit()
+		pr.reload()
+
+		# Test 2 : Adjustment amount is positive
+		self.assertEqual(pr.status, "Completed")
+
 	def tearDown(self):
 		frappe.db.rollback()
 
@@ -508,120 +1045,6 @@ class TestPurchaseInvoice(IntegrationTestCase, StockTestMixin):
 			self.assertEqual(tax.account_head, expected_values[i][0])
 			self.assertEqual(tax.tax_amount, expected_values[i][1])
 			self.assertEqual(tax.total, expected_values[i][2])
-
-	@IntegrationTestCase.change_settings(
-		"Accounts Settings", {"unlink_payment_on_cancellation_of_invoice": 1}
-	)
-	def test_purchase_invoice_with_advance(self):
-		jv = frappe.copy_doc(self.globalTestRecords["Journal Entry"][1])
-		jv.insert()
-		jv.submit()
-
-		pi = frappe.copy_doc(self.globalTestRecords["Purchase Invoice"][0])
-		pi.disable_rounded_total = 1
-		pi.allocate_advances_automatically = 0
-		pi.append(
-			"advances",
-			{
-				"reference_type": "Journal Entry",
-				"reference_name": jv.name,
-				"reference_row": jv.get("accounts")[0].name,
-				"advance_amount": 400,
-				"allocated_amount": 300,
-				"remarks": jv.remark,
-			},
-		)
-		pi.insert()
-
-		self.assertEqual(pi.outstanding_amount, 1212.30)
-
-		pi.disable_rounded_total = 0
-		pi.get("payment_schedule")[0].payment_amount = 1512.0
-		pi.save()
-		self.assertEqual(pi.outstanding_amount, 1212.0)
-
-		pi.submit()
-		pi.load_from_db()
-
-		self.assertTrue(
-			frappe.db.sql(
-				"""select name from `tabJournal Entry Account`
-			where reference_type='Purchase Invoice'
-			and reference_name=%s and debit_in_account_currency=300""",
-				pi.name,
-			)
-		)
-
-		pi.cancel()
-
-		self.assertFalse(
-			frappe.db.sql(
-				"""select name from `tabJournal Entry Account`
-			where reference_type='Purchase Invoice' and reference_name=%s""",
-				pi.name,
-			)
-		)
-
-	@IntegrationTestCase.change_settings(
-		"Accounts Settings", {"unlink_payment_on_cancellation_of_invoice": 1}
-	)
-	def test_invoice_with_advance_and_multi_payment_terms(self):
-		jv = frappe.copy_doc(self.globalTestRecords["Journal Entry"][1])
-		jv.insert()
-		jv.submit()
-
-		pi = frappe.copy_doc(self.globalTestRecords["Purchase Invoice"][0])
-		pi.disable_rounded_total = 1
-		pi.allocate_advances_automatically = 0
-		pi.append(
-			"advances",
-			{
-				"reference_type": "Journal Entry",
-				"reference_name": jv.name,
-				"reference_row": jv.get("accounts")[0].name,
-				"advance_amount": 400,
-				"allocated_amount": 300,
-				"remarks": jv.remark,
-			},
-		)
-		pi.insert()
-
-		pi.update(
-			{
-				"payment_schedule": get_payment_terms(
-					"_Test Payment Term Template", pi.posting_date, pi.grand_total, pi.base_grand_total
-				)
-			}
-		)
-
-		pi.save()
-		pi.submit()
-		self.assertEqual(pi.payment_schedule[0].payment_amount, 606.15)
-		self.assertEqual(pi.payment_schedule[0].due_date, pi.posting_date)
-		self.assertEqual(pi.payment_schedule[1].payment_amount, 606.15)
-		self.assertEqual(pi.payment_schedule[1].due_date, add_days(pi.posting_date, 30))
-
-		pi.load_from_db()
-
-		self.assertTrue(
-			frappe.db.sql(
-				"select name from `tabJournal Entry Account` where reference_type='Purchase Invoice' and "
-				"reference_name=%s and debit_in_account_currency=300",
-				pi.name,
-			)
-		)
-
-		self.assertEqual(pi.outstanding_amount, 1212.30)
-
-		pi.cancel()
-
-		self.assertFalse(
-			frappe.db.sql(
-				"select name from `tabJournal Entry Account` where reference_type='Purchase Invoice' and "
-				"reference_name=%s",
-				pi.name,
-			)
-		)
 
 	def test_total_purchase_cost_for_project(self):
 		if not frappe.db.exists("Project", {"project_name": "_Test Project for Purchase"}):
@@ -1289,329 +1712,6 @@ class TestPurchaseInvoice(IntegrationTestCase, StockTestMixin):
 		acc_settings.submit_journal_entriessubmit_journal_entries = 0
 		acc_settings.save()
 
-	@IntegrationTestCase.change_settings(
-		"Accounts Settings", {"unlink_payment_on_cancellation_of_invoice": 1}
-	)
-	def test_gain_loss_with_advance_entry(self):
-		unlink_enabled = frappe.db.get_single_value(
-			"Accounts Settings", "unlink_payment_on_cancellation_of_invoice"
-		)
-
-		frappe.db.set_single_value("Accounts Settings", "unlink_payment_on_cancellation_of_invoice", 1)
-
-		original_account = frappe.db.get_value("Company", "_Test Company", "exchange_gain_loss_account")
-		frappe.db.set_value(
-			"Company", "_Test Company", "exchange_gain_loss_account", "Exchange Gain/Loss - _TC"
-		)
-
-		pay = frappe.get_doc(
-			{
-				"doctype": "Payment Entry",
-				"company": "_Test Company",
-				"payment_type": "Pay",
-				"party_type": "Supplier",
-				"party": "_Test Supplier USD",
-				"paid_to": "_Test Payable USD - _TC",
-				"paid_from": "Cash - _TC",
-				"paid_amount": 70000,
-				"target_exchange_rate": 70,
-				"received_amount": 1000,
-			}
-		)
-		pay.insert()
-		pay.submit()
-
-		pi = make_purchase_invoice(
-			supplier="_Test Supplier USD",
-			currency="USD",
-			conversion_rate=75,
-			rate=500,
-			do_not_save=1,
-			qty=1,
-		)
-		pi.cost_center = "_Test Cost Center - _TC"
-		pi.advances = []
-		pi.append(
-			"advances",
-			{
-				"reference_type": "Payment Entry",
-				"reference_name": pay.name,
-				"advance_amount": 1000,
-				"remarks": pay.remarks,
-				"allocated_amount": 500,
-				"ref_exchange_rate": 70,
-			},
-		)
-		pi.save()
-		pi.submit()
-
-		creditors_account = pi.credit_to
-
-		expected_gle = [
-			["_Test Account Cost for Goods Sold - _TC", 37500.0],
-			["_Test Payable USD - _TC", -37500.0],
-		]
-
-		gl_entries = frappe.db.sql(
-			"""
-			select account, sum(debit - credit) as balance from `tabGL Entry`
-			where voucher_no=%s
-			group by account
-			order by account asc""",
-			(pi.name),
-			as_dict=1,
-		)
-
-		for i, gle in enumerate(gl_entries):
-			self.assertEqual(expected_gle[i][0], gle.account)
-			self.assertEqual(expected_gle[i][1], gle.balance)
-
-		pi.reload()
-		self.assertEqual(pi.outstanding_amount, 0)
-
-		total_debit_amount = frappe.db.get_all(
-			"Journal Entry Account",
-			{"account": creditors_account, "docstatus": 1, "reference_name": pi.name},
-			[{"SUM": "debit", "as": "amount"}],
-			group_by="reference_name",
-		)[0].amount
-		self.assertEqual(flt(total_debit_amount, 2), 2500)
-		jea_parent = frappe.db.get_all(
-			"Journal Entry Account",
-			filters={
-				"account": creditors_account,
-				"docstatus": 1,
-				"reference_name": pi.name,
-				"debit": 2500,
-				"debit_in_account_currency": 0,
-			},
-			fields=["parent"],
-		)[0]
-		self.assertEqual(
-			frappe.db.get_value("Journal Entry", jea_parent.parent, "voucher_type"), "Exchange Gain Or Loss"
-		)
-
-		pi_2 = make_purchase_invoice(
-			supplier="_Test Supplier USD",
-			currency="USD",
-			conversion_rate=73,
-			rate=500,
-			do_not_save=1,
-			qty=1,
-		)
-		pi_2.cost_center = "_Test Cost Center - _TC"
-		pi_2.advances = []
-		pi_2.append(
-			"advances",
-			{
-				"reference_type": "Payment Entry",
-				"reference_name": pay.name,
-				"advance_amount": 500,
-				"remarks": pay.remarks,
-				"allocated_amount": 500,
-				"ref_exchange_rate": 70,
-			},
-		)
-		pi_2.save()
-		pi_2.submit()
-
-		pi_2.reload()
-		self.assertEqual(pi_2.outstanding_amount, 0)
-
-		expected_gle = [
-			["_Test Account Cost for Goods Sold - _TC", 36500.0],
-			["_Test Payable USD - _TC", -36500.0],
-		]
-
-		gl_entries = frappe.db.sql(
-			"""
-			select account, sum(debit - credit) as balance from `tabGL Entry`
-			where voucher_no=%s
-			group by account order by account asc""",
-			(pi_2.name),
-			as_dict=1,
-		)
-
-		for i, gle in enumerate(gl_entries):
-			self.assertEqual(expected_gle[i][0], gle.account)
-			self.assertEqual(expected_gle[i][1], gle.balance)
-
-		expected_gle = [["_Test Payable USD - _TC", 70000.0], ["Cash - _TC", -70000.0]]
-
-		gl_entries = frappe.db.sql(
-			"""
-			select account, sum(debit - credit) as balance from `tabGL Entry`
-			where voucher_no=%s and is_cancelled=0
-			group by account order by account asc""",
-			(pay.name),
-			as_dict=1,
-		)
-
-		for i, gle in enumerate(gl_entries):
-			self.assertEqual(expected_gle[i][0], gle.account)
-			self.assertEqual(expected_gle[i][1], gle.balance)
-
-		total_debit_amount = frappe.db.get_all(
-			"Journal Entry Account",
-			{"account": creditors_account, "docstatus": 1, "reference_name": pi_2.name},
-			[{"SUM": "debit", "as": "amount"}],
-			group_by="reference_name",
-		)[0].amount
-		self.assertEqual(flt(total_debit_amount, 2), 1500)
-		jea_parent_2 = frappe.db.get_all(
-			"Journal Entry Account",
-			filters={
-				"account": creditors_account,
-				"docstatus": 1,
-				"reference_name": pi_2.name,
-				"debit": 1500,
-				"debit_in_account_currency": 0,
-			},
-			fields=["parent"],
-		)[0]
-		self.assertEqual(
-			frappe.db.get_value("Journal Entry", jea_parent_2.parent, "voucher_type"),
-			"Exchange Gain Or Loss",
-		)
-
-		pi.reload()
-		pi.cancel()
-
-		self.assertEqual(frappe.db.get_value("Journal Entry", jea_parent.parent, "docstatus"), 2)
-
-		pi_2.reload()
-		pi_2.cancel()
-
-		self.assertEqual(frappe.db.get_value("Journal Entry", jea_parent_2.parent, "docstatus"), 2)
-
-		pay.reload()
-		pay.cancel()
-
-		frappe.db.set_single_value(
-			"Accounts Settings", "unlink_payment_on_cancellation_of_invoice", unlink_enabled
-		)
-		frappe.db.set_value("Company", "_Test Company", "exchange_gain_loss_account", original_account)
-
-	@IntegrationTestCase.change_settings(
-		"Accounts Settings", {"unlink_payment_on_cancellation_of_invoice": 1}
-	)
-	def test_purchase_invoice_advance_taxes(self):
-		from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
-
-		frappe.db.set_single_value("Accounts Settings", "merge_similar_account_heads", 1)
-
-		company = "_Test Company"
-
-		tds_account_args = {
-			"doctype": "Account",
-			"account_name": "TDS Payable",
-			"account_type": "Tax",
-			"parent_account": frappe.db.get_value(
-				"Account", {"account_name": "Duties and Taxes", "company": company}
-			),
-			"company": company,
-		}
-
-		tds_account = create_account(**tds_account_args)
-		tax_withholding_category = "Test TDS - 194 - Dividends - Individual"
-
-		# Update tax withholding category with current fiscal year and rate details
-		create_tax_witholding_category(tax_withholding_category, company, tds_account)
-
-		# create a new supplier to test
-		supplier = create_supplier(
-			supplier_name="_Test TDS Advance Supplier",
-			tax_withholding_category=tax_withholding_category,
-		)
-
-		# Create Purchase Order with TDS applied
-		po = create_purchase_order(
-			do_not_save=1,
-			supplier=supplier.name,
-			rate=3000,
-			item="_Test Non Stock Item",
-			posting_date="2021-09-15",
-		)
-		po.save()
-		po.submit()
-
-		# Create Payment Entry Against the order
-		payment_entry = get_payment_entry(dt="Purchase Order", dn=po.name)
-		payment_entry.paid_from = "Cash - _TC"
-		payment_entry.apply_tds = 1
-		payment_entry.tax_withholding_category = tax_withholding_category
-		payment_entry.save()
-		payment_entry.submit()
-
-		# Check GLE for Payment Entry
-		expected_gle = [
-			["Cash - _TC", 0, 27000],
-			["Creditors - _TC", 30000, 0],
-			[tds_account, 0, 3000],
-		]
-
-		gl_entries = frappe.db.sql(
-			"""select account, debit, credit
-			from `tabGL Entry`
-			where voucher_type='Payment Entry' and voucher_no=%s
-			order by account asc""",
-			(payment_entry.name),
-			as_dict=1,
-		)
-
-		for i, gle in enumerate(gl_entries):
-			self.assertEqual(expected_gle[i][0], gle.account)
-			self.assertEqual(expected_gle[i][1], gle.debit)
-			self.assertEqual(expected_gle[i][2], gle.credit)
-
-		# Create Purchase Invoice against Purchase Order
-		purchase_invoice = get_mapped_purchase_invoice(po.name)
-		purchase_invoice.allocate_advances_automatically = 1
-		purchase_invoice.items[0].item_code = "_Test Non Stock Item"
-		purchase_invoice.items[0].expense_account = "_Test Account Cost for Goods Sold - _TC"
-		purchase_invoice.save()
-		purchase_invoice.submit()
-
-		# Check GLE for Purchase Invoice
-		# Zero net effect on final TDS payable on invoice
-		expected_gle = [["_Test Account Cost for Goods Sold - _TC", 30000], ["Creditors - _TC", -30000]]
-
-		gl_entries = frappe.db.sql(
-			"""select account, sum(debit - credit) as amount
-			from `tabGL Entry`
-			where voucher_type='Purchase Invoice' and voucher_no=%s
-			group by account
-			order by account asc""",
-			(purchase_invoice.name),
-			as_dict=1,
-		)
-
-		for i, gle in enumerate(gl_entries):
-			self.assertEqual(expected_gle[i][0], gle.account)
-			self.assertEqual(expected_gle[i][1], gle.amount)
-
-		payment_entry.load_from_db()
-		tax_allocated = sum(
-			[
-				entry.withholding_amount
-				for entry in payment_entry.get("tax_withholding_entries", [])
-				if entry.taxable_name
-			]
-		)
-		self.assertEqual(tax_allocated, 3000)
-
-		purchase_invoice.cancel()
-
-		payment_entry.load_from_db()
-		tax_allocated = sum(
-			[
-				entry.withholding_amount
-				for entry in payment_entry.get("tax_withholding_entries", [])
-				if entry.taxable_name
-			]
-		)
-		self.assertEqual(tax_allocated, 0)
-
 	def test_purchase_gl_with_tax_withholding_tax(self):
 		company = "_Test Company"
 
@@ -2160,48 +2260,6 @@ class TestPurchaseInvoice(IntegrationTestCase, StockTestMixin):
 		rate = flt(sle.stock_value_difference) / flt(sle.actual_qty)
 		self.assertAlmostEqual(rate, 500)
 
-	@IntegrationTestCase.change_settings("Accounts Settings", {"automatically_fetch_payment_terms": 1})
-	def test_payment_allocation_for_payment_terms(self):
-		from erpnext.buying.doctype.purchase_order.test_purchase_order import (
-			create_pr_against_po,
-			create_purchase_order,
-		)
-		from erpnext.stock.doctype.purchase_receipt.purchase_receipt import (
-			make_purchase_invoice as make_pi_from_pr,
-		)
-
-		frappe.db.set_value(
-			"Payment Terms Template",
-			"_Test Payment Term Template",
-			"allocate_payment_based_on_payment_terms",
-			0,
-		)
-
-		po = create_purchase_order(do_not_save=1)
-		po.payment_terms_template = "_Test Payment Term Template"
-		po.save()
-		po.submit()
-
-		pr = create_pr_against_po(po.name, received_qty=4)
-		pi = make_pi_from_pr(pr.name)
-		self.assertEqual(pi.payment_schedule[0].payment_amount, 1000)
-
-		frappe.db.set_value(
-			"Payment Terms Template",
-			"_Test Payment Term Template",
-			"allocate_payment_based_on_payment_terms",
-			1,
-		)
-		pi = make_pi_from_pr(pr.name)
-		self.assertEqual(pi.payment_schedule[0].payment_amount, 1000)
-
-		frappe.db.set_value(
-			"Payment Terms Template",
-			"_Test Payment Term Template",
-			"allocate_payment_based_on_payment_terms",
-			0,
-		)
-
 	def test_offsetting_entries_for_accounting_dimensions(self):
 		from erpnext.accounts.doctype.account.test_account import create_account
 		from erpnext.accounts.report.trial_balance.test_trial_balance import (
@@ -2294,32 +2352,6 @@ class TestPurchaseInvoice(IntegrationTestCase, StockTestMixin):
 		self.assertEqual(pi.docstatus, 0)
 
 		pi.delete()
-
-	@IntegrationTestCase.change_settings("Buying Settings", {"supplier_group": None})
-	def test_purchase_invoice_without_supplier_group(self):
-		# Create a Supplier
-		test_supplier_name = "_Test Supplier Without Supplier Group"
-		if not frappe.db.exists("Supplier", test_supplier_name):
-			supplier = frappe.get_doc(
-				{
-					"doctype": "Supplier",
-					"supplier_name": test_supplier_name,
-				}
-			).insert(ignore_permissions=True)
-
-			self.assertEqual(supplier.supplier_group, None)
-
-		po = create_purchase_order(
-			supplier=test_supplier_name,
-			rate=3000,
-			item="_Test Non Stock Item",
-			posting_date="2021-09-15",
-		)
-
-		pi = make_purchase_invoice(supplier=test_supplier_name)
-
-		self.assertEqual(po.docstatus, 1)
-		self.assertEqual(pi.docstatus, 1)
 
 	def test_default_cost_center_for_purchase(self):
 		from erpnext.accounts.doctype.cost_center.test_cost_center import create_cost_center
@@ -2641,38 +2673,6 @@ class TestPurchaseInvoice(IntegrationTestCase, StockTestMixin):
 		frappe.db.set_single_value("Buying Settings", "set_landed_cost_based_on_purchase_invoice_rate", 0)
 
 		frappe.db.set_single_value("Buying Settings", "maintain_same_rate", 1)
-
-	@IntegrationTestCase.change_settings(
-		"Buying Settings", {"maintain_same_rate": 0, "set_landed_cost_based_on_purchase_invoice_rate": 1}
-	)
-	def test_pr_status_rate_adjusted_from_pi(self):
-		pr = make_purchase_receipt(qty=5, rate=100)
-		pi = create_purchase_invoice_from_receipt(pr.name)
-		pi.submit()
-		pr.reload()
-
-		# Inital check
-		self.assertEqual(pr.status, "Completed")
-
-		pi.reload()
-		pi.cancel()
-		pi = create_purchase_invoice_from_receipt(pr.name)
-		pi.items[0].rate = 80
-		pi.submit()
-		pr.reload()
-
-		# Test 1 : Adjustment amount is negative
-		self.assertEqual(pr.status, "Completed")
-
-		pi.reload()
-		pi.cancel()
-		pi = create_purchase_invoice_from_receipt(pr.name)
-		pi.items[0].rate = 120
-		pi.submit()
-		pr.reload()
-
-		# Test 2 : Adjustment amount is positive
-		self.assertEqual(pr.status, "Completed")
 
 	def test_opening_invoice_rounding_adjustment_validation(self):
 		pi = make_purchase_invoice(do_not_save=1)
