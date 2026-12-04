@@ -988,23 +988,6 @@ def close_or_unclose_sales_orders(names, status):
 	frappe.local.message_log = []
 
 
-def get_requested_item_qty(sales_order):
-	result = {}
-	for d in frappe.db.get_all(
-		"Material Request Item",
-		filters={"docstatus": 1, "sales_order": sales_order},
-		fields=[
-			"sales_order_item",
-			{"SUM": "qty", "as": "qty"},
-			{"SUM": "received_qty", "as": "received_qty"},
-		],
-		group_by="sales_order_item",
-	):
-		result[d.sales_order_item] = frappe._dict({"qty": d.qty, "received_qty": d.received_qty})
-
-	return result
-
-
 @frappe.whitelist()
 def make_material_request(source_name, target_doc=None):
 	requested_item_qty = get_requested_item_qty(source_name)
@@ -1712,24 +1695,6 @@ def make_purchase_order(source_name, selected_items=None, target_doc=None):
 	return purchase_orders
 
 
-def set_delivery_date(items, sales_order):
-	delivery_dates = frappe.get_all(
-		"Sales Order Item", filters={"parent": sales_order}, fields=["delivery_date", "item_code"]
-	)
-
-	delivery_by_item = frappe._dict()
-	for date in delivery_dates:
-		delivery_by_item[date.item_code] = date.delivery_date
-
-	for item in items:
-		if item.product_bundle:
-			item.schedule_date = delivery_by_item[item.product_bundle]
-
-
-def is_product_bundle(item_code):
-	return frappe.db.exists("Product Bundle", {"name": item_code, "disabled": 0})
-
-
 @frappe.whitelist()
 def make_work_orders(items, sales_order, company, project=None):
 	"""Make Work Orders against the given Sales Order for the given `items`"""
@@ -1918,24 +1883,6 @@ def create_pick_list(source_name, target_doc=None):
 	return doc
 
 
-def update_produced_qty_in_so_item(sales_order, sales_order_item):
-	# for multiple work orders against same sales order item
-	linked_wo_with_so_item = frappe.db.get_all(
-		"Work Order",
-		["produced_qty"],
-		{"sales_order_item": sales_order_item, "sales_order": sales_order, "docstatus": 1},
-	)
-
-	total_produced_qty = 0
-	for wo in linked_wo_with_so_item:
-		total_produced_qty += flt(wo.get("produced_qty"))
-
-	if not total_produced_qty and frappe.flags.in_patch:
-		return
-
-	frappe.db.set_value("Sales Order Item", sales_order_item, "produced_qty", total_produced_qty)
-
-
 @frappe.whitelist()
 def get_work_order_items(sales_order, for_raw_material_request=0):
 	"""Returns items with BOM that already do not have a linked work order"""
@@ -2004,6 +1951,59 @@ def make_subcontracting_inward_order(source_name, target_doc=None):
 		return get_mapped_subcontracting_inward_order(source_name, target_doc)
 	else:
 		frappe.throw(_("This Sales Order has been fully subcontracted."))
+
+
+def get_requested_item_qty(sales_order):
+	result = {}
+	for d in frappe.db.get_all(
+		"Material Request Item",
+		filters={"docstatus": 1, "sales_order": sales_order},
+		fields=[
+			"sales_order_item",
+			{"SUM": "qty", "as": "qty"},
+			{"SUM": "received_qty", "as": "received_qty"},
+		],
+		group_by="sales_order_item",
+	):
+		result[d.sales_order_item] = frappe._dict({"qty": d.qty, "received_qty": d.received_qty})
+
+	return result
+
+
+def set_delivery_date(items, sales_order):
+	delivery_dates = frappe.get_all(
+		"Sales Order Item", filters={"parent": sales_order}, fields=["delivery_date", "item_code"]
+	)
+
+	delivery_by_item = frappe._dict()
+	for date in delivery_dates:
+		delivery_by_item[date.item_code] = date.delivery_date
+
+	for item in items:
+		if item.product_bundle:
+			item.schedule_date = delivery_by_item[item.product_bundle]
+
+
+def is_product_bundle(item_code):
+	return frappe.db.exists("Product Bundle", {"name": item_code, "disabled": 0})
+
+
+def update_produced_qty_in_so_item(sales_order, sales_order_item):
+	# for multiple work orders against same sales order item
+	linked_wo_with_so_item = frappe.db.get_all(
+		"Work Order",
+		["produced_qty"],
+		{"sales_order_item": sales_order_item, "sales_order": sales_order, "docstatus": 1},
+	)
+
+	total_produced_qty = 0
+	for wo in linked_wo_with_so_item:
+		total_produced_qty += flt(wo.get("produced_qty"))
+
+	if not total_produced_qty and frappe.flags.in_patch:
+		return
+
+	frappe.db.set_value("Sales Order Item", sales_order_item, "produced_qty", total_produced_qty)
 
 
 def is_so_fully_subcontracted(so_name):
