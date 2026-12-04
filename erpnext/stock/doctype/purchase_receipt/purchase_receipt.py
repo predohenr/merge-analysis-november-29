@@ -1587,45 +1587,6 @@ def make_purchase_invoice(
 	return doclist
 
 
-def get_invoiced_qty_map(purchase_receipt):
-	"""returns a map: {pr_detail: invoiced_qty}"""
-	invoiced_qty_map = {}
-
-	for pr_detail, qty in frappe.db.sql(
-		"""select pr_detail, qty from `tabPurchase Invoice Item`
-		where purchase_receipt=%s and docstatus=1""",
-		purchase_receipt,
-	):
-		if not invoiced_qty_map.get(pr_detail):
-			invoiced_qty_map[pr_detail] = 0
-		invoiced_qty_map[pr_detail] += qty
-
-	return invoiced_qty_map
-
-
-def get_returned_qty_map(purchase_receipt):
-	"""returns a map: {pr_detail: returned_qty}"""
-
-	pr = frappe.qb.DocType("Purchase Receipt")
-	pr_item = frappe.qb.DocType("Purchase Receipt Item")
-
-	query = (
-		frappe.qb.from_(pr)
-		.inner_join(pr_item)
-		.on(pr.name == pr_item.parent)
-		.select(pr_item.purchase_receipt_item, Sum(Abs(pr_item.qty)).as_("qty"))
-		.where(
-			(pr.docstatus == 1)
-			& (pr.is_return == 1)
-			& (pr.return_against == purchase_receipt)
-			& (pr_item.purchase_receipt_item.isnotnull())
-		)
-		.groupby(pr_item.purchase_receipt_item)
-	).run(as_list=1)
-
-	return frappe._dict(query) if query else frappe._dict()
-
-
 @frappe.whitelist()
 def make_purchase_return_against_rejected_warehouse(source_name: str):
 	from erpnext.controllers.sales_and_purchase_return import make_return_doc
@@ -1737,3 +1698,42 @@ def make_lcv(doctype: str, docname: str):
 	landed_cost_voucher.get_items_from_purchase_receipts()
 
 	return landed_cost_voucher.as_dict()
+
+
+def get_invoiced_qty_map(purchase_receipt):
+	"""returns a map: {pr_detail: invoiced_qty}"""
+	invoiced_qty_map = {}
+
+	for pr_detail, qty in frappe.db.sql(
+		"""select pr_detail, qty from `tabPurchase Invoice Item`
+		where purchase_receipt=%s and docstatus=1""",
+		purchase_receipt,
+	):
+		if not invoiced_qty_map.get(pr_detail):
+			invoiced_qty_map[pr_detail] = 0
+		invoiced_qty_map[pr_detail] += qty
+
+	return invoiced_qty_map
+
+
+def get_returned_qty_map(purchase_receipt):
+	"""returns a map: {pr_detail: returned_qty}"""
+
+	pr = frappe.qb.DocType("Purchase Receipt")
+	pr_item = frappe.qb.DocType("Purchase Receipt Item")
+
+	query = (
+		frappe.qb.from_(pr)
+		.inner_join(pr_item)
+		.on(pr.name == pr_item.parent)
+		.select(pr_item.purchase_receipt_item, Sum(Abs(pr_item.qty)).as_("qty"))
+		.where(
+			(pr.docstatus == 1)
+			& (pr.is_return == 1)
+			& (pr.return_against == purchase_receipt)
+			& (pr_item.purchase_receipt_item.isnotnull())
+		)
+		.groupby(pr_item.purchase_receipt_item)
+	).run(as_list=1)
+
+	return frappe._dict(query) if query else frappe._dict()
