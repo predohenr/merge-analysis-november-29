@@ -191,6 +191,275 @@ class RPC:
         }
         return val
 
+    @custom_data_rpc_wrapper
+    def _rpc_list_custom_data(
+        self, trade_id: int | None = None, key: str | None = None, limit: int = 100, offset: int = 0
+    ) -> list[dict[str, Any]]:
+        """
+        Fetch custom data for a specific trade, or all open trades if `trade_id` is not provided.
+        Pagination is applied via `limit` and `offset`.
+
+        Returns an array of dictionaries, each containing:
+        - "trade_id": the ID of the trade (int)
+        - "custom_data": a list of custom data dicts, each with the fields:
+                "id", "key", "type", "value", "created_at", "updated_at"
+        """
+
+        trades: Sequence[Trade]
+        if trade_id is None:
+            # Get all open trades
+            trades = Trade.session.scalars(
+                Trade.get_trades_query([Trade.is_open.is_(True)])
+                .order_by(Trade.id)
+                .limit(limit)
+                .offset(offset)
+            ).all()
+        else:
+            trades = Trade.get_trades(trade_filter=[Trade.id == trade_id]).all()
+
+        if not trades:
+            raise RPCException(
+                f"No trade found for trade_id: {trade_id}" if trade_id else "No open trades found."
+            )
+
+        results = []
+        for trade in trades:
+            # Depending on whether a specific key is provided, retrieve custom data accordingly.
+            if key:
+                data = trade.get_custom_data_entry(key=key)
+                # If data exists, wrap it in a list so the output remains consistent.
+                custom_data = [data] if data else []
+            else:
+                custom_data = trade.get_all_custom_data()
+
+            # Format and Append result for the trade if any custom data was found.
+            if custom_data:
+                formatted_custom_data = [
+                    {
+                        "key": data_entry.cd_key,
+                        "type": data_entry.cd_type,
+                        "value": CustomDataWrapper._convert_custom_data(data_entry).value,
+                        "created_at": data_entry.created_at,
+                        "updated_at": data_entry.updated_at,
+                    }
+                    for data_entry in custom_data
+                ]
+                results.append({"trade_id": trade.id, "custom_data": formatted_custom_data})
+
+            # Handle case when there is no custom data found across trades.
+            if not results:
+                message_details = ""
+                if key:
+                    message_details += f"with key '{key}' "
+                message_details += (
+                    f"found for Trade ID: {trade_id}." if trade_id else "found for any open trades."
+                )
+                raise RPCException(f"No custom-data {message_details}")
+
+        return results
+
+    @staticmethod
+    def _rpc_get_logs(limit: int | None) -> dict[str, Any]:
+        """Returns the last X logs"""
+        if limit:
+            buffer = bufferHandler.buffer[-limit:]
+        else:
+            buffer = bufferHandler.buffer
+        records = [
+            [
+                format_date(datetime.fromtimestamp(r.created)),
+                r.created * 1000,
+                r.name,
+                r.levelname,
+                r.message + ("\n" + r.exc_text if r.exc_text else ""),
+            ]
+            for r in buffer
+            if hasattr(r, "message")
+        ]
+
+        # Log format:
+        # [logtime-formatted, logepoch, logger-name, loglevel, message \n + exception]
+        # e.g. ["2020-08-27 11:35:01", 1598520901097.9397,
+        #       "freqtrade.worker", "INFO", "Starting worker develop"]
+
+        return {"log_count": len(records), "logs": records}
+
+    @staticmethod
+    def _convert_dataframe_to_dict(
+        strategy: str,
+        pair: str,
+        timeframe: str,
+        dataframe: DataFrame,
+        last_analyzed: datetime,
+        selected_cols: list[str] | None,
+        annotations: list[AnnotationType],
+    ) -> dict[str, Any]:
+        has_content = len(dataframe) != 0
+        dataframe_columns = list(dataframe.columns)
+        signals = {
+            "enter_long": 0,
+            "exit_long": 0,
+            "enter_short": 0,
+            "exit_short": 0,
+        }
+        if has_content:
+            if selected_cols is not None:
+                # Ensure OHLCV columns are always present
+                cols_set = set(DEFAULT_DATAFRAME_COLUMNS + list(signals.keys()) + selected_cols)
+                df_cols = [col for col in dataframe_columns if col in cols_set]
+                dataframe = dataframe.loc[:, df_cols]
+
+            dataframe.loc[:, "__date_ts"] = dataframe.loc[:, "date"].astype(int64) // 1000 // 1000
+            # Move signal close to separate column when signal for easy plotting
+            for sig_type in signals.keys():
+                if sig_type in dataframe.columns:
+                    mask = dataframe[sig_type] == 1
+                    signals[sig_type] = int(mask.sum())
+                    dataframe.loc[mask, f"_{sig_type}_signal_close"] = dataframe.loc[mask, "close"]
+
+            # band-aid until this is fixed:
+            # https://github.com/pandas-dev/pandas/issues/45836
+            datetime_types = ["datetime", "datetime64", "datetime64[ns, UTC]"]
+            date_columns = dataframe.select_dtypes(include=datetime_types)
+            for date_column in date_columns:
+                # replace NaT with `None`
+                dataframe[date_column] = dataframe[date_column].astype(object).replace({NaT: None})
+
+            dataframe = dataframe.replace({inf: None, -inf: None, nan: None})
+
+        res = {
+            "pair": pair,
+            "timeframe": timeframe,
+            "timeframe_ms": timeframe_to_msecs(timeframe),
+            "strategy": strategy,
+            "all_columns": dataframe_columns,
+            "columns": list(dataframe.columns),
+            "data": dataframe.values.tolist(),
+            "length": len(dataframe),
+            "buy_signals": signals["enter_long"],  # Deprecated
+            "sell_signals": signals["exit_long"],  # Deprecated
+            "enter_long_signals": signals["enter_long"],
+            "exit_long_signals": signals["exit_long"],
+            "enter_short_signals": signals["enter_short"],
+            "exit_short_signals": signals["exit_short"],
+            "last_analyzed": last_analyzed,
+            "last_analyzed_ts": int(last_analyzed.timestamp()),
+            "data_start": "",
+            "data_start_ts": 0,
+            "data_stop": "",
+            "data_stop_ts": 0,
+            "annotations": annotations,
+        }
+        if has_content:
+            res.update(
+                {
+                    "data_start": str(dataframe.iloc[0]["date"]),
+                    "data_start_ts": int(dataframe.iloc[0]["__date_ts"]),
+                    "data_stop": str(dataframe.iloc[-1]["date"]),
+                    "data_stop_ts": int(dataframe.iloc[-1]["__date_ts"]),
+                }
+            )
+        return res
+
+    @staticmethod
+    def _rpc_analysed_history_full(
+        config: Config,
+        pair: str,
+        timeframe: str,
+        exchange: Exchange,
+        selected_cols: list[str] | None,
+        live: bool,
+    ) -> dict[str, Any]:
+        """
+        Analyzed dataframe in Dict form, with full history loading and strategy analysis.
+        Loads the full history from disk or exchange, and runs the strategy analysis on it.
+        Should only be used in webserver mode, as it can interfere with a running bot.
+        """
+        timerange_parsed = TimeRange.parse_timerange(config.get("timerange"))
+
+        from freqtrade.data.converter import trim_dataframe
+        from freqtrade.data.dataprovider import DataProvider
+        from freqtrade.persistence.usedb_context import FtNoDBContext
+        from freqtrade.resolvers.strategy_resolver import StrategyResolver
+
+        with FtNoDBContext():
+            strategy_name = ""
+            startup_candles = 0
+            if config.get("strategy"):
+                strategy = StrategyResolver.load_strategy(config)
+                startup_candles = strategy.startup_candle_count
+                strategy_name = strategy.get_strategy_name()
+
+            if live:
+                data = exchange.get_historic_ohlcv(
+                    pair=pair,
+                    timeframe=timeframe,
+                    since_ms=timerange_parsed.startts * 1000
+                    if timerange_parsed.startts
+                    else dt_ts(dt_now() - timedelta(days=30)),
+                    is_new_pair=True,  # history is never available - so always treat as new pair
+                    candle_type=config.get("candle_type_def", CandleType.SPOT),
+                    until_ms=timerange_parsed.stopts,
+                )
+            else:
+                _data = load_data(
+                    datadir=config["datadir"],
+                    pairs=[pair],
+                    timeframe=timeframe,
+                    timerange=timerange_parsed,
+                    data_format=config["dataformat_ohlcv"],
+                    candle_type=config.get("candle_type_def", CandleType.SPOT),
+                    startup_candles=startup_candles,
+                )
+                if pair not in _data:
+                    raise RPCException(
+                        f"No data for {pair}, {timeframe} in {config.get('timerange')} found."
+                    )
+                data = _data[pair]
+
+            annotations = []
+            if config.get("strategy"):
+                strategy.dp = DataProvider(config, exchange=exchange, pairlists=None)
+                strategy.ft_bot_start()
+
+                df_analyzed = strategy.analyze_ticker(data, {"pair": pair})
+                df_analyzed = trim_dataframe(
+                    df_analyzed, timerange_parsed, startup_candles=startup_candles
+                )
+                annotations = strategy.ft_plot_annotations(pair=pair, dataframe=df_analyzed)
+
+            else:
+                df_analyzed = data
+
+            return RPC._convert_dataframe_to_dict(
+                strategy_name,
+                pair,
+                timeframe,
+                df_analyzed.copy(),
+                dt_now(),
+                selected_cols,
+                annotations,
+            )
+
+    @staticmethod
+    def _rpc_plot_config_with_strategy(config: Config) -> dict[str, Any]:
+        from freqtrade.resolvers.strategy_resolver import StrategyResolver
+
+        strategy = StrategyResolver.load_strategy(config)
+        # Manually load hyperparameters, as we don't call the bot-start callback.
+        strategy.ft_load_hyper_params(False)
+
+        if strategy.plot_config and "subplots" not in strategy.plot_config:
+            strategy.plot_config["subplots"] = {}
+        return strategy.plot_config
+
+    @staticmethod
+    def _rpc_sysinfo() -> dict[str, Any]:
+        return {
+            "cpu_pct": psutil.cpu_percent(interval=1, percpu=True),
+            "ram_pct": psutil.virtual_memory().percent,
+        }
+
     def _rpc_trade_status(self, trade_ids: list[int] | None = None) -> list[dict[str, Any]]:
         """
         Below follows the RPC backend it is prefixed with rpc_ to raise awareness that it is
@@ -1250,73 +1519,6 @@ class RPC:
                 "cancel_order_count": c_count,
             }
 
-    @custom_data_rpc_wrapper
-    def _rpc_list_custom_data(
-        self, trade_id: int | None = None, key: str | None = None, limit: int = 100, offset: int = 0
-    ) -> list[dict[str, Any]]:
-        """
-        Fetch custom data for a specific trade, or all open trades if `trade_id` is not provided.
-        Pagination is applied via `limit` and `offset`.
-
-        Returns an array of dictionaries, each containing:
-        - "trade_id": the ID of the trade (int)
-        - "custom_data": a list of custom data dicts, each with the fields:
-                "id", "key", "type", "value", "created_at", "updated_at"
-        """
-
-        trades: Sequence[Trade]
-        if trade_id is None:
-            # Get all open trades
-            trades = Trade.session.scalars(
-                Trade.get_trades_query([Trade.is_open.is_(True)])
-                .order_by(Trade.id)
-                .limit(limit)
-                .offset(offset)
-            ).all()
-        else:
-            trades = Trade.get_trades(trade_filter=[Trade.id == trade_id]).all()
-
-        if not trades:
-            raise RPCException(
-                f"No trade found for trade_id: {trade_id}" if trade_id else "No open trades found."
-            )
-
-        results = []
-        for trade in trades:
-            # Depending on whether a specific key is provided, retrieve custom data accordingly.
-            if key:
-                data = trade.get_custom_data_entry(key=key)
-                # If data exists, wrap it in a list so the output remains consistent.
-                custom_data = [data] if data else []
-            else:
-                custom_data = trade.get_all_custom_data()
-
-            # Format and Append result for the trade if any custom data was found.
-            if custom_data:
-                formatted_custom_data = [
-                    {
-                        "key": data_entry.cd_key,
-                        "type": data_entry.cd_type,
-                        "value": CustomDataWrapper._convert_custom_data(data_entry).value,
-                        "created_at": data_entry.created_at,
-                        "updated_at": data_entry.updated_at,
-                    }
-                    for data_entry in custom_data
-                ]
-                results.append({"trade_id": trade.id, "custom_data": formatted_custom_data})
-
-            # Handle case when there is no custom data found across trades.
-            if not results:
-                message_details = ""
-                if key:
-                    message_details += f"with key '{key}' "
-                message_details += (
-                    f"found for Trade ID: {trade_id}." if trade_id else "found for any open trades."
-                )
-                raise RPCException(f"No custom-data {message_details}")
-
-        return results
-
     def _rpc_performance(self) -> list[dict[str, Any]]:
         """
         Handler for performance.
@@ -1444,109 +1646,6 @@ class RPC:
         }
         return res
 
-    @staticmethod
-    def _rpc_get_logs(limit: int | None) -> dict[str, Any]:
-        """Returns the last X logs"""
-        if limit:
-            buffer = bufferHandler.buffer[-limit:]
-        else:
-            buffer = bufferHandler.buffer
-        records = [
-            [
-                format_date(datetime.fromtimestamp(r.created)),
-                r.created * 1000,
-                r.name,
-                r.levelname,
-                r.message + ("\n" + r.exc_text if r.exc_text else ""),
-            ]
-            for r in buffer
-            if hasattr(r, "message")
-        ]
-
-        # Log format:
-        # [logtime-formatted, logepoch, logger-name, loglevel, message \n + exception]
-        # e.g. ["2020-08-27 11:35:01", 1598520901097.9397,
-        #       "freqtrade.worker", "INFO", "Starting worker develop"]
-
-        return {"log_count": len(records), "logs": records}
-
-    @staticmethod
-    def _convert_dataframe_to_dict(
-        strategy: str,
-        pair: str,
-        timeframe: str,
-        dataframe: DataFrame,
-        last_analyzed: datetime,
-        selected_cols: list[str] | None,
-        annotations: list[AnnotationType],
-    ) -> dict[str, Any]:
-        has_content = len(dataframe) != 0
-        dataframe_columns = list(dataframe.columns)
-        signals = {
-            "enter_long": 0,
-            "exit_long": 0,
-            "enter_short": 0,
-            "exit_short": 0,
-        }
-        if has_content:
-            if selected_cols is not None:
-                # Ensure OHLCV columns are always present
-                cols_set = set(DEFAULT_DATAFRAME_COLUMNS + list(signals.keys()) + selected_cols)
-                df_cols = [col for col in dataframe_columns if col in cols_set]
-                dataframe = dataframe.loc[:, df_cols]
-
-            dataframe.loc[:, "__date_ts"] = dataframe.loc[:, "date"].astype(int64) // 1000 // 1000
-            # Move signal close to separate column when signal for easy plotting
-            for sig_type in signals.keys():
-                if sig_type in dataframe.columns:
-                    mask = dataframe[sig_type] == 1
-                    signals[sig_type] = int(mask.sum())
-                    dataframe.loc[mask, f"_{sig_type}_signal_close"] = dataframe.loc[mask, "close"]
-
-            # band-aid until this is fixed:
-            # https://github.com/pandas-dev/pandas/issues/45836
-            datetime_types = ["datetime", "datetime64", "datetime64[ns, UTC]"]
-            date_columns = dataframe.select_dtypes(include=datetime_types)
-            for date_column in date_columns:
-                # replace NaT with `None`
-                dataframe[date_column] = dataframe[date_column].astype(object).replace({NaT: None})
-
-            dataframe = dataframe.replace({inf: None, -inf: None, nan: None})
-
-        res = {
-            "pair": pair,
-            "timeframe": timeframe,
-            "timeframe_ms": timeframe_to_msecs(timeframe),
-            "strategy": strategy,
-            "all_columns": dataframe_columns,
-            "columns": list(dataframe.columns),
-            "data": dataframe.values.tolist(),
-            "length": len(dataframe),
-            "buy_signals": signals["enter_long"],  # Deprecated
-            "sell_signals": signals["exit_long"],  # Deprecated
-            "enter_long_signals": signals["enter_long"],
-            "exit_long_signals": signals["exit_long"],
-            "enter_short_signals": signals["enter_short"],
-            "exit_short_signals": signals["exit_short"],
-            "last_analyzed": last_analyzed,
-            "last_analyzed_ts": int(last_analyzed.timestamp()),
-            "data_start": "",
-            "data_start_ts": 0,
-            "data_stop": "",
-            "data_stop_ts": 0,
-            "annotations": annotations,
-        }
-        if has_content:
-            res.update(
-                {
-                    "data_start": str(dataframe.iloc[0]["date"]),
-                    "data_start_ts": int(dataframe.iloc[0]["__date_ts"]),
-                    "data_stop": str(dataframe.iloc[-1]["date"]),
-                    "data_stop_ts": int(dataframe.iloc[-1]["__date_ts"]),
-                }
-            )
-        return res
-
     def _rpc_analysed_dataframe(
         self, pair: str, timeframe: str, limit: int | None, selected_cols: list[str] | None
     ) -> dict[str, Any]:
@@ -1614,86 +1713,6 @@ class RPC:
         """Whitelist data for WebSocket"""
         return self._freqtrade.active_pair_whitelist
 
-    @staticmethod
-    def _rpc_analysed_history_full(
-        config: Config,
-        pair: str,
-        timeframe: str,
-        exchange: Exchange,
-        selected_cols: list[str] | None,
-        live: bool,
-    ) -> dict[str, Any]:
-        """
-        Analyzed dataframe in Dict form, with full history loading and strategy analysis.
-        Loads the full history from disk or exchange, and runs the strategy analysis on it.
-        Should only be used in webserver mode, as it can interfere with a running bot.
-        """
-        timerange_parsed = TimeRange.parse_timerange(config.get("timerange"))
-
-        from freqtrade.data.converter import trim_dataframe
-        from freqtrade.data.dataprovider import DataProvider
-        from freqtrade.persistence.usedb_context import FtNoDBContext
-        from freqtrade.resolvers.strategy_resolver import StrategyResolver
-
-        with FtNoDBContext():
-            strategy_name = ""
-            startup_candles = 0
-            if config.get("strategy"):
-                strategy = StrategyResolver.load_strategy(config)
-                startup_candles = strategy.startup_candle_count
-                strategy_name = strategy.get_strategy_name()
-
-            if live:
-                data = exchange.get_historic_ohlcv(
-                    pair=pair,
-                    timeframe=timeframe,
-                    since_ms=timerange_parsed.startts * 1000
-                    if timerange_parsed.startts
-                    else dt_ts(dt_now() - timedelta(days=30)),
-                    is_new_pair=True,  # history is never available - so always treat as new pair
-                    candle_type=config.get("candle_type_def", CandleType.SPOT),
-                    until_ms=timerange_parsed.stopts,
-                )
-            else:
-                _data = load_data(
-                    datadir=config["datadir"],
-                    pairs=[pair],
-                    timeframe=timeframe,
-                    timerange=timerange_parsed,
-                    data_format=config["dataformat_ohlcv"],
-                    candle_type=config.get("candle_type_def", CandleType.SPOT),
-                    startup_candles=startup_candles,
-                )
-                if pair not in _data:
-                    raise RPCException(
-                        f"No data for {pair}, {timeframe} in {config.get('timerange')} found."
-                    )
-                data = _data[pair]
-
-            annotations = []
-            if config.get("strategy"):
-                strategy.dp = DataProvider(config, exchange=exchange, pairlists=None)
-                strategy.ft_bot_start()
-
-                df_analyzed = strategy.analyze_ticker(data, {"pair": pair})
-                df_analyzed = trim_dataframe(
-                    df_analyzed, timerange_parsed, startup_candles=startup_candles
-                )
-                annotations = strategy.ft_plot_annotations(pair=pair, dataframe=df_analyzed)
-
-            else:
-                df_analyzed = data
-
-            return RPC._convert_dataframe_to_dict(
-                strategy_name,
-                pair,
-                timeframe,
-                df_analyzed.copy(),
-                dt_now(),
-                selected_cols,
-                annotations,
-            )
-
     def _rpc_plot_config(self) -> dict[str, Any]:
         if (
             self._freqtrade.strategy.plot_config
@@ -1701,25 +1720,6 @@ class RPC:
         ):
             self._freqtrade.strategy.plot_config["subplots"] = {}
         return self._freqtrade.strategy.plot_config
-
-    @staticmethod
-    def _rpc_plot_config_with_strategy(config: Config) -> dict[str, Any]:
-        from freqtrade.resolvers.strategy_resolver import StrategyResolver
-
-        strategy = StrategyResolver.load_strategy(config)
-        # Manually load hyperparameters, as we don't call the bot-start callback.
-        strategy.ft_load_hyper_params(False)
-
-        if strategy.plot_config and "subplots" not in strategy.plot_config:
-            strategy.plot_config["subplots"] = {}
-        return strategy.plot_config
-
-    @staticmethod
-    def _rpc_sysinfo() -> dict[str, Any]:
-        return {
-            "cpu_pct": psutil.cpu_percent(interval=1, percpu=True),
-            "ram_pct": psutil.virtual_memory().percent,
-        }
 
     def health(self) -> dict[str, str | int | None]:
         last_p = self._freqtrade.last_process
