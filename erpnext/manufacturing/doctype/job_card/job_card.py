@@ -517,6 +517,150 @@ class JobCard(Document):
 
 		return time_slot
 
+	@frappe.whitelist()
+	def get_required_items(self):
+		if not self.get("work_order"):
+			return
+
+		doc = frappe.get_doc("Work Order", self.get("work_order"))
+		if not doc.track_semi_finished_goods and (
+			doc.transfer_material_against == "Work Order" or doc.skip_transfer
+		):
+			return
+
+		for d in doc.required_items:
+			if not doc.track_semi_finished_goods and not d.operation and not d.operation_row_id:
+				frappe.throw(
+					_("Row {0} : Operation is required against the raw material item {1}").format(
+						d.idx, d.item_code
+					)
+				)
+
+			if (
+				self.get("operation") == d.operation
+				or self.operation_row_id == d.operation_row_id
+				or self.is_corrective_job_card
+			):
+				self.append(
+					"items",
+					{
+						"item_code": d.item_code,
+						"source_warehouse": self.source_warehouse or d.source_warehouse,
+						"uom": frappe.db.get_value("Item", d.item_code, "stock_uom"),
+						"item_name": d.item_name,
+						"description": d.description,
+						"required_qty": (d.required_qty * flt(self.for_quantity)) / doc.qty,
+						"rate": d.rate,
+						"amount": d.amount,
+					},
+				)
+
+	@frappe.whitelist()
+	def pause_job(self, **kwargs):
+		if isinstance(kwargs, dict):
+			kwargs = frappe._dict(kwargs)
+
+		self.db_set("is_paused", 1)
+		self.add_time_logs(to_time=kwargs.end_time, completed_qty=0.0, employees=self.employee)
+
+	@frappe.whitelist()
+	def resume_job(self, **kwargs):
+		if isinstance(kwargs, dict):
+			kwargs = frappe._dict(kwargs)
+
+		self.db_set("is_paused", 0)
+		self.add_time_logs(
+			from_time=kwargs.start_time,
+			employees=self.employee,
+			completed_qty=0.0,
+		)
+
+	@frappe.whitelist()
+	def start_timer(self, **kwargs):
+		if isinstance(kwargs, dict):
+			kwargs = frappe._dict(kwargs)
+
+		if isinstance(kwargs.employees, str):
+			kwargs.employees = [{"employee": kwargs.employees}]
+
+		if kwargs.start_time:
+			self.add_time_logs(from_time=kwargs.start_time, employees=kwargs.employees)
+
+	@frappe.whitelist()
+	def complete_job_card(self, **kwargs):
+		if isinstance(kwargs, dict):
+			kwargs = frappe._dict(kwargs)
+
+		if kwargs.end_time:
+			if kwargs.for_quantity:
+				self.for_quantity = kwargs.for_quantity
+
+			self.add_time_logs(
+				to_time=kwargs.end_time,
+				completed_qty=kwargs.qty,
+				employees=self.employee,
+				sub_operation=kwargs.get("sub_operation"),
+			)
+
+			if self.docstatus == 1:
+				self.update_work_order()
+		else:
+			self.add_time_logs(completed_qty=kwargs.qty, employees=self.employee)
+			self.save()
+
+		if kwargs.auto_submit:
+			self.submit()
+
+			if not self.finished_good:
+				return
+
+			self.make_stock_entry_for_semi_fg_item(kwargs.auto_submit)
+			frappe.msgprint(
+				_("Job Card {0} has been completed").format(get_link_to_form("Job Card", self.name))
+			)
+
+	@frappe.whitelist()
+	def make_stock_entry_for_semi_fg_item(self, auto_submit=False):
+		from erpnext.stock.doctype.stock_entry_type.stock_entry_type import ManufactureEntry
+
+		ste = ManufactureEntry(
+			{
+				"for_quantity": self.for_quantity - self.manufactured_qty,
+				"job_card": self.name,
+				"skip_material_transfer": self.skip_material_transfer,
+				"backflush_from_wip_warehouse": self.backflush_from_wip_warehouse,
+				"work_order": self.work_order,
+				"purpose": "Manufacture",
+				"production_item": self.finished_good,
+				"company": self.company,
+				"wip_warehouse": self.wip_warehouse,
+				"fg_warehouse": self.target_warehouse,
+				"bom_no": self.semi_fg_bom,
+				"project": frappe.db.get_value("Work Order", self.work_order, "project"),
+			}
+		)
+
+		ste.make_stock_entry()
+		ste.stock_entry.flags.ignore_mandatory = True
+		wo_doc = frappe.get_doc("Work Order", self.work_order)
+		add_additional_cost(ste.stock_entry, wo_doc, self)
+
+		ste.stock_entry.set_scrap_items()
+		for row in ste.stock_entry.items:
+			if row.is_scrap_item and not row.t_warehouse:
+				row.t_warehouse = self.target_warehouse
+
+		if auto_submit:
+			ste.stock_entry.submit()
+		else:
+			ste.stock_entry.save()
+
+		frappe.msgprint(
+			_("Stock Entry {0} has created").format(get_link_to_form("Stock Entry", ste.stock_entry.name))
+		)
+
+		return ste.stock_entry.as_dict()
+
 	def schedule_time_logs(self, row):
 		row.remaining_time_in_mins = row.time_in_mins
 		while row.remaining_time_in_mins > 0:
@@ -713,44 +857,6 @@ class JobCard(Document):
 				"time_in_mins": time_diff_in_minutes(row.planned_end_time, row.planned_start_time),
 			},
 		)
-
-	@frappe.whitelist()
-	def get_required_items(self):
-		if not self.get("work_order"):
-			return
-
-		doc = frappe.get_doc("Work Order", self.get("work_order"))
-		if not doc.track_semi_finished_goods and (
-			doc.transfer_material_against == "Work Order" or doc.skip_transfer
-		):
-			return
-
-		for d in doc.required_items:
-			if not doc.track_semi_finished_goods and not d.operation and not d.operation_row_id:
-				frappe.throw(
-					_("Row {0} : Operation is required against the raw material item {1}").format(
-						d.idx, d.item_code
-					)
-				)
-
-			if (
-				self.get("operation") == d.operation
-				or self.operation_row_id == d.operation_row_id
-				or self.is_corrective_job_card
-			):
-				self.append(
-					"items",
-					{
-						"item_code": d.item_code,
-						"source_warehouse": self.source_warehouse or d.source_warehouse,
-						"uom": frappe.db.get_value("Item", d.item_code, "stock_uom"),
-						"item_name": d.item_name,
-						"description": d.description,
-						"required_qty": (d.required_qty * flt(self.for_quantity)) / doc.qty,
-						"rate": d.rate,
-						"amount": d.amount,
-					},
-				)
 
 	def before_save(self):
 		self.set_expected_and_actual_time()
@@ -1234,26 +1340,6 @@ class JobCard(Document):
 				OperationMismatchError,
 			)
 
-	@frappe.whitelist()
-	def pause_job(self, **kwargs):
-		if isinstance(kwargs, dict):
-			kwargs = frappe._dict(kwargs)
-
-		self.db_set("is_paused", 1)
-		self.add_time_logs(to_time=kwargs.end_time, completed_qty=0.0, employees=self.employee)
-
-	@frappe.whitelist()
-	def resume_job(self, **kwargs):
-		if isinstance(kwargs, dict):
-			kwargs = frappe._dict(kwargs)
-
-		self.db_set("is_paused", 0)
-		self.add_time_logs(
-			from_time=kwargs.start_time,
-			employees=self.employee,
-			completed_qty=0.0,
-		)
-
 	def validate_sequence_id(self):
 		if self.is_new():
 			return
@@ -1413,92 +1499,6 @@ class JobCard(Document):
 		for row in job_cards:
 			frappe.db.set_value("Workstation", self.workstation, "status", status_map.get(row.status))
 			return
-
-	@frappe.whitelist()
-	def start_timer(self, **kwargs):
-		if isinstance(kwargs, dict):
-			kwargs = frappe._dict(kwargs)
-
-		if isinstance(kwargs.employees, str):
-			kwargs.employees = [{"employee": kwargs.employees}]
-
-		if kwargs.start_time:
-			self.add_time_logs(from_time=kwargs.start_time, employees=kwargs.employees)
-
-	@frappe.whitelist()
-	def complete_job_card(self, **kwargs):
-		if isinstance(kwargs, dict):
-			kwargs = frappe._dict(kwargs)
-
-		if kwargs.end_time:
-			if kwargs.for_quantity:
-				self.for_quantity = kwargs.for_quantity
-
-			self.add_time_logs(
-				to_time=kwargs.end_time,
-				completed_qty=kwargs.qty,
-				employees=self.employee,
-				sub_operation=kwargs.get("sub_operation"),
-			)
-
-			if self.docstatus == 1:
-				self.update_work_order()
-		else:
-			self.add_time_logs(completed_qty=kwargs.qty, employees=self.employee)
-			self.save()
-
-		if kwargs.auto_submit:
-			self.submit()
-
-			if not self.finished_good:
-				return
-
-			self.make_stock_entry_for_semi_fg_item(kwargs.auto_submit)
-			frappe.msgprint(
-				_("Job Card {0} has been completed").format(get_link_to_form("Job Card", self.name))
-			)
-
-	@frappe.whitelist()
-	def make_stock_entry_for_semi_fg_item(self, auto_submit=False):
-		from erpnext.stock.doctype.stock_entry_type.stock_entry_type import ManufactureEntry
-
-		ste = ManufactureEntry(
-			{
-				"for_quantity": self.for_quantity - self.manufactured_qty,
-				"job_card": self.name,
-				"skip_material_transfer": self.skip_material_transfer,
-				"backflush_from_wip_warehouse": self.backflush_from_wip_warehouse,
-				"work_order": self.work_order,
-				"purpose": "Manufacture",
-				"production_item": self.finished_good,
-				"company": self.company,
-				"wip_warehouse": self.wip_warehouse,
-				"fg_warehouse": self.target_warehouse,
-				"bom_no": self.semi_fg_bom,
-				"project": frappe.db.get_value("Work Order", self.work_order, "project"),
-			}
-		)
-
-		ste.make_stock_entry()
-		ste.stock_entry.flags.ignore_mandatory = True
-		wo_doc = frappe.get_doc("Work Order", self.work_order)
-		add_additional_cost(ste.stock_entry, wo_doc, self)
-
-		ste.stock_entry.set_scrap_items()
-		for row in ste.stock_entry.items:
-			if row.is_scrap_item and not row.t_warehouse:
-				row.t_warehouse = self.target_warehouse
-
-		if auto_submit:
-			ste.stock_entry.submit()
-		else:
-			ste.stock_entry.save()
-
-		frappe.msgprint(
-			_("Stock Entry {0} has created").format(get_link_to_form("Stock Entry", ste.stock_entry.name))
-		)
-
-		return ste.stock_entry.as_dict()
 
 
 @frappe.whitelist()
@@ -1686,10 +1686,6 @@ def make_stock_entry(source_name, target_doc=None):
 	return doclist
 
 
-def time_diff_in_minutes(string_ed_date, string_st_date):
-	return time_diff(string_ed_date, string_st_date).total_seconds() / 60
-
-
 @frappe.whitelist()
 def get_job_details(start, end, filters=None):
 	events = []
@@ -1768,3 +1764,7 @@ def make_corrective_job_card(source_name, operation=None, for_operation=None, ta
 	)
 
 	return doclist
+
+
+def time_diff_in_minutes(string_ed_date, string_st_date):
+	return time_diff(string_ed_date, string_st_date).total_seconds() / 60
