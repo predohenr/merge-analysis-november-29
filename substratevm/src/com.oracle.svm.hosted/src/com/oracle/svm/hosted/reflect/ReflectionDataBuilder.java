@@ -40,90 +40,168 @@ import static com.oracle.svm.core.code.RuntimeMetadataDecoderImpl.ALL_SIGNERS_FL
 import static com.oracle.svm.core.configure.ConfigurationFiles.Options.TreatAllTypeReachableConditionsAsTypeReached;
 import static org.graalvm.nativeimage.dynamicaccess.AccessCondition.unconditional;
 
-import java.lang.annotation.AnnotationFormatError;
 import java.lang.reflect.AnnotatedElement;
+
 import java.lang.reflect.Constructor;
+
 import java.lang.reflect.Executable;
+
 import java.lang.reflect.Field;
+
 import java.lang.reflect.GenericArrayType;
+
 import java.lang.reflect.InvocationTargetException;
+
 import java.lang.reflect.MalformedParameterizedTypeException;
+
 import java.lang.reflect.Method;
+
 import java.lang.reflect.ParameterizedType;
+
 import java.lang.reflect.Proxy;
+
 import java.lang.reflect.RecordComponent;
+
 import java.lang.reflect.Type;
+
 import java.lang.reflect.TypeVariable;
+
 import java.lang.reflect.WildcardType;
+
 import java.util.ArrayList;
+
 import java.util.Arrays;
+
 import java.util.Collection;
+
 import java.util.Collections;
+
 import java.util.EnumSet;
+
 import java.util.HashMap;
+
 import java.util.HashSet;
+
 import java.util.List;
+
 import java.util.Map;
+
 import java.util.Objects;
+
 import java.util.Optional;
+
 import java.util.Set;
+
 import java.util.concurrent.Callable;
+
 import java.util.concurrent.ConcurrentHashMap;
+
 import java.util.function.Consumer;
+
 import java.util.function.Function;
+
 import java.util.stream.Collectors;
 
 import org.graalvm.nativeimage.ImageSingletons;
+
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
+
 import org.graalvm.nativeimage.hosted.RuntimeProxyCreation;
+
 import org.graalvm.nativeimage.hosted.RuntimeReflection;
+
 import org.graalvm.nativeimage.impl.RuntimeReflectionSupport;
+
 import org.graalvm.nativeimage.impl.TypeReachabilityCondition;
 
 import com.oracle.graal.pointsto.ObjectScanner.ScanReason;
+
 import com.oracle.graal.pointsto.constraints.UnsupportedFeatureException;
-import com.oracle.graal.pointsto.infrastructure.OriginalClassProvider;
+
 import com.oracle.graal.pointsto.meta.AnalysisElement;
+
 import com.oracle.graal.pointsto.meta.AnalysisField;
+
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
+
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
+
 import com.oracle.graal.pointsto.meta.AnalysisType;
+
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
+
 import com.oracle.svm.core.FutureDefaultsOptions;
+
 import com.oracle.svm.core.MissingRegistrationUtils;
+
 import com.oracle.svm.core.configure.ConditionalRuntimeValue;
+
 import com.oracle.svm.core.configure.RuntimeConditionSet;
+
 import com.oracle.svm.core.feature.AutomaticallyRegisteredImageSingleton;
+
 import com.oracle.svm.core.hub.ClassForNameSupport;
+
 import com.oracle.svm.core.hub.DynamicHub;
+
 import com.oracle.svm.core.imagelayer.BuildingImageLayerPredicate;
+
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
+
 import com.oracle.svm.core.layeredimagesingleton.ImageSingletonLoader;
+
 import com.oracle.svm.core.layeredimagesingleton.ImageSingletonWriter;
+
 import com.oracle.svm.core.layeredimagesingleton.LayeredImageSingleton;
+
 import com.oracle.svm.core.layeredimagesingleton.LayeredImageSingletonBuilderFlags;
+
 import com.oracle.svm.core.reflect.SubstrateAccessor;
+
 import com.oracle.svm.core.reflect.target.ReflectionSubstitutionSupport;
+
 import com.oracle.svm.core.util.VMError;
+
 import com.oracle.svm.hosted.ClassLoaderFeature;
+
 import com.oracle.svm.hosted.ConditionalConfigurationRegistry;
+
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
+
 import com.oracle.svm.hosted.LinkAtBuildTimeSupport;
+
 import com.oracle.svm.hosted.annotation.SubstrateAnnotationExtractor;
+
 import com.oracle.svm.hosted.substitute.SubstitutionReflectivityFilter;
+
 import com.oracle.svm.util.LogUtils;
+
 import com.oracle.svm.util.ReflectionUtil;
 
-import jdk.graal.compiler.annotation.AnnotationValue;
-import jdk.graal.compiler.annotation.ElementTypeMismatch;
-import jdk.graal.compiler.annotation.EnumElement;
-import jdk.graal.compiler.annotation.MissingType;
-import jdk.graal.compiler.annotation.TypeAnnotationValue;
-import jdk.graal.compiler.debug.GraalError;
 import jdk.vm.ci.meta.ResolvedJavaField;
+
 import jdk.vm.ci.meta.ResolvedJavaMethod;
-import jdk.vm.ci.meta.ResolvedJavaType;
+
 import sun.reflect.annotation.ExceptionProxy;
+
+import java.lang.annotation.AnnotationFormatError;
+
+import com.oracle.graal.pointsto.infrastructure.OriginalClassProvider;
+
+import jdk.graal.compiler.annotation.AnnotationValue;
+
+import jdk.graal.compiler.annotation.ElementTypeMismatch;
+
+import jdk.graal.compiler.annotation.EnumElement;
+
+import jdk.graal.compiler.annotation.MissingType;
+
+import jdk.graal.compiler.annotation.TypeAnnotationValue;
+
+import jdk.graal.compiler.debug.GraalError;
+
+import jdk.vm.ci.meta.ResolvedJavaType;
+
 import sun.reflect.annotation.TypeNotPresentExceptionProxy;
 
 public class ReflectionDataBuilder extends ConditionalConfigurationRegistry implements RuntimeReflectionSupport, ReflectionHostedSupport {
